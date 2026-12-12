@@ -1,0 +1,93 @@
+# eshopi-agent product vision
+
+## Vision
+
+eshopi-agent is an extensible, AI-powered virtual employee that users direct through
+natural-language conversations in Telegram. A user can assign a recurring responsibility once,
+and the agent remembers it and carries it out on schedule while the user is offline. The MVP
+proves this with email triage for one account.
+
+## Target user and goals
+
+The initial user is a solo online seller or small-shop operator who manages their own inbox and
+already uses Telegram. The MVP serves one authorized user.
+
+- Reduce routine inbox review by surfacing important messages and suggesting replies.
+- Let the user manage recurring work in plain language and see what ran or needs attention.
+- Keep the user in control of which external actions the agent may take and what information
+  leaves the mailbox.
+
+## Core workflows
+
+1. **Connect email.** The user securely connects one email account outside ordinary Telegram
+   messages. Credentials are stored securely with restricted access and kept out of LLM prompts,
+   logs, and source control. The user defines email triage policies and explicitly authorizes
+   the recurring task to read the mailbox and send permitted Telegram notifications.
+2. **Manage recurring work.** The user asks in Telegram to create, list, pause, resume, or delete
+   a task. The LLM interprets the request. The application validates the proposed operation and
+   persists any change. If the task or requested change is unclear, the agent asks the user
+   before changing it.
+3. **Run email triage.** The application runs the task on schedule without an active conversation.
+   The LLM classifies new email using the user's policy and prepares suggested replies where
+   appropriate. Spam is ignored, important messages trigger authorized Telegram notifications,
+   and reply suggestions are available for the user's review. The MVP never sends email replies.
+4. **Review and recover.** The user can see basic execution history and errors. The application
+   retains task configuration and execution state across restarts. It retries transient failures
+   without duplicating effects and surfaces unresolved errors. If an external action has an
+   uncertain outcome, the application verifies the outcome before retrying or pauses for human
+   review when verification is unavailable.
+
+## MVP scope and responsibility boundaries
+
+| Area | MVP scope |
+|---|---|
+| Conversation | One authorized Telegram user. Natural-language interpretation of task instructions. |
+| Recurring tasks | Create, list, pause, resume, and delete. Persist configuration and execution state. Run on schedule across restarts. |
+| Email | One securely connected account. Classify email according to user-defined policies, ignore spam, notify about important mail, and prepare suggested replies. |
+| Oversight | Explicit authorization for external actions, secure credential onboarding, and basic execution history and error reporting. |
+
+The **LLM** interprets instructions, classifies email, and proposes replies. The **application**
+controls scheduling, persistence, execution, and authorization. It treats incoming messages and
+model outputs as untrusted input. Email content cannot change user policy or grant permission.
+
+The application checks the action, target, and scope against current permissions immediately
+before execution. The user may grant persistent, scoped, revocable authorization for recurring
+work. Actions covered by an active grant need no individual approval. The application pauses
+when authorization is absent or ambiguous, or when the policy requires individual approval.
+History links the initiating actor, authorization decision, task run, and outcome by a shared
+identifier and omits secrets and unnecessary message content.
+
+## Out of scope and future capabilities
+
+- Allegro integration and inventory monitoring.
+- Automatic email replies, even with user authorization. Authorized automatic replies are a
+  future capability.
+- Additional external integrations, including additional email accounts.
+- An administration dashboard and multi-tenant support.
+
+## Measurable MVP success criteria
+
+These are proposed validation targets for the first release. Feature specifications will define
+the test scenarios and operating conditions.
+
+| Outcome | Proposed measure |
+|---|---|
+| Manage tasks in Telegram | The authorized user completes all five task operations in a scripted walkthrough using natural language. The resulting task list and state match the requests. |
+| Run reliably without an active chat | In a 24-hour trial with 24 hourly runs and a controlled restart between scheduled runs, all 24 runs are recorded within five minutes of their scheduled times. No duplicate external effects occur, including when a run is retried in a recovery test. |
+| Triage email usefully | On a held-out inbox sample labeled by the user, surface at least 90% of important messages and suppress at least 95% of spam notifications. The user rates at least 80% of sampled reply suggestions usable with at most minor edits. |
+| Preserve user control and secrets | In authorization tests, all attempts from an unauthorized user or outside an active grant are blocked. No email replies are sent. In the onboarding walkthrough, test credentials never appear in Telegram messages, LLM prompts, logs, or repository files. |
+| Make outcomes traceable | Every run in the trial has a timestamped history record linked to its task. Simulated unresolved failures show an error and enough context for the user to decide how to recover. |
+
+## Open product decisions
+
+- **Mailbox support and onboarding:** Which email provider to support first and what secure setup
+  experience to offer the user.
+- **Scheduling during downtime:** Which schedule expressions and time zones to support and whether
+  to catch up or skip runs missed while the service is offline.
+- **Triage policy:** How the user defines importance and spam, and when uncertain classifications
+  should be brought to their attention.
+- **Notification and reply privacy:** How much email content may appear in Telegram, where
+  suggestions are reviewed, and how long history and suggestions are retained.
+- **Authorization management:** How the user inspects, changes, and revokes existing grants.
+- **Pilot validation:** Confirm the proposed targets, sample size, and test conditions with the
+  initial user before treating the measures as release criteria.
