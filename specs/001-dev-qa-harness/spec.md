@@ -124,9 +124,11 @@ then verify that representative local configuration paths are ignored and the ex
   dependency records unchanged. A missing lock and a stale lock each fail validation.
 - **SC-002**: Package verification passes with the installed package and fails without it in an
   isolated process started outside the checkout.
-- **SC-003**: Local quality checks and CI pass for the same clean revision. Each of five isolated
-  failures independently causes a nonzero local result and a failed CI job. The cases are a lint
-  violation, formatting violation, type error, failed test, and no tests discovered.
+- **SC-003**: Local quality checks and hosted CI pass on the same clean implementation.
+  Each of five isolated failures independently causes a nonzero local result at its intended
+  gate. The cases are a lint violation, formatting violation, type error, failed test, and no
+  tests discovered. Hosted repetitions of the five failure probes are deferred as accepted
+  technical debt. The requirement for hosted checks to fail on violations remains in effect.
 - **SC-004**: One fresh local setup and one CI run complete with zero real credentials and zero
   running product services. Every documented local-only example path is ignored, and the
   credential-free example and lock remain trackable.

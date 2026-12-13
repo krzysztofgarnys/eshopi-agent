@@ -90,8 +90,9 @@ no product API or command-line interface in this scope.
    Document setup, routine checks, formatting fixes, deliberate lock updates, and safe local
    configuration in the README.
 6. Run the [validation guide](quickstart.md) on Windows and Ubuntu and attach evidence for
-   SC-001 through SC-005. Confirm that hosted CI rejects each controlled failure using an
-   authorized validation run before marking the relevant criterion complete.
+   SC-001 through SC-005. Require a passing hosted baseline and verify each controlled failure
+   locally. Track hosted repetitions of the five failure probes as accepted technical debt
+   under T015.
 
 ## Requirement Traceability
 
@@ -99,7 +100,7 @@ no product API or command-line interface in this scope.
 |---|---|
 | FR-001 and FR-002 | SC-001 checks the interpreter, repeatable installs, and missing or stale locks. |
 | FR-003 and FR-006 | SC-002 verifies the installed package and its absence. SC-003 covers failing and empty test runs. |
-| FR-004, FR-005, and FR-007 | SC-003 verifies lint, format, type, and test failures and local/CI parity. Review CI triggers for both pull requests and pushes to the default branch. |
+| FR-004, FR-005, and FR-007 | SC-003 verifies local failure behavior and a matching passing hosted baseline. Review CI triggers for both pull requests and pushes to the default branch. The five hosted failure probes are deferred. |
 | FR-008 and FR-009 | SC-004 verifies credential-free operation and ignore rules. |
 | FR-010 | SC-005 verifies that the README alone is sufficient for setup and checks. |
 

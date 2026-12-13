@@ -30,4 +30,5 @@
 
 ## Notes
 
-- This review covers specification quality. Implementation and acceptance checks are pending.
+- This review covers specification quality. Implementation status and acceptance evidence are
+  recorded in [tasks.md](../tasks.md).

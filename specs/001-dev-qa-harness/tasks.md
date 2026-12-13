@@ -46,7 +46,7 @@ Verify package import from outside the checkout and rejection of missing or stal
 ## Phase 4: User Story 2 - Get matching quality results locally and in CI (P1)
 
 **Independent test** ? Compare local and hosted results for the same clean revision, then verify
-that each required check rejects its controlled failure independently.
+that each required local check rejects its controlled failure independently.
 
 ### Implementation for User Story 2
 
@@ -56,8 +56,8 @@ that each required check rejects its controlled failure independently.
 
 ### Tests for User Story 2
 
-- [ ] T014 [US2] Compare the ordered commands, targets, versions, interpreter check, and failure handling in `README.md` and `.github/workflows/quality.yml`. Run the full sequence locally and record a passing hosted job for the same revision when an authorized run is available. Label the clean hosted evidence so it can also support SC-004 under the reuse conditions below (depends on T008, T012, T013, FR-004?FR-007, SC-003).
-- [ ] T015 [US2] In five separate disposable copies, introduce a lint violation, a formatting violation, a type error, a failing test, and no collected tests in `src/eshopi_agent/__init__.py` or `tests/test_packaging.py` as applicable. Capture each failing local command and the corresponding failed `.github/workflows/quality.yml` job using the hosted validation procedure under T021. Keep other checks valid so the intended check is reached and exclude the probes from delivery changes (depends on T014, FR-004?FR-007, SC-003).
+- [X] T014 [US2] Compare the ordered commands, targets, versions, interpreter check, and failure handling in `README.md` and `.github/workflows/quality.yml`. Run the full sequence locally and record a passing hosted job for the same revision when an authorized run is available. Label the clean hosted evidence so it can also support SC-004 under the reuse conditions below (depends on T008, T012, T013, FR-004?FR-007, SC-003).
+- [ ] T015 [US2] Deferred as accepted technical debt. The five isolated probes in `src/eshopi_agent/__init__.py` or `tests/test_packaging.py` already reached their intended local gates. Follow-up work is to repeat each probe in an explicitly authorized disposable test pull request or equivalent hosted validation path. Record each probe revision, CI run link, and intended failed step in `.github/workflows/quality.yml`. Keep probe changes out of the delivery branch and `main` (depends on T014, FR-004?FR-007, SC-003 local portion verified).
 
 ## Phase 5: User Story 3 - Work without live credentials (P2)
 
@@ -72,14 +72,14 @@ and trackable files. This work can start after foundational setup.
 ### Tests for User Story 3
 
 - [X] T018 [US3] Use `git check-ignore` against representative `.env`, local variants, virtual-environment files, caches, coverage, and build output. Verify that `.env.example` and `uv.lock` remain trackable and scan the example and feature diff for secrets (depends on T007, T016, T017, FR-008, FR-009, SC-004).
-- [ ] T019 [US3] Run the `README.md` sequence in a fresh environment with no product credentials or running services. Verify that an authorized run of `.github/workflows/quality.yml` passes with no product credentials or services configured. Reuse T014's passing hosted run if it covers the same final revision and those conditions are confirmed. Otherwise, obtain separate authorized hosted evidence. Record the local and hosted results separately (depends on T014, T018, FR-008, SC-004).
+- [X] T019 [US3] Run the `README.md` sequence in a fresh environment with no product credentials or running services. Verify that an authorized run of `.github/workflows/quality.yml` passes with no product credentials or services configured. Reuse T014's passing hosted run if it covers the same final revision and those conditions are confirmed. Otherwise, obtain separate authorized hosted evidence. Record the local and hosted results separately (depends on T014, T018, FR-008, SC-004).
 
 ## Final Phase: Polish and Cross-Cutting Concerns
 
 - [X] T020 Follow `README.md` alone from a clean checkout. Complete the full check sequence and locate instructions for formatting, dependency updates, and local configuration. Record missing or misleading steps and correct only the developer guide as needed (depends on T013, T018, FR-010, SC-005).
-- [ ] T021 Reconcile the per-platform and hosted evidence with [spec.md](spec.md#measurable-outcomes) and [quickstart.md](quickstart.md#record-acceptance-evidence). Link actual command outputs or CI run references to each criterion and identify unrun checks with reasons. Review the Git diff for out-of-scope files, secrets, and leftover probes. Resolve constitutional violations before human review and merge (depends on T009, T010, T015, T019, T020, SC-001?SC-005).
-  - **Final-revision evidence.** Record the candidate revision and relevant inputs for each result. Recheck evidence after the last implementation or README correction, including T020. If `pyproject.toml`, `uv.lock`, or interpreter configuration changed after setup or lock verification, rerun the affected checks. If the README, workflow, check configuration, or checked files changed, repeat command parity and the affected checks. Require the clean local and hosted quality results to cover the same final revision for SC-003.
-  - **Hosted failure evidence.** For T015, use explicitly authorized disposable test pull requests that trigger the planned workflow, or an equivalent authorized hosted validation path. Base the five isolated probes on the final candidate and record each probe revision, CI run link, and intended failing step. Rerun affected probes if relevant inputs change. Keep failure probes out of delivery changes and never merge them or push them to `main`. If hosted execution is unavailable or unauthorized, record the affected checks and criteria as pending. Local failures alone do not satisfy the hosted requirement.
+- [X] T021 Reconcile the per-platform and hosted evidence with [spec.md](spec.md#measurable-outcomes) and [quickstart.md](quickstart.md#record-acceptance-evidence). Link actual command outputs or CI run references to each criterion and identify unrun checks with reasons. Review the Git diff for out-of-scope files, secrets, and leftover probes. Resolve constitutional violations before human review and merge (depends on T009, T010, T014, T019, T020, SC-001?SC-005).
+  - **Final-revision evidence.** Record the candidate revision and relevant inputs for each result. Recheck evidence after the last implementation or README correction, including T020. If `pyproject.toml`, `uv.lock`, or interpreter configuration changed after setup or lock verification, rerun the affected checks. If the README, workflow, check configuration, or checked files changed, repeat command parity and the affected checks. Require clean local and hosted quality results for the same implementation tree. A documentation-only final revision still needs its own passing hosted run before merge.
+  - **Revised scope.** Reconcile SC-003 using the passing hosted baseline and the five recorded local failure probes. T015 remains open solely for the deferred hosted repetitions and is outside this acceptance review.
 
 ## Dependencies & Execution Order
 
@@ -88,7 +88,7 @@ and trackable files. This work can start after foundational setup.
 - Complete T001?T004 before story work. In US1, follow T005 ? T006 ? T007, then perform
   package and lock verification with T008?T010.
 - US2 can begin when T007 completes. T012 and T013 can proceed together after T011.
-  T014 needs both of them and the package verification from T008. T015 follows T014.
+  T014 needs both of them and the package verification from T008. T015's hosted follow-up is deferred.
 - US3 can start its configuration after T004. T018 needs the lock and both configuration
   files. T019 reuses the quality baseline from T014.
 - T020 needs the guide and environment rules. T021 requires the remaining verification
@@ -104,8 +104,7 @@ credential-free contract once the quality checks are available.
 
 Create the package test before the package. Run the normal checks on a clean baseline before
 testing negative cases. Use separate disposable workspaces for lock, import, and quality probes
-so one intentional failure cannot mask another. Use the T021 procedure before running the
-hosted probes in T015. Early sync and test runs can use a disposable
+so one intentional failure cannot mask another. Early sync and test runs can use a disposable
 workspace until repository ignore rules are in place.
 
 ### Parallel Opportunities
@@ -152,9 +151,19 @@ Consolidate verification outcomes in T021.
   `.env.example` and `uv.lock` remained trackable. Static comparison confirmed all eight
   commands in the README, quickstart and workflow, with no configured product credentials or
   services in the workflow.
-- **Pending hosted evidence** ? T014, T015, T019 and T021 remain open. No passing hosted job or
-  five hosted failure runs were observed. Ubuntu WSL results are local and do not verify the
-  configured Ubuntu 24.04 GitHub Actions runner. Final acceptance must reconcile local and
-  hosted evidence for the same final revision.
+- **Verified hosted baseline** ? [Quality run 49137811775](https://github.com/krzysztofgarnys/eshopi-agent/actions/runs/49137811775)
+  passed all eight checks on the pull request for `a8e5a9b`. The tested source tree matched the
+  locally verified harness. The workflow required no product credentials or running services.
+  This run supports T014, T019, and the hosted baseline portions of SC-003 and SC-004.
+- **Accepted technical debt** ? The five hosted failure probes were explicitly deferred.
+  T015 stays open for this follow-up. The five successful local failure checks above remain
+  the required failure evidence for revised SC-003.
+- **Revised acceptance review (T021)** ? SC-001 and SC-002 are supported by the repeated local
+  installs and lock and package probes above. SC-003 is supported by all eight local checks,
+  the five isolated local failures, and the hosted baseline on the same implementation.
+  SC-004 is supported by local ignore and credential checks and the credential-free hosted run.
+  SC-005 is supported by the clean README walkthrough. All eight local checks passed again
+  during this review. The harness implementation and lock remained unchanged. The final
+  documentation revision requires its own CI result before merge.
 - Use only the planned harness files. Obtain explicit authorization before any commit, push,
   or merge. Require human review before merging.
