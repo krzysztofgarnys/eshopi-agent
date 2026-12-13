@@ -37,7 +37,18 @@ within the declared constraints.
 
 ## Local configuration
 
-No environment variables are required for the harness. The tracked `.env.example` contains only
-comments. Keep future local configuration in an ignored `.env` file and keep real credentials
-out of source control, logs, prompts, and Telegram. The quality checks do not load a local
-environment file.
+The QA harness needs no environment variables and does not load an environment file.
+
+## Run the Telegram bot
+
+Inject `TELEGRAM_BOT_TOKEN` and `TELEGRAM_AUTHORIZED_USER_ID` through a protected local
+mechanism. The ID is the numeric Telegram user ID for the one permitted account. See
+`.env.example` for blank placeholders. The bot reads only the process environment.
+Keep real credentials out of Git, command history, logs, prompts, and Telegram messages.
+
+Run `uv run --locked python -m eshopi_agent.telegram_bot`. Use a private chat with the configured
+account. Send `/start` or ordinary text to receive a fixed reply. Stop the foreground process
+with Ctrl+C. The bot uses long polling and expects one running instance per bot credential.
+
+The [manual smoke test](specs/002-telegram-communication/quickstart.md#manual-smoke-test)
+uses a real bot in a separate, operator-authorized session. The automated tests mock Telegram.
