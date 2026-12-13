@@ -4,7 +4,10 @@
 
 **Created**: 2026-12-13
 
-**Status**: Approved for implementation
+**Status**: Implemented and validated. Human review before merge remains pending.
+
+See the [verification record](quickstart.md#verification-record) for automated evidence and
+operator-reported smoke test results.
 
 **Input**: Add AI-generated conversational replies to the existing private Telegram bot.
 

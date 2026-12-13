@@ -12,26 +12,34 @@ Tests use synthetic inputs and mocked Telegram and OpenAI calls without credenti
 
 ## Manual LLM smoke test
 
-**Status** — Pending. Use a disposable Telegram bot, your approved OpenAI project, and
-synthetic messages only. Obtain separate operator authorization to send this test conversation
+Use a disposable Telegram bot, your approved OpenAI project, and synthetic messages only.
+Obtain separate operator authorization to send this test conversation
 to OpenAI after reviewing [provider data controls](https://developers.openai.com/api/docs/guides/your-data).
 Inject settings in the launch environment through a protected mechanism. Keep credential values
 out of commands, Telegram messages, screenshots, logs, and Git.
 
-- [ ] Start with generation off and no other poller or webhook using the bot. Run
+- Start with generation off and no other poller or webhook using the bot. Run
   `uv run --locked python -m eshopi_agent.telegram_bot`. In the configured user's private chat,
   verify `/start` returns `eshopi-agent is ready.` and ordinary text returns `Message received.`
-- [ ] Stop the bot. Set `ESHOPI_LLM_ENABLED=true`, supply `OPENAI_API_KEY` and a project-accessible
+- Stop the bot. Set `ESHOPI_LLM_ENABLED=true`, supply `OPENAI_API_KEY` and a project-accessible
   `OPENAI_MODEL`, and restart it. Verify the same exact `/start` reply. Send “Remember that the
   sample parcel is blue.” Ask “What color is the sample parcel?” Verify one plain-text reply
   in the same chat per message and that the second reply identifies blue.
-- [ ] Restart with the same settings. Ask the follow-up without giving the color and verify
+- Restart with the same settings. Ask the follow-up without giving the color and verify
   the bot asks for context or indicates that it does not know.
-- [ ] Stop the bot. Clear the model setting while leaving generation enabled and restart.
+- Stop the bot. Clear the model setting while leaving generation enabled and restart.
   Verify eligible text returns `I couldn't generate a reply right now.` and `/start` still works.
-- [ ] Stop with Ctrl+C. Review the content-free diagnostics, record only pass or fail,
+- Stop with Ctrl+C. Review the content-free diagnostics, record only pass or fail,
   and remove the injected settings.
 
+### Operator-reported results
+
+| Scenario | Result | Observed behavior |
+|---|---|---|
+| Conversation context | Pass | A follow-up used context from the previous exchange. |
+| Restart | Pass | A follow-up after restart had no access to the prior conversation. |
+| Disabled mode | Pass | The bot returned the fixed acknowledgement. |
+| Invalid enabled configuration | Pass | The bot returned the fixed generation fallback. |
 
 ## Verification record
 
@@ -45,4 +53,5 @@ out of commands, Telegram messages, screenshots, logs, and Git.
 - A separate mocked HTTP transport check verified response extraction, the official Responses
   endpoint, and a single request each for success, a redirect, and a service error.
 - The GitHub Actions workflow is unchanged. Human review is required before merge.
-- Live Telegram and OpenAI checks remain pending. No live credentials were used.
+- The operator completed the live Telegram and OpenAI smoke scenarios documented above.
+- The full README QA sequence passed again during feature finalization with all 69 tests.
