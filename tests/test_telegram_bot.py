@@ -16,10 +16,28 @@ from telegram.error import (
 )
 
 from eshopi_agent import telegram_bot
+from eshopi_agent.conversation import FALLBACK, TOO_LONG, Conversation, LLMSettings
+from eshopi_agent.llm import (
+    GenerationFailure,
+    GenerationRequest,
+    TextGenerator,
+    TextMessage,
+)
 
 FAKE_TOKEN = "123:dummy-token-for-tests"
 PRIVATE_BODY = "private-message-sentinel"
 ACTOR = 42
+TEST_API_KEY = "test-api-key-for-telegram-tests"
+TEST_SYSTEM_PROMPT = "system-test-instruction-sentinel"
+ENABLED_LLM = LLMSettings(True, TEST_API_KEY, "test-model", TEST_SYSTEM_PROMPT)
+
+
+def mock_conversation(
+    settings: LLMSettings = ENABLED_LLM,
+) -> tuple[AsyncMock, Conversation]:
+    provider = AsyncMock(spec=TextGenerator)
+    provider.generate.return_value = "mocked answer"
+    return provider, Conversation(settings, FAKE_TOKEN, cast(TextGenerator, provider))
 
 
 @pytest.fixture(autouse=True)
@@ -73,7 +91,14 @@ def test_provider_diagnostics_are_suppressed(
 ) -> None:
     set_config(monkeypatch, FAKE_TOKEN, "42")
     telegram_bot.configure_logging()
-    for logger in ("telegram.ext", "httpx", "httpcore"):
+    for logger in (
+        "telegram.ext",
+        "openai",
+        "httpx",
+        "httpcore",
+        "httpx2",
+        "httpcore2",
+    ):
         logging.getLogger(logger).error("request %s: %s", FAKE_TOKEN, PRIVATE_BODY)
     telegram_bot.LOG.info("safe_lifecycle_event")
     diagnostic = capsys.readouterr().err
@@ -284,3 +309,269 @@ def test_transient_backoff_is_capped_and_reset(monkeypatch: pytest.MonkeyPatch) 
     ]
     bot.send_message.assert_not_awaited()
     bot.__aexit__.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("incoming", "reply"),
+    [
+        (update(1, PRIVATE_BODY, sender_id=99), None),
+        (update(2, PRIVATE_BODY, chat_type="group"), None),
+        (update(3, PRIVATE_BODY, chat_id=None), None),
+        (update(4, None), None),
+        (update(5, "/other"), None),
+        (update(6, "/start"), "eshopi-agent is ready."),
+        (update(7, "x" * 2001), TOO_LONG),
+        (update(8, FAKE_TOKEN), FALLBACK),
+        (update(9, TEST_API_KEY), FALLBACK),
+    ],
+)
+def test_llm_gate_excludes_ineligible_inputs(
+    monkeypatch: pytest.MonkeyPatch, incoming: Update, reply: str | None
+) -> None:
+    bot = mock_bot(monkeypatch)
+    provider, conversation = mock_conversation()
+    asyncio.run(telegram_bot.handle_update(bot, incoming, ACTOR, conversation))
+    provider.generate.assert_not_awaited()
+    if reply is None:
+        bot.send_message.assert_not_awaited()
+    else:
+        bot.send_message.assert_awaited_once_with(chat_id=ACTOR, text=reply)
+
+    asyncio.run(
+        telegram_bot.handle_update(bot, update(10, "new text"), ACTOR, conversation)
+    )
+    assert provider.generate.await_args.args[0].messages == (
+        TextMessage("user", "new text"),
+    )
+
+
+@pytest.mark.parametrize("flag", [None, "false", "invalid", "1"])
+def test_llm_requires_explicit_opt_in(
+    monkeypatch: pytest.MonkeyPatch, flag: str | None
+) -> None:
+    bot = mock_bot(monkeypatch)
+    env = {"OPENAI_API_KEY": TEST_API_KEY, "OPENAI_MODEL": "test-model"}
+    if flag is not None:
+        env["ESHOPI_LLM_ENABLED"] = flag
+    provider, conversation = mock_conversation(LLMSettings.from_env(env))
+    asyncio.run(
+        telegram_bot.handle_update(bot, update(1, PRIVATE_BODY), ACTOR, conversation)
+    )
+    bot.send_message.assert_awaited_once_with(chat_id=ACTOR, text="Message received.")
+    provider.generate.assert_not_awaited()
+
+
+def test_llm_replies_in_same_chat_with_delivered_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bot = mock_bot(monkeypatch)
+    provider, conversation = mock_conversation()
+    provider.generate.side_effect = ["*first reply*", "second reply"]
+
+    async def run() -> None:
+        await telegram_bot.handle_update(
+            bot, update(1, "first", chat_id=77), ACTOR, conversation
+        )
+        await telegram_bot.handle_update(
+            bot, update(2, "follow-up", chat_id=77), ACTOR, conversation
+        )
+
+    asyncio.run(run())
+    assert [
+        (call.kwargs["chat_id"], call.kwargs["text"])
+        for call in bot.send_message.await_args_list
+    ] == [
+        (77, "*first reply*"),
+        (77, "second reply"),
+    ]
+    assert all(
+        call.kwargs["link_preview_options"].is_disabled
+        and call.kwargs.get("parse_mode") is None
+        for call in bot.send_message.await_args_list
+    )
+    assert provider.generate.await_count == 2
+    request = provider.generate.await_args.args[0]
+    assert request.system_prompt == TEST_SYSTEM_PROMPT
+    assert request.messages == (
+        TextMessage("user", "first"),
+        TextMessage("assistant", "*first reply*"),
+        TextMessage("user", "follow-up"),
+    )
+
+
+def test_llm_rechecks_authorization_before_egress(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bot = mock_bot(monkeypatch)
+    provider, conversation = mock_conversation()
+    monkeypatch.setattr(
+        telegram_bot, "is_authorized", MagicMock(side_effect=[True, False])
+    )
+    asyncio.run(
+        telegram_bot.handle_update(bot, update(1, PRIVATE_BODY), ACTOR, conversation)
+    )
+    provider.generate.assert_not_awaited()
+    bot.send_message.assert_not_awaited()
+
+
+@pytest.mark.parametrize("secret", [FAKE_TOKEN, TEST_API_KEY])
+def test_llm_never_relays_or_retains_known_secrets(
+    monkeypatch: pytest.MonkeyPatch, secret: str
+) -> None:
+    bot = mock_bot(monkeypatch)
+    provider, conversation = mock_conversation()
+    provider.generate.side_effect = ["x" * 2000 + secret, "safe output"]
+
+    async def run() -> None:
+        await telegram_bot.handle_update(
+            bot, update(1, PRIVATE_BODY), ACTOR, conversation
+        )
+        await telegram_bot.handle_update(bot, update(2, "next"), ACTOR, conversation)
+
+    asyncio.run(run())
+    assert [call.kwargs["text"] for call in bot.send_message.await_args_list] == [
+        FALLBACK,
+        "safe output",
+    ]
+    assert provider.generate.await_args.args[0].messages == (
+        TextMessage("user", "next"),
+    )
+
+
+def test_polling_recovers_from_generation_and_delivery_failures(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    bot = mock_bot(monkeypatch)
+    provider = MagicMock()
+    provider.generate = AsyncMock()
+    provider.__aenter__.return_value = provider
+    factory = MagicMock(return_value=provider)
+    monkeypatch.setattr(telegram_bot, "OpenAITextGenerator", factory)
+    provider.generate.side_effect = [
+        GenerationFailure.PROVIDER_ERROR,
+        "",
+        "undelivered",
+        "rejected",
+        "recovered",
+    ]
+    error_details = f"{FAKE_TOKEN} {TEST_API_KEY} {PRIVATE_BODY} {TEST_SYSTEM_PROMPT}"
+    bot.send_message.side_effect = [
+        None,
+        None,
+        TimedOut(error_details),
+        BadRequest(error_details),
+        None,
+        None,
+    ]
+    inputs = tuple(
+        update(i, text)
+        for i, text in enumerate(
+            (PRIVATE_BODY, "empty", "uncertain", "rejected", "next", "/start"), start=1
+        )
+    )
+    bot.get_updates.side_effect = [
+        inputs[:3],
+        inputs[2:],
+        Conflict(error_details),
+    ]
+    caplog.set_level(logging.INFO, logger=telegram_bot.LOG.name)
+    settings = telegram_bot.BotSettings(
+        FAKE_TOKEN,
+        ACTOR,
+        LLMSettings(True, TEST_API_KEY, "test-model", TEST_SYSTEM_PROMPT),
+    )
+    assert asyncio.run(telegram_bot.run(settings)) == 1
+    assert [call.kwargs["text"] for call in bot.send_message.await_args_list] == [
+        FALLBACK,
+        FALLBACK,
+        "undelivered",
+        "rejected",
+        "recovered",
+        "eshopi-agent is ready.",
+    ]
+    assert [call.kwargs["offset"] for call in bot.get_updates.await_args_list] == [
+        None,
+        4,
+        7,
+    ]
+    assert provider.generate.await_count == 5
+    assert provider.generate.await_args.args[0].messages == (
+        TextMessage("user", "next"),
+    )
+    provider.__aexit__.assert_awaited_once()
+    factory.assert_called_once_with(TEST_API_KEY, "test-model")
+    assert "update=1 actor=42 operation=generate result=provider_error" in caplog.text
+    assert "update=2 actor=42 operation=generate result=unusable_output" in caplog.text
+    assert "update=3 actor=42 operation=reply result=uncertain" in caplog.text
+    assert all(sentinel not in caplog.text for sentinel in error_details.split())
+
+
+def test_invalid_enabled_configuration_leaves_start_usable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bot = mock_bot(monkeypatch)
+    factory = MagicMock()
+    monkeypatch.setattr(telegram_bot, "OpenAITextGenerator", factory)
+    bot.get_updates.side_effect = [
+        (update(1, PRIVATE_BODY), update(2, "/start")),
+        Conflict("stop"),
+    ]
+    settings = telegram_bot.BotSettings(
+        FAKE_TOKEN, ACTOR, LLMSettings(enabled=True, api_key=TEST_API_KEY)
+    )
+    assert asyncio.run(telegram_bot.run(settings)) == 1
+    factory.assert_not_called()
+    assert [call.kwargs["text"] for call in bot.send_message.await_args_list] == [
+        FALLBACK,
+        "eshopi-agent is ready.",
+    ]
+
+
+def test_shutdown_during_generation_closes_both_clients(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bot = mock_bot(monkeypatch)
+    bot.get_updates.return_value = (update(1, PRIVATE_BODY),)
+    generator = MagicMock()
+    generator.__aenter__.return_value = generator
+    monkeypatch.setattr(
+        telegram_bot, "OpenAITextGenerator", MagicMock(return_value=generator)
+    )
+
+    async def exercise() -> None:
+        started = asyncio.Event()
+
+        async def generate(request: GenerationRequest) -> str:
+            started.set()
+            await asyncio.Future()
+            return "unexpected"
+
+        generator.generate = AsyncMock(side_effect=generate)
+        settings = telegram_bot.BotSettings(
+            FAKE_TOKEN, ACTOR, LLMSettings(True, TEST_API_KEY, "test-model")
+        )
+        task = asyncio.create_task(telegram_bot.run(settings))
+        await asyncio.wait_for(started.wait(), timeout=1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(exercise())
+    bot.send_message.assert_not_awaited()
+    bot.__aexit__.assert_awaited_once()
+    generator.__aexit__.assert_awaited_once()
+
+
+def test_llm_rechecks_same_chat_after_generation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bot = mock_bot(monkeypatch)
+    provider, conversation = mock_conversation()
+    monkeypatch.setattr(
+        telegram_bot, "is_authorized", MagicMock(side_effect=[True, True, False])
+    )
+    asyncio.run(
+        telegram_bot.handle_update(bot, update(1, PRIVATE_BODY), ACTOR, conversation)
+    )
+    provider.generate.assert_awaited_once()
+    bot.send_message.assert_not_awaited()

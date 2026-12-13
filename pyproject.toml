@@ -3,7 +3,7 @@ name = "eshopi-agent"
 version = "0.1.0"
 description = "Development foundation for eshopi-agent"
 requires-python = ">=3.13,<3.14"
-dependencies = ["python-telegram-bot==22.8"]
+dependencies = ["openai==3.68.0", "python-telegram-bot==22.8"]
 
 [build-system]
 requires = ["uv_build==0.13.15"]
