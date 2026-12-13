@@ -8,7 +8,7 @@ package and development tooling. Runtime dependencies, product services, busines
 deployment changes are outside this feature.
 
 **Tests** ? The package installation test and controlled failure checks are required.
-All tasks below are pending.
+Checkboxes reflect the implementation evidence below.
 
 ## Format
 
@@ -18,13 +18,13 @@ to the repository root unless they link to a design document.
 
 ## Phase 1: Setup (Shared Infrastructure)
 
-- [ ] T001 [P] Set the exact project interpreter to CPython 3.13.18 in `.python-version`, matching the interpreter row in [data-model.md](data-model.md) (FR-001).
-- [ ] T002 [P] Define `eshopi-agent` in `pyproject.toml` with `requires-python = ">=3.13,<3.14"`, an empty runtime dependency list, `uv_build==0.13.15` as the build backend requirement, `tool.uv.required-version = "==0.13.15"`, and exact dev pins for Pytest 9.2.0, Ruff 0.17.7, and Mypy 2.4.1. Follow the project metadata row in [data-model.md](data-model.md) (FR-001, FR-002, FR-008).
+- [X] T001 [P] Set the exact project interpreter to CPython 3.13.18 in `.python-version`, matching the interpreter row in [data-model.md](data-model.md) (FR-001).
+- [X] T002 [P] Define `eshopi-agent` in `pyproject.toml` with `requires-python = ">=3.13,<3.14"`, an empty runtime dependency list, `uv_build==0.13.15` as the build backend requirement, `tool.uv.required-version = "==0.13.15"`, and exact dev pins for Pytest 9.2.0, Ruff 0.17.7, and Mypy 2.4.1. Follow the project metadata row in [data-model.md](data-model.md) (FR-001, FR-002, FR-008).
 
 ## Phase 2: Foundational (Blocking Prerequisites)
 
-- [ ] T003 Configure Pytest in `pyproject.toml` to discover `tests` with strict config, strict markers, and importlib mode. Preserve the nonzero exit on empty collection (depends on T002, FR-006).
-- [ ] T004 Verify the bootstrap uses uv 0.13.15 and that `uv python install` resolves the interpreter declared in `.python-version`. Record the observed versions or the platform blocker (depends on T001?T003, FR-001).
+- [X] T003 Configure Pytest in `pyproject.toml` to discover `tests` with strict config, strict markers, and importlib mode. Preserve the nonzero exit on empty collection (depends on T002, FR-006).
+- [X] T004 Verify the bootstrap uses uv 0.13.15 and that `uv python install` resolves the interpreter declared in `.python-version`. Record the observed versions or the platform blocker (depends on T001?T003, FR-001).
 
 ## Phase 3: User Story 1 - Set up a reproducible environment (P1)
 
@@ -33,15 +33,15 @@ Verify package import from outside the checkout and rejection of missing or stal
 
 ### Tests for User Story 1
 
-- [ ] T005 [US1] Write `tests/test_packaging.py` to invoke `sys.executable` with isolated mode from a temporary directory outside the checkout. Verify import of `eshopi_agent` and installed metadata for `eshopi-agent`, with no custom import path or credentials (depends on T004, FR-003, FR-006).
+- [X] T005 [US1] Write `tests/test_packaging.py` to invoke `sys.executable` with isolated mode from a temporary directory outside the checkout. Verify import of `eshopi_agent` and installed metadata for `eshopi-agent`, with no custom import path or credentials (depends on T004, FR-003, FR-006).
 
 ### Implementation and verification for User Story 1
 
-- [ ] T006 [US1] Create the minimal package at `src/eshopi_agent/__init__.py` with no application behavior or import-time service access (depends on T005, FR-003).
-- [ ] T007 [US1] Generate `uv.lock` with uv 0.13.15 from `pyproject.toml`. Verify direct pins and platform-applicable transitives against the lock row in [data-model.md](data-model.md) (depends on T006, FR-002).
-- [ ] T008 [US1] Run `tests/test_packaging.py` after locked sync. In a separate fresh environment populated by `uv sync --locked --no-install-project`, run the same test using that environment's Python directly so syncing cannot reinstall the package. Record both expected outcomes (depends on T007, FR-003, FR-006, SC-002).
-- [ ] T009 [P] [US1] Perform two fresh locked setups per platform on Windows x86-64 and Ubuntu x86-64 using `.python-version`, `pyproject.toml`, and `uv.lock`. Compare exact Python and applicable installed versions within each platform. Verify the manifest and lock remain unchanged (depends on T007, FR-001, FR-002, SC-001).
-- [ ] T010 [P] [US1] In separate disposable copies, remove `uv.lock` or change a dependency declaration in `pyproject.toml`. Exercise lock validation and locked setup. Record nonzero results and verify the missing lock stays absent and the stale lock stays unchanged (depends on T007, FR-002, SC-001).
+- [X] T006 [US1] Create the minimal package at `src/eshopi_agent/__init__.py` with no application behavior or import-time service access (depends on T005, FR-003).
+- [X] T007 [US1] Generate `uv.lock` with uv 0.13.15 from `pyproject.toml`. Verify direct pins and platform-applicable transitives against the lock row in [data-model.md](data-model.md) (depends on T006, FR-002).
+- [X] T008 [US1] Run `tests/test_packaging.py` after locked sync. In a separate fresh environment populated by `uv sync --locked --no-install-project`, run the same test using that environment's Python directly so syncing cannot reinstall the package. Record both expected outcomes (depends on T007, FR-003, FR-006, SC-002).
+- [X] T009 [P] [US1] Perform two fresh locked setups per platform on Windows x86-64 and Ubuntu x86-64 using `.python-version`, `pyproject.toml`, and `uv.lock`. Compare exact Python and applicable installed versions within each platform. Verify the manifest and lock remain unchanged (depends on T007, FR-001, FR-002, SC-001).
+- [X] T010 [P] [US1] In separate disposable copies, remove `uv.lock` or change a dependency declaration in `pyproject.toml`. Exercise lock validation and locked setup. Record nonzero results and verify the missing lock stays absent and the stale lock stays unchanged (depends on T007, FR-002, SC-001).
 
 ## Phase 4: User Story 2 - Get matching quality results locally and in CI (P1)
 
@@ -50,9 +50,9 @@ that each required check rejects its controlled failure independently.
 
 ### Implementation for User Story 2
 
-- [ ] T011 [US2] Configure Ruff in `pyproject.toml` for `py313` and rules `E4`, `E7`, `E9`, `F`, `I`, `B`, and `UP`. Configure Mypy for Python 3.13 with strict mode and no global missing-import suppression. Scope both tools to `src` and `tests`, with separate read-only lint and format checks (depends on T007, FR-004, FR-005).
-- [ ] T012 [P] [US2] Create `.github/workflows/quality.yml` with one Ubuntu x86-64 job for pull requests and pushes to `main`. Review and pin checkout and setup-uv by full commit SHA, disable checkout credential persistence, grant `contents: read`, install uv 0.13.15, and run every command from [quickstart.md](quickstart.md#run-the-same-sequence-locally-and-in-ci) as a separate step without failure suppression (depends on T011, FR-001, FR-004?FR-008).
-- [ ] T013 [P] [US2] Update `README.md` with bootstrap prerequisites, the exact [quickstart command sequence](quickstart.md#run-the-same-sequence-locally-and-in-ci), formatting fixes, deliberate lock updates, and safe local configuration. Document that the harness needs no product credentials or running services (depends on T011, FR-007, FR-008, FR-010).
+- [X] T011 [US2] Configure Ruff in `pyproject.toml` for `py313` and rules `E4`, `E7`, `E9`, `F`, `I`, `B`, and `UP`. Configure Mypy for Python 3.13 with strict mode and no global missing-import suppression. Scope both tools to `src` and `tests`, with separate read-only lint and format checks (depends on T007, FR-004, FR-005).
+- [X] T012 [P] [US2] Create `.github/workflows/quality.yml` with one Ubuntu x86-64 job for pull requests and pushes to `main`. Review and pin checkout and setup-uv by full commit SHA, disable checkout credential persistence, grant `contents: read`, install uv 0.13.15, and run every command from [quickstart.md](quickstart.md#run-the-same-sequence-locally-and-in-ci) as a separate step without failure suppression (depends on T011, FR-001, FR-004?FR-008).
+- [X] T013 [P] [US2] Update `README.md` with bootstrap prerequisites, the exact [quickstart command sequence](quickstart.md#run-the-same-sequence-locally-and-in-ci), formatting fixes, deliberate lock updates, and safe local configuration. Document that the harness needs no product credentials or running services (depends on T011, FR-007, FR-008, FR-010).
 
 ### Tests for User Story 2
 
@@ -66,17 +66,17 @@ and trackable files. This work can start after foundational setup.
 
 ### Implementation for User Story 3
 
-- [ ] T016 [P] [US3] Add root `.gitignore` rules for local environment files, virtual environments, caches, coverage, and build artifacts. Allow `.env.example` and `uv.lock` to remain trackable, per the ignore-policy row in [data-model.md](data-model.md) (depends on T004, FR-009).
-- [ ] T017 [P] [US3] Add a comments-only `.env.example` explaining that the harness requires no environment variables. Include no real values, credentials, or unused service settings (depends on T004, FR-008).
+- [X] T016 [P] [US3] Add root `.gitignore` rules for local environment files, virtual environments, caches, coverage, and build artifacts. Allow `.env.example` and `uv.lock` to remain trackable, per the ignore-policy row in [data-model.md](data-model.md) (depends on T004, FR-009).
+- [X] T017 [P] [US3] Add a comments-only `.env.example` explaining that the harness requires no environment variables. Include no real values, credentials, or unused service settings (depends on T004, FR-008).
 
 ### Tests for User Story 3
 
-- [ ] T018 [US3] Use `git check-ignore` against representative `.env`, local variants, virtual-environment files, caches, coverage, and build output. Verify that `.env.example` and `uv.lock` remain trackable and scan the example and feature diff for secrets (depends on T007, T016, T017, FR-008, FR-009, SC-004).
+- [X] T018 [US3] Use `git check-ignore` against representative `.env`, local variants, virtual-environment files, caches, coverage, and build output. Verify that `.env.example` and `uv.lock` remain trackable and scan the example and feature diff for secrets (depends on T007, T016, T017, FR-008, FR-009, SC-004).
 - [ ] T019 [US3] Run the `README.md` sequence in a fresh environment with no product credentials or running services. Verify that an authorized run of `.github/workflows/quality.yml` passes with no product credentials or services configured. Reuse T014's passing hosted run if it covers the same final revision and those conditions are confirmed. Otherwise, obtain separate authorized hosted evidence. Record the local and hosted results separately (depends on T014, T018, FR-008, SC-004).
 
 ## Final Phase: Polish and Cross-Cutting Concerns
 
-- [ ] T020 Follow `README.md` alone from a clean checkout. Complete the full check sequence and locate instructions for formatting, dependency updates, and local configuration. Record missing or misleading steps and correct only the developer guide as needed (depends on T013, T018, FR-010, SC-005).
+- [X] T020 Follow `README.md` alone from a clean checkout. Complete the full check sequence and locate instructions for formatting, dependency updates, and local configuration. Record missing or misleading steps and correct only the developer guide as needed (depends on T013, T018, FR-010, SC-005).
 - [ ] T021 Reconcile the per-platform and hosted evidence with [spec.md](spec.md#measurable-outcomes) and [quickstart.md](quickstart.md#record-acceptance-evidence). Link actual command outputs or CI run references to each criterion and identify unrun checks with reasons. Review the Git diff for out-of-scope files, secrets, and leftover probes. Resolve constitutional violations before human review and merge (depends on T009, T010, T015, T019, T020, SC-001?SC-005).
   - **Final-revision evidence.** Record the candidate revision and relevant inputs for each result. Recheck evidence after the last implementation or README correction, including T020. If `pyproject.toml`, `uv.lock`, or interpreter configuration changed after setup or lock verification, rerun the affected checks. If the README, workflow, check configuration, or checked files changed, repeat command parity and the affected checks. Require the clean local and hosted quality results to cover the same final revision for SC-003.
   - **Hosted failure evidence.** For T015, use explicitly authorized disposable test pull requests that trigger the planned workflow, or an equivalent authorized hosted validation path. Base the five isolated probes on the final candidate and record each probe revision, CI run link, and intended failing step. Rerun affected probes if relevant inputs change. Keep failure probes out of delivery changes and never merge them or push them to `main`. If hosted execution is unavailable or unauthorized, record the affected checks and criteria as pending. Local failures alone do not satisfy the hosted requirement.
@@ -139,9 +139,22 @@ Consolidate verification outcomes in T021.
 
 - **Verified during task generation** ? The task list is traceable to FR-001 through FR-010
   and SC-001 through SC-005. Versions were checked against the approved plan.
-- **Pending implementation** ? No dependency resolution, clean installs, package tests,
-  linting, formatting, type checks, hygiene probes, or hosted CI runs have been executed.
-  The reviewed action SHAs will be selected in T012. Hosted acceptance evidence depends on
-  authorized CI runs and must be recorded as pending until those runs occur.
+- **Verified locally** ? The eight README commands passed in the Windows working tree and in
+  two fresh environments each on Windows x86-64 and Ubuntu 26.04 x86-64 under WSL. Installed
+  versions matched within each platform (14 distributions on Windows and 13 on Ubuntu).
+  The manifest and lock remained unchanged. On both platforms, the missing-package test failed
+  with exit 1, and both missing and stale locks were rejected by the lock check and locked sync
+  with exit 1. No lock was created or rewritten.
+- **Verified locally** ? Ruff lint and formatting and strict Mypy passed. Pytest passed one
+  isolated package installation test. Five disposable Windows probes reached the intended
+  gates. Lint, formatting, typing, and the failing test each exited 1. Empty collection exited
+  5. The environment and Git ignore checks passed for 16 ignored paths, and both
+  `.env.example` and `uv.lock` remained trackable. Static comparison confirmed all eight
+  commands in the README, quickstart and workflow, with no configured product credentials or
+  services in the workflow.
+- **Pending hosted evidence** ? T014, T015, T019 and T021 remain open. No passing hosted job or
+  five hosted failure runs were observed. Ubuntu WSL results are local and do not verify the
+  configured Ubuntu 24.04 GitHub Actions runner. Final acceptance must reconcile local and
+  hosted evidence for the same final revision.
 - Use only the planned harness files. Obtain explicit authorization before any commit, push,
   or merge. Require human review before merging.
