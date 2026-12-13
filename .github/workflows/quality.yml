@@ -1,0 +1,46 @@
+name: Quality
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.15"
+      - name: Install Python
+        run: >-
+          uv python install
+      - name: Check dependency lock
+        run: >-
+          uv lock --check
+      - name: Sync locked dependencies
+        run: >-
+          uv sync --locked
+      - name: Verify Python version
+        run: >-
+          uv run --locked python -c "import sys; raise SystemExit(sys.version_info[:3] != (3, 13, 18))"
+      - name: Lint
+        run: >-
+          uv run --locked ruff check src tests
+      - name: Check formatting
+        run: >-
+          uv run --locked ruff format --check src tests
+      - name: Check types
+        run: >-
+          uv run --locked mypy src tests
+      - name: Run tests
+        run: >-
+          uv run --locked pytest
