@@ -26,3 +26,22 @@ class GenerationFailure(StrEnum):
 
 class TextGenerator(Protocol):
     async def generate(self, request: GenerationRequest) -> str | GenerationFailure: ...
+
+
+@dataclass(frozen=True)
+class FunctionDefinition:
+    name: str
+    description: str
+    parameters: dict[str, object]
+
+
+@dataclass(frozen=True)
+class FunctionProposal:
+    name: str
+    arguments: str = field(repr=False)
+
+
+class FunctionProposer(Protocol):
+    async def propose(
+        self, request: GenerationRequest, definitions: tuple[FunctionDefinition, ...]
+    ) -> FunctionProposal | GenerationFailure | None: ...

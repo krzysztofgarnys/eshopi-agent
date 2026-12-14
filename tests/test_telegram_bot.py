@@ -1,8 +1,10 @@
 import asyncio
+import json
 import logging
 from datetime import UTC, datetime
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
 
 import pytest
 from telegram import Bot, Chat, Message, Update, User
@@ -18,10 +20,25 @@ from telegram.error import (
 from eshopi_agent import telegram_bot
 from eshopi_agent.conversation import FALLBACK, TOO_LONG, Conversation, LLMSettings
 from eshopi_agent.llm import (
+    FunctionProposal,
+    FunctionProposer,
     GenerationFailure,
     GenerationRequest,
     TextGenerator,
     TextMessage,
+)
+from eshopi_agent.task_management import BAD_CONFIRMATION, TaskManagement
+from eshopi_agent.tasks import (
+    Change,
+    Definition,
+    Frequency,
+    Outcome,
+    OutcomeKind,
+    Page,
+    Schedule,
+    State,
+    Task,
+    TaskStore,
 )
 
 FAKE_TOKEN = "123:dummy-token-for-tests"
@@ -114,6 +131,7 @@ def update(
     chat_type: str = "private",
     chat_id: int | None = ACTOR,
     edited: bool = False,
+    reply_to: Message | None = None,
 ) -> Update:
     sender = User(sender_id, "Test user", False) if sender_id is not None else None
     message = Message(
@@ -122,12 +140,137 @@ def update(
         Chat(chat_id, chat_type) if chat_id is not None else cast(Chat, None),
         from_user=sender,
         text=text,
+        reply_to_message=reply_to,
     )
     return (
         Update(number, edited_message=message)
         if edited
         else Update(number, message=message)
     )
+
+
+def test_task_mode_exact_confirmation_and_all_operations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bot = mock_bot(monkeypatch)
+    bot_id = 123
+    provider = AsyncMock(spec=FunctionProposer)
+    store = AsyncMock(spec=TaskStore)
+    task = Task(
+        uuid4(),
+        Definition("Stock", "Count", Schedule(Frequency.INTERVAL, 120)),
+        State.ENABLED,
+    )
+    store.has_receipt.return_value = False
+    store.create.return_value = Outcome(OutcomeKind.CREATED, task.id, task.state)
+    store.list.return_value = Page((task,), False)
+    store.resolve.return_value = task
+    store.change.side_effect = [
+        Outcome(OutcomeKind.UPDATED, task.id, State.PAUSED),
+        Outcome(OutcomeKind.UPDATED, task.id, State.ENABLED),
+        Outcome(OutcomeKind.DELETED, task.id),
+    ]
+    mode = telegram_bot.TaskMode(
+        bot_id,
+        TaskManagement(
+            ACTOR,
+            bot_id,
+            cast(FunctionProposer, provider),
+            cast(TaskStore, store),
+            (),
+        ),
+    )
+
+    async def send(incoming: Update) -> str:
+        await telegram_bot.handle_update(bot, incoming, ACTOR, task_mode=mode)
+        return str(bot.send_message.await_args.kwargs["text"])
+
+    def original(n: int, text: str, author: int = bot_id) -> Message:
+        return Message(
+            n,
+            datetime.now(UTC),
+            Chat(ACTOR, "private"),
+            from_user=User(author, "Test", author == bot_id),
+            text=text,
+        )
+
+    async def scenario() -> None:
+        assert await send(update(1, "/start")) == "eshopi-agent is ready."
+        await telegram_bot.handle_update(
+            bot, update(2, "List", sender_id=9), ACTOR, task_mode=mode
+        )
+        provider.propose.assert_not_awaited()
+        assert await send(update(3, "/confirm")) == BAD_CONFIRMATION
+        provider.propose.assert_not_awaited()
+        provider.propose.return_value = FunctionProposal(
+            "create_task",
+            json.dumps(
+                {
+                    "name": "Stock",
+                    "reminder_text": "Count",
+                    "frequency": "interval",
+                    "interval_value": 2,
+                    "interval_unit": "hours",
+                    "weekday": None,
+                    "local_time": None,
+                    "time_zone": None,
+                }
+            ),
+        )
+        preview = await send(update(4, "Create Stock every two hours"))
+        store.create.assert_not_awaited()
+        assert (
+            await send(update(5, "/confirm", reply_to=original(40, preview, ACTOR)))
+            == BAD_CONFIRMATION
+        )
+        assert (
+            await send(update(6, "/confirm", reply_to=original(40, preview + " ")))
+            == BAD_CONFIRMATION
+        )
+        assert (
+            await send(update(7, "/confirm", reply_to=original(40, preview)))
+        ).startswith("Saved:")
+        assert (
+            await send(update(8, "/confirm", reply_to=original(40, preview)))
+            == BAD_CONFIRMATION
+        )
+        provider.propose.assert_awaited_once()
+        store.create.assert_awaited_once()
+        provider.propose.return_value = FunctionProposal(
+            "list_tasks", '{"after_id":null}'
+        )
+        assert "Stock" in await send(update(9, "List tasks"))
+        store.list.assert_awaited_once_with(ACTOR, None)
+        for n, change in enumerate(Change, start=10):
+            provider.propose.return_value = FunctionProposal(
+                change.value, '{"selector":"Stock"}'
+            )
+            preview = await send(update(n, f"{change.name} task Stock"))
+            assert str(task.id) in preview
+            resolves = store.resolve.await_count
+            store.resolve.return_value = Outcome(OutcomeKind.AMBIGUOUS)
+            text = await send(
+                update(n + 50, "/confirm", reply_to=original(n + 100, preview))
+            )
+            assert store.resolve.await_count == resolves
+            assert text.startswith(
+                "Deleted:" if change == Change.DELETE else "Updated:"
+            )
+            assert store.change.await_args.args[2:] == (task.id, change)
+            store.resolve.return_value = task
+        assert provider.propose.await_count == 5
+        assert store.change.await_count == 3
+        provider.propose.return_value = FunctionProposal(
+            "list_tasks", '{"after_id":null}'
+        )
+        sends = bot.send_message.await_count
+        bot.send_message.side_effect = TimedOut
+        await telegram_bot.handle_update(
+            bot, update(90, "List tasks"), ACTOR, task_mode=mode
+        )
+        assert bot.send_message.await_count == sends + 1
+
+    asyncio.run(scenario())
 
 
 def test_authorized_private_replies(monkeypatch: pytest.MonkeyPatch) -> None:

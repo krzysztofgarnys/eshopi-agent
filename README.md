@@ -37,7 +37,8 @@ within the declared constraints.
 
 ## Local configuration
 
-The QA harness needs no environment variables and does not load an environment file.
+The default QA checks need no environment variables and do not load an environment file.
+The separately selected PostgreSQL integration tests require a test database URL.
 
 ## Run the Telegram bot
 
@@ -71,3 +72,64 @@ and `/start` always returns `eshopi-agent is ready.` to the authorized user.
 
 The [manual LLM smoke test](specs/003-llm-integration/quickstart.md#manual-llm-smoke-test)
 requires separate operator authorization. Automated tests mock Telegram and OpenAI.
+
+### Start PostgreSQL and enable task management
+
+Install Docker Desktop with the Compose plugin and start Docker Desktop. In a PowerShell
+terminal at the repository root, run these commands. Enter a development database password
+at the masked prompt.
+
+```powershell
+$env:POSTGRES_DB = 'eshopi_agent'
+$env:POSTGRES_USER = 'eshopi_dev'
+$credential = Get-Credential -UserName $env:POSTGRES_USER -Message 'Enter a local PostgreSQL password'
+$env:POSTGRES_PASSWORD = $credential.GetNetworkCredential().Password
+$encodedPassword = [Uri]::EscapeDataString($env:POSTGRES_PASSWORD)
+$env:ESHOPI_DATABASE_URL = "postgresql+psycopg://${env:POSTGRES_USER}:${encodedPassword}@127.0.0.1:5432/${env:POSTGRES_DB}"
+docker compose --env-file .env.example up -d --wait db
+uv run --locked alembic upgrade head
+```
+
+Compose binds PostgreSQL to loopback and keeps data in a named volume. Use the same database
+settings on subsequent starts. `docker compose --env-file .env.example stop db` stops the
+service and keeps its data. Run it from a shell with the same Compose settings.
+
+Supply `ESHOPI_TASKS_ENABLED=true`, `ESHOPI_LLM_ENABLED=true`, `ESHOPI_DATABASE_URL`,
+`OPENAI_API_KEY`, `OPENAI_MODEL`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_AUTHORIZED_USER_ID`
+through protected operator settings. Select a Responses model that supports function calling.
+Task mode sends the current ordinary request with task schemas and uses application-authored
+replies. List tasks by asking in ordinary language. To change one definition, review the bot's
+preview and reply directly to it with `/confirm` within five minutes. Intervals use whole minutes
+or hours. Daily and weekly schedules need a local time and an explicit zone such as
+`Europe/Warsaw`. Reminder execution and delivery are outside this feature.
+
+### Run Feature 004 in Visual Studio Code
+
+1. Open the repository folder in VS Code. Install the Microsoft Python and Python Debugger
+   extensions, then run `uv sync --locked` from the repository root.
+2. Run **Python: Select Interpreter** and choose `.venv/Scripts/python.exe` on Windows
+   (`.venv/bin/python` on Linux or macOS).
+3. Start PostgreSQL and apply migrations using the commands above. Keep the bot settings in
+   your protected local environment. The existing **Eshopi Agent - Telegram** launch profile
+   can load them from the workspace's Git-ignored `.env` file. Add the task settings listed
+   above locally and keep the file out of Git.
+4. Open **Run and Debug**, select **Eshopi Agent - Telegram**, and press **F5**. Send
+   `/start` from the configured Telegram private chat. Stop debugging before starting another
+   bot instance with the same token.
+
+### Run PostgreSQL integration tests
+
+With the development Compose service running, create a separate test database once, then run
+the marked tests. The test suite applies Alembic migrations itself.
+
+```powershell
+docker compose --env-file .env.example exec -T db createdb -U $env:POSTGRES_USER eshopi_agent_test
+$env:ESHOPI_TEST_DATABASE_URL = "postgresql+psycopg://${env:POSTGRES_USER}:${encodedPassword}@127.0.0.1:5432/eshopi_agent_test"
+uv run --locked pytest -m postgres
+```
+
+Keep the test URL separate from the application URL. The test database name must end in
+`_test`. The unmarked QA command remains usable without PostgreSQL. GitHub Actions starts a
+disposable PostgreSQL service and requires the marked suite in addition to the existing gates.
+
+See the [Feature 004 smoke walkthrough](specs/004-tool-calling-task-management/quickstart.md#manual-operator-smoke-test).

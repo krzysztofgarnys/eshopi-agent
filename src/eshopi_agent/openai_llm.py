@@ -3,9 +3,14 @@
 from typing import Self
 
 from openai import APITimeoutError, AsyncOpenAI, DefaultAsyncHttpxClient, OpenAIError
-from openai.types.responses import ResponseInputParam
+from openai.types.responses import ResponseInputParam, ToolParam
 
-from eshopi_agent.llm import GenerationFailure, GenerationRequest
+from eshopi_agent.llm import (
+    FunctionDefinition,
+    FunctionProposal,
+    GenerationFailure,
+    GenerationRequest,
+)
 
 OPENAI_ENDPOINT = "https://api.openai.com/v1"
 MAX_OUTPUT_TOKENS = 512
@@ -51,3 +56,53 @@ class OpenAITextGenerator:
         if response.status != "completed" or not response.output_text.strip():
             return GenerationFailure.UNUSABLE_OUTPUT
         return response.output_text
+
+    async def propose(
+        self, request: GenerationRequest, definitions: tuple[FunctionDefinition, ...]
+    ) -> FunctionProposal | GenerationFailure | None:
+        messages: ResponseInputParam = [
+            {"role": message.role, "content": message.text}
+            for message in request.messages
+        ]
+        tools: list[ToolParam] = [
+            {
+                "type": "function",
+                "name": item.name,
+                "description": item.description,
+                "parameters": item.parameters,
+                "strict": True,
+            }
+            for item in definitions
+        ]
+        try:
+            response = await self._client.responses.create(
+                model=self._model,
+                instructions=request.system_prompt,
+                input=messages,
+                tools=tools,
+                tool_choice="auto",
+                parallel_tool_calls=False,
+                max_output_tokens=MAX_OUTPUT_TOKENS,
+                store=False,
+                timeout=request.deadline_seconds,
+            )
+        except APITimeoutError:
+            return GenerationFailure.TIMEOUT
+        except (OpenAIError, ValueError):
+            return GenerationFailure.PROVIDER_ERROR
+
+        if response.status != "completed":
+            return GenerationFailure.UNUSABLE_OUTPUT
+        calls = [item for item in response.output if item.type == "function_call"]
+        if len(calls) > 1:
+            return GenerationFailure.UNUSABLE_OUTPUT
+        if not calls:
+            return None
+        call = calls[0]
+        if (
+            not call.name
+            or not call.arguments
+            or call.status not in (None, "completed")
+        ):
+            return GenerationFailure.UNUSABLE_OUTPUT
+        return FunctionProposal(call.name, call.arguments)

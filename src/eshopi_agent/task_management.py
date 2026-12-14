@@ -1,0 +1,268 @@
+"""Read-only interpretation and explicit confirmation of Telegram task changes."""
+
+import json
+import logging
+import re
+from asyncio import timeout
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from eshopi_agent.conversation import MAX_TEXT_LENGTH, TOO_LONG
+from eshopi_agent.llm import (
+    FunctionProposer,
+    GenerationFailure,
+    GenerationRequest,
+    TextMessage,
+)
+from eshopi_agent.task_confirmation import (
+    PREVIEW_MARKER,
+    Confirmation,
+    Origin,
+    PreviewReply,
+)
+from eshopi_agent.task_tools import TaskResult, registry
+from eshopi_agent.tasks import OutcomeKind, Page, StoreUnavailable, TaskStore
+from eshopi_agent.tools import Prepared, Scope, ToolError, ToolRejected
+
+LOG = logging.getLogger(__name__)
+INSTRUCTIONS = (
+    "Interpret one private reminder-management request. Never propose a mutation for questions,"
+    " negations, quoted examples, ambiguous requests, or multiple intents. Only use the declared"
+    " functions. Preserve user-supplied reminder text and names. Do not invent missing fields,"
+    " time zones, cursors, or targets. Use null for missing or inapplicable arguments."
+    " For unsupported schedules or requests, return no function call."
+)
+GUIDANCE = (
+    "Please send one complete task request. For example, create a reminder named Stock check"
+    " with text Count shelves every 2 hours. Daily and weekly reminders need a local time"
+    " and time zone; weekly also needs a weekday. For an existing task, include its exact"
+    " name or ID."
+)
+UNAVAILABLE = "Task management is unavailable right now."
+BAD_CONFIRMATION = (
+    "That confirmation is invalid, expired, or already used. Request a fresh preview."
+)
+STATE_NOTE = "States describe saved definitions. Reminder execution and delivery are unavailable."
+
+
+@dataclass(frozen=True)
+class TaskReply:
+    text: str = field(repr=False)
+
+
+def _wire_length(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _render(result: TaskResult) -> str:
+    if isinstance(result, Page):
+        if not result.tasks:
+            return f"No reminders on this page.\n\n{STATE_NOTE}"
+        lines: list[str] = []
+        last_id = None
+        for task in result.tasks:
+            definition = task.definition
+            line = (
+                f"{task.id} · {task.state.value} · {definition.schedule.label()}\n"
+                f"Name: {definition.name}\nReminder: {definition.reminder_text}"
+            )
+            if _wire_length("\n\n".join([*lines, line])) > MAX_TEXT_LENGTH - 180:
+                break
+            lines.append(line)
+            last_id = task.id
+        if last_id is not None and (result.more or len(lines) < len(result.tasks)):
+            lines.append(f"To continue, send: List tasks after {last_id}")
+        return "\n\n".join([*lines, STATE_NOTE])
+    if result.kind in (
+        OutcomeKind.CREATED,
+        OutcomeKind.UPDATED,
+        OutcomeKind.ALREADY_IN_STATE,
+    ):
+        assert result.state is not None
+        verb = {
+            OutcomeKind.CREATED: "Saved",
+            OutcomeKind.UPDATED: "Updated",
+            OutcomeKind.ALREADY_IN_STATE: "Already in that state",
+        }[result.kind]
+        return f"{verb}: {result.task_id} ({result.state.value}).\n\n{STATE_NOTE}"
+    if result.kind == OutcomeKind.DELETED:
+        return f"Deleted: {result.task_id}.\n\n{STATE_NOTE}"
+    return {
+        OutcomeKind.MISSING: "That reminder no longer exists.",
+        OutcomeKind.AMBIGUOUS: GUIDANCE,
+        OutcomeKind.ALREADY_PROCESSED: "This request was already processed. List tasks to check the saved state.",
+        OutcomeKind.UNAVAILABLE: "The change could not be saved. Request a new preview to try again.",
+        OutcomeKind.UNCERTAIN: "I could not verify the outcome. List tasks before requesting another change.",
+    }[result.kind]
+
+
+class TaskManagement:
+    def __init__(
+        self,
+        authorized_user: int,
+        bot_id: int,
+        proposer: FunctionProposer,
+        store: TaskStore,
+        secrets: tuple[str, ...],
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self._authorized_user = authorized_user
+        self._bot_id = bot_id
+        self._proposer = proposer
+        self._store = store
+        self._tools = registry(store, self._allowed)
+        self._secrets = tuple(secret for secret in secrets if secret)
+        self._confirmation = Confirmation() if clock is None else Confirmation(clock)
+
+    def _allowed(self, scope: Scope, operation: str) -> bool:
+        return (
+            scope.actor == self._authorized_user
+            and scope.bot == self._bot_id
+            and scope.chat > 0
+        )
+
+    def _protected(self, text: str) -> bool:
+        return PREVIEW_MARKER in text or any(secret in text for secret in self._secrets)
+
+    def _arguments_protected(self, arguments: str) -> bool:
+        def inspect(value: object) -> bool:
+            if isinstance(value, str):
+                return self._protected(value)
+            if isinstance(value, dict):
+                return any(inspect(key) or inspect(item) for key, item in value.items())
+            if isinstance(value, list):
+                return any(map(inspect, value))
+            return False
+
+        try:
+            return inspect(json.loads(arguments))
+        except (ValueError, RecursionError):
+            return True
+
+    def _reply(self, text: str) -> TaskReply:
+        return TaskReply(UNAVAILABLE if self._protected(text) else text)
+
+    @staticmethod
+    def _audit(
+        scope: Scope, update: int | str, operation: str, result: str, key: str = ""
+    ) -> None:
+        # The trusted delivery key and update ID correlate the two separate Telegram turns.
+        LOG.info(
+            "update=%s actor=%s operation=%s result=%s proposal=%s",
+            update,
+            scope.actor,
+            operation,
+            result,
+            key.rsplit(":", 1)[-1],
+        )
+
+    @staticmethod
+    def _valid_origin(origin: Origin) -> bool:
+        scope = origin.scope
+        match = re.fullmatch(
+            rf"telegram:{scope.bot}:{scope.chat}:([1-9][0-9]{{0,18}})",
+            origin.delivery_key,
+        )
+        return (
+            match is not None
+            and int(match.group(1)) <= 2**63 - 1
+            and origin.received_at > 0
+        )
+
+    async def propose(self, origin: Origin, text: str, update: int | str) -> TaskReply:
+        scope = origin.scope
+        if not self._allowed(scope, "interpret") or not self._valid_origin(origin):
+            self._audit(scope, update, "interpret", "denied")
+            return TaskReply(UNAVAILABLE)
+        key = origin.delivery_key
+        self._audit(scope, update, "interpret", "authorized", key)
+        if len(text) > MAX_TEXT_LENGTH:
+            return TaskReply(TOO_LONG)
+        if not text.strip() or self._protected(text):
+            self._audit(scope, update, "interpret", "invalid_input", key)
+            return TaskReply(UNAVAILABLE)
+        request = GenerationRequest(INSTRUCTIONS, (TextMessage("user", text),))
+        try:
+            async with timeout(request.deadline_seconds):
+                proposal = await self._proposer.propose(
+                    request, self._tools.definitions()
+                )
+        except TimeoutError:
+            proposal = GenerationFailure.TIMEOUT
+        if proposal is None:
+            self._audit(scope, update, "interpret", "clarification_needed", key)
+            return TaskReply(GUIDANCE)
+        if isinstance(proposal, GenerationFailure):
+            self._audit(scope, update, "interpret", proposal.value, key)
+            return TaskReply(UNAVAILABLE)
+        if self._arguments_protected(proposal.arguments):
+            self._audit(scope, update, "interpret", "invalid_arguments", key)
+            return TaskReply(GUIDANCE)
+        try:
+            result = await self._tools.propose(
+                scope, proposal.name, proposal.arguments, text
+            )
+            if isinstance(result, Prepared):
+                if self._arguments_protected(result.intent.arguments) or (
+                    result.target_name is not None
+                    and self._protected(result.target_name)
+                ):
+                    self._audit(scope, update, "prepare", "protected_content", key)
+                    return TaskReply(UNAVAILABLE)
+                if await self._store.has_receipt(key):
+                    self._audit(scope, update, "prepare", "already_processed", key)
+                    return TaskReply(
+                        "This request was already processed. List tasks to check the saved state."
+                    )
+                preview = self._confirmation.issue(origin, result)
+                self._audit(
+                    scope,
+                    update,
+                    result.intent.operation,
+                    "preview" if preview else "invalid_preview",
+                    key,
+                )
+                return TaskReply(
+                    preview
+                    or "Request a fresh preview with a shorter, complete instruction."
+                )
+            self._audit(scope, update, "list_tasks", "read", key)
+            return self._reply(_render(result))
+        except ToolRejected as error:
+            self._audit(scope, update, "interpret", error.error.value, key)
+            return TaskReply(
+                "No reminder matched that name or ID."
+                if error.error == ToolError.MISSING
+                else GUIDANCE
+            )
+        except StoreUnavailable:
+            self._audit(scope, update, "interpret", "unavailable", key)
+            return TaskReply(UNAVAILABLE)
+
+    async def confirm(
+        self, scope: Scope, reply: PreviewReply | None, update: int | str
+    ) -> TaskReply:
+        if not self._allowed(scope, "confirm"):
+            self._audit(scope, update, "confirm", "denied")
+            return TaskReply(BAD_CONFIRMATION)
+        approval = (
+            self._confirmation.verify(scope, reply) if reply is not None else None
+        )
+        if approval is None:
+            self._audit(scope, update, "confirm", "invalid_confirmation")
+            return TaskReply(BAD_CONFIRMATION)
+        key = approval.delivery_key
+        self._audit(scope, update, "confirm", "accepted", key)
+        try:
+            result = await self._tools.execute(scope, approval)
+        except ToolRejected as error:
+            self._audit(scope, update, "execute", error.error.value, key)
+            return TaskReply(BAD_CONFIRMATION)
+        self._audit(
+            scope,
+            update,
+            approval.intent.operation,
+            "read" if isinstance(result, Page) else result.kind.value,
+            key,
+        )
+        return self._reply(_render(result))

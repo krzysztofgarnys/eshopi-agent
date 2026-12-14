@@ -1,15 +1,16 @@
 # eshopi-agent architecture
 
-This document describes the MVP architecture. The [product vision](product-vision.md) defines
+This document describes the MVP architecture, including components planned for later increments. The [product vision](product-vision.md) defines
 product scope. The [ratified constitution](../.specify/memory/constitution.md) governs design
 and delivery, and [AGENTS.md](../AGENTS.md) describes the repository workflow.
 
 ## 1. System context
 
-One authorized user manages recurring tasks in Telegram. The first recurring task monitors one
-email account and triages incoming messages under user-defined policies. Background execution
-continues without an active conversation. The MVP prepares reply suggestions for review and has
-no outbound email sending capability.
+One authorized user manages recurring tasks in Telegram. Feature 004 stores recurring reminder
+definitions and their configured states. Its [feature specification](../specs/004-tool-calling-task-management/spec.md)
+sets that delivery boundary. The planned email MVP runs scheduled triage for one account and
+prepares reply suggestions for review. Feature 004 has no scheduler, email integration, reminder
+delivery, or persistent conversation history.
 
 ```mermaid
 flowchart LR
@@ -52,31 +53,33 @@ the application database.
 ```mermaid
 sequenceDiagram
     actor User
-    participant Telegram as Telegram adapter
-    participant App as Application
+    participant App as Telegram and application
     participant LLM as OpenAI adapter
     participant DB as PostgreSQL
-    User->>Telegram: Send a task instruction
-    Telegram->>App: Forward update from the configured user
-    App->>DB: Load relevant state and context
-    App->>LLM: Request a structured proposal
-    LLM-->>App: Return a proposed action or clarification
-    alt Proposal is valid and authorized
-        App->>DB: Apply operation and record outcome
-        App-->>Telegram: Return application result
-    else Clarification or approval is needed
-        App-->>Telegram: Ask for clarification or approval
-    else Proposal is denied or invalid
-        App-->>Telegram: Return a safe explanation
+    User->>App: Send task instruction
+    App->>LLM: Request at most one structured proposal
+    LLM-->>App: Return one function call or no action
+    alt Authorized read
+        App->>DB: List the owner's saved reminders
+        App-->>User: Report saved definitions
+    else Valid mutation proposal
+        App-->>User: Show the exact, signed preview
+        User->>App: Reply directly with /confirm
+        App->>App: Verify scope, expiry and single use
+        App->>DB: Commit the change and receipt together
+        App-->>User: Report the committed outcome
+    else Clarification or denial
+        App-->>User: Ask for details or show a safe result
     end
-    Telegram-->>User: Report the result
 ```
 
-The application validates the proposed operation and arguments, checks current task state, and
-applies authorization before executing. It reports success only after persistence succeeds.
-Repeated delivery of the same Telegram update must not repeat a task mutation. For a list
-operation, the application reads and filters current state without changing task definitions.
-Any required approval is verified by the application before the operation proceeds.
+The fixed registry uses Pydantic schemas and separates read handlers from confirmed write
+handlers. The executor receives the application policy and verified confirmation, independent of
+Telegram, the model provider and task-specific storage. The initial implementation makes one
+model request per eligible instruction. Confirmation uses the signed preview and never calls
+the model. Previewing a change does not write task state. A transactional receipt keyed to the
+original Telegram proposal makes confirmed changes idempotent across restarts and deletion.
+The same dispatch boundary can register future integration handlers.
 
 ## 5. Scheduled email monitoring
 

@@ -7,7 +7,13 @@ import pytest
 from openai import OpenAIError
 
 from eshopi_agent import openai_llm
-from eshopi_agent.llm import GenerationFailure, GenerationRequest, TextMessage
+from eshopi_agent.llm import (
+    FunctionDefinition,
+    FunctionProposal,
+    GenerationFailure,
+    GenerationRequest,
+    TextMessage,
+)
 
 REQUEST = GenerationRequest(
     "test instruction",
@@ -90,3 +96,47 @@ def test_sdk_error_is_sanitized(
     ) is (GenerationFailure.PROVIDER_ERROR)
     sdk.responses.create.assert_awaited_once()
     assert "raw-secret-error" not in caplog.text
+
+
+@pytest.mark.parametrize("count", [0, 1, 2])
+def test_one_stateless_function_proposal(sdk: MagicMock, count: int) -> None:
+    call = SimpleNamespace(
+        type="function_call", status="completed", name="list_tasks", arguments="{}"
+    )
+    sdk.responses.create.return_value = SimpleNamespace(
+        status="completed", output=[call] * count, output_text="Untrusted success claim"
+    )
+    schema: dict[str, object] = {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": False,
+    }
+    proposal = asyncio.run(
+        openai_llm.OpenAITextGenerator("fake", "test").propose(
+            REQUEST, (FunctionDefinition("list_tasks", "List", schema),)
+        )
+    )
+    assert (
+        proposal
+        == [
+            None,
+            FunctionProposal("list_tasks", "{}"),
+            GenerationFailure.UNUSABLE_OUTPUT,
+        ][count]
+    )
+    sdk.responses.create.assert_awaited_once()
+    options = sdk.responses.create.await_args.kwargs
+    assert options["tools"] == [
+        {
+            "type": "function",
+            "name": "list_tasks",
+            "description": "List",
+            "parameters": schema,
+            "strict": True,
+        }
+    ]
+    assert options["store"] is False
+    assert options["parallel_tool_calls"] is False
+    assert options["tool_choice"] == "auto"
+    assert options["timeout"] == 10

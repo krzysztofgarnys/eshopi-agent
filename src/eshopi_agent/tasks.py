@@ -1,0 +1,104 @@
+"""Reminder definitions and the persistence boundary."""
+
+from dataclasses import dataclass, field
+from datetime import time
+from enum import StrEnum
+from typing import Protocol
+from uuid import UUID
+
+
+class Frequency(StrEnum):
+    INTERVAL = "interval"
+    DAILY = "daily"
+    WEEKLY = "weekly"
+
+
+class State(StrEnum):
+    ENABLED = "enabled"
+    PAUSED = "paused"
+
+
+@dataclass(frozen=True)
+class Schedule:
+    frequency: Frequency
+    interval_minutes: int | None = None
+    weekday: int | None = None
+    local_time: time | None = None
+    time_zone: str | None = None
+
+    def label(self) -> str:
+        if self.frequency == Frequency.INTERVAL:
+            return f"Every {self.interval_minutes} min"
+        assert self.local_time is not None
+        clock = self.local_time.isoformat(timespec="minutes")
+        if self.frequency == Frequency.DAILY:
+            return f"Daily {clock} {self.time_zone}"
+        assert self.weekday is not None
+        day = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[self.weekday - 1]
+        return f"{day} {clock} {self.time_zone}"
+
+
+@dataclass(frozen=True)
+class Definition:
+    name: str = field(repr=False)
+    reminder_text: str = field(repr=False)
+    schedule: Schedule
+
+
+@dataclass(frozen=True)
+class Task:
+    id: UUID
+    definition: Definition
+    state: State
+
+
+class Change(StrEnum):
+    PAUSE = "pause_task"
+    RESUME = "resume_task"
+    DELETE = "delete_task"
+
+    def state(self) -> State | None:
+        return {
+            self.PAUSE: State.PAUSED,
+            self.RESUME: State.ENABLED,
+            self.DELETE: None,
+        }[self]
+
+
+class OutcomeKind(StrEnum):
+    CREATED = "created"
+    UPDATED = "updated"
+    ALREADY_IN_STATE = "already_in_state"
+    DELETED = "deleted"
+    MISSING = "missing"
+    AMBIGUOUS = "ambiguous"
+    ALREADY_PROCESSED = "already_processed"
+    UNAVAILABLE = "unavailable"
+    UNCERTAIN = "uncertain"
+
+
+@dataclass(frozen=True)
+class Outcome:
+    kind: OutcomeKind
+    task_id: UUID | None = None
+    state: State | None = None
+
+
+@dataclass(frozen=True)
+class Page:
+    tasks: tuple[Task, ...]
+    more: bool
+
+
+class StoreUnavailable(Exception):
+    """Storage could not complete a read."""
+
+
+class TaskStore(Protocol):
+    async def has_receipt(self, key: str) -> bool: ...
+    async def list(self, owner: int, after: UUID | None) -> Page: ...
+    async def resolve(self, owner: int, selector: UUID | str) -> Task | Outcome: ...
+    async def create(self, owner: int, key: str, definition: Definition) -> Outcome: ...
+    async def change(
+        self, owner: int, key: str, target: UUID, change: Change
+    ) -> Outcome: ...
