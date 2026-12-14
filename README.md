@@ -27,6 +27,21 @@ uv run --locked pytest
 The locked setup fails if `uv.lock` is missing or stale. Pytest verifies that the installed
 package imports in an isolated Python process outside the checkout.
 
+## Codex feature workflow
+
+Open a Codex session in this repository. The repo-local skills reuse Spec Kit and the QA
+commands in this guide.
+
+| Skill | Example prompt |
+|---|---|
+| [Prepare](.agents/skills/prepare-feature/SKILL.md) | `$prepare-feature Prepare the supplied requirements for review.` |
+| [Implement](.agents/skills/implement-feature/SKILL.md) | `$implement-feature Implement the approved feature on this branch and leave the changes local.` |
+| [Finalize](.agents/skills/finalize-feature/SKILL.md) | `$finalize-feature Record the confirmed smoke-test results and verify readiness for review.` |
+
+Resume preparation after each Spec Kit review gate is approved. Once the specification, plan,
+and tasks are ready, approve implementation explicitly. Authorize any commit, push, or pull
+request you want Codex to perform.
+
 ## Formatting and dependency updates
 
 Apply formatting with `uv run --locked ruff format src tests`, then rerun the quality checks.
