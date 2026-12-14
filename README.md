@@ -85,14 +85,16 @@ $env:POSTGRES_USER = 'eshopi_dev'
 $credential = Get-Credential -UserName $env:POSTGRES_USER -Message 'Enter a local PostgreSQL password'
 $env:POSTGRES_PASSWORD = $credential.GetNetworkCredential().Password
 $encodedPassword = [Uri]::EscapeDataString($env:POSTGRES_PASSWORD)
-$env:ESHOPI_DATABASE_URL = "postgresql+psycopg://${env:POSTGRES_USER}:${encodedPassword}@127.0.0.1:5432/${env:POSTGRES_DB}"
+$env:ESHOPI_DATABASE_URL = "postgresql+psycopg://${env:POSTGRES_USER}:${encodedPassword}@127.0.0.1:5433/${env:POSTGRES_DB}"
 docker compose --env-file .env.example up -d --wait db
 uv run --locked alembic upgrade head
 ```
 
-Compose binds PostgreSQL to loopback and keeps data in a named volume. Use the same database
-settings on subsequent starts. `docker compose --env-file .env.example stop db` stops the
-service and keeps its data. Run it from a shell with the same Compose settings.
+Compose publishes PostgreSQL at `127.0.0.1:5433`. PostgreSQL listens on port `5432` inside
+the container. Both host connection URLs use port `5433`, including the application URL
+in the VS Code environment file. Use the same database settings on subsequent starts.
+`docker compose --env-file .env.example stop db` stops the service and keeps its named volume.
+Run it from a shell with the same Compose settings.
 
 Supply `ESHOPI_TASKS_ENABLED=true`, `ESHOPI_LLM_ENABLED=true`, `ESHOPI_DATABASE_URL`,
 `OPENAI_API_KEY`, `OPENAI_MODEL`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_AUTHORIZED_USER_ID`
@@ -102,6 +104,9 @@ replies. List tasks by asking in ordinary language. To change one definition, re
 preview and reply directly to it with `/confirm` within five minutes. Intervals use whole minutes
 or hours. Daily and weekly schedules need a local time and an explicit zone such as
 `Europe/Warsaw`. Reminder execution and delivery are outside this feature.
+
+If creation asks for clarification, resend the full request with the task name, reminder text,
+and schedule in one message. Task mode interprets each request independently.
 
 ### Run Feature 004 in Visual Studio Code
 
@@ -124,7 +129,7 @@ the marked tests. The test suite applies Alembic migrations itself.
 
 ```powershell
 docker compose --env-file .env.example exec -T db createdb -U $env:POSTGRES_USER eshopi_agent_test
-$env:ESHOPI_TEST_DATABASE_URL = "postgresql+psycopg://${env:POSTGRES_USER}:${encodedPassword}@127.0.0.1:5432/eshopi_agent_test"
+$env:ESHOPI_TEST_DATABASE_URL = "postgresql+psycopg://${env:POSTGRES_USER}:${encodedPassword}@127.0.0.1:5433/eshopi_agent_test"
 uv run --locked pytest -m postgres
 ```
 

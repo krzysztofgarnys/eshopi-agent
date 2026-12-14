@@ -2,7 +2,7 @@
 
 **Feature Branch**: `004-tool-calling-task-management`
 **Created**: 2026-12-14
-**Status**: Approved for implementation
+**Status**: Implemented. Automated validation and the operator-reported creation smoke test passed. Human review remains pending.
 **Input**: Manage recurring reminders through natural language and explicit confirmation in private Telegram.
 
 See the [validation and evidence record](quickstart.md) for acceptance checks.

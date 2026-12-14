@@ -1,7 +1,7 @@
 # Quickstart: Feature 004 Validation
 
-These steps apply after implementation and review. Use a disposable database for the integration
-suite. Neither the unit tests nor the database tests require Telegram or OpenAI credentials.
+Use a disposable database for the integration suite. Neither the unit tests nor the database
+tests require Telegram or OpenAI credentials.
 
 ## Local validation
 
@@ -11,8 +11,9 @@ suite. Neither the unit tests nor the database tests require Telegram or OpenAI 
    the protected local environment. Supply a matching `ESHOPI_DATABASE_URL` using
    `postgresql+psycopg` to Alembic and the app. Use a separate `ESHOPI_TEST_DATABASE_URL` for
    tests pointing to a dedicated disposable database and keep runtime credentials out of commands.
-3. Start the local service with `docker compose up -d --wait db`. The service binds to loopback
-   and uses persistent storage. Apply the application schema with `uv run --locked alembic upgrade head`.
+3. Start the local service with `docker compose --env-file .env.example up -d --wait db`.
+   Use `127.0.0.1:5433` in the host-side application and test URLs. Inside the container,
+   PostgreSQL uses port `5432`. Apply the schema with `uv run --locked alembic upgrade head`.
 4. Run `uv run --locked pytest -m postgres` with the protected test URL. The integration fixture
    runs migrations against its fresh test database. The selected tests fail when the test URL
    is missing or the database is unavailable.
@@ -48,7 +49,8 @@ suite. Neither the unit tests nor the database tests require Telegram or OpenAI 
 
 ## Manual operator smoke test
 
-**Status** Pending. This walkthrough uses real Telegram and OpenAI and is separate from automated QA.
+**Status** Partially verified through the operator-reported results below. This walkthrough uses
+real Telegram and OpenAI and is separate from automated QA.
 
 1. Follow the [VS Code run guide](../../README.md#run-feature-004-in-visual-studio-code) with a
    test bot, database and authorized private chat. Verify that `/start` answers.
@@ -66,6 +68,27 @@ suite. Neither the unit tests nor the database tests require Telegram or OpenAI 
 5. Record the date, configuration outcomes and any failures without credentials, task content
    or confirmation tags. Verify replies describe saved states only.
 
+### Operator-reported results
+
+| Check | Result |
+| --- | --- |
+| Start PostgreSQL in Docker | Pass. PostgreSQL was running in Docker. |
+| Connect to PostgreSQL | Pass. The connection succeeded. |
+| Apply Alembic migrations | Pass. Migrations completed successfully. |
+| Create a reminder through Telegram and tool calling | Pass. The Telegram request created a task through the tool-calling flow. |
+| Verify the task in PostgreSQL | Pass. The created task was present in PostgreSQL. |
+
+Manual verification remains pending for `/start`, listing, all three recurrence types, pause,
+resume, delete, restart persistence, and negative cases such as denial, invalid input, and
+confirmation replay. The recorded row verifies persistence on creation.
+
+### Natural-language creation limitation
+
+Task mode interprets only the current Telegram message. If the bot asks for clarification, a
+reply containing only the missing detail cannot complete the earlier request. Resend the full
+instruction with the task name, reminder text, and schedule in one message. Include a time zone
+for daily or weekly reminders and a weekday for weekly reminders.
+
 ## Verification record
 
 Local automated verification completed on 2026-12-14 using uv 0.13.15 and Python 3.13.18.
@@ -78,5 +101,8 @@ Local automated verification completed on 2026-12-14 using uv 0.13.15 and Python
 | Default Pytest suite | 98 passed. Telegram and OpenAI were mocked. |
 | PostgreSQL integration suite | 4 passed on an isolated local PostgreSQL 18.4 server, including Alembic upgrade and schema check, repeat and concurrent mutations, restart persistence, and interrupted commits. |
 
-The local database tests used native PostgreSQL because Docker was unavailable in the session.
-The interactive Docker and VS Code walkthrough and the live Telegram/OpenAI smoke test remain pending.
+Automated database tests used isolated native PostgreSQL locally. See the operator-reported
+results above for the separate Docker and live Telegram creation checks.
+
+Finalization reran the locked QA harness. Ruff, strict Mypy, 98 default tests, and 4 PostgreSQL
+integration tests passed. A tracked-file credential scan found no unresolved matches.
