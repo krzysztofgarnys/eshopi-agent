@@ -2,7 +2,7 @@
 
 **Feature Branch**: `005-scheduler-background-worker`
 **Created**: 2026-12-15
-**Status**: Implemented and locally verified. Human review and live smoke testing remain pending.
+**Status**: Implemented. Automated QA and the operator-confirmed smoke checks passed. Remaining manual checks and human review are pending.
 **Input**: Run recurring tasks independently of Telegram polling and deliver authorized
 scheduled reminders in Telegram.
 

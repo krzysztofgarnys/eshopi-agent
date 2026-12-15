@@ -28,7 +28,7 @@ Use this guide after implementation. No live credentials are needed for the auto
 
 ## Optional live smoke test
 
-**Status** Pending. Use a disposable database, a test bot, and the authorized private test
+Use a disposable database, a test bot, and the authorized private test
 chat. Inject settings through the protected process environment. The polling process also
 needs the existing opt-in task-management and model configuration.
 
@@ -66,5 +66,33 @@ of smoke-test evidence.
 | Default Pytest suite | 113 passed, including mocked worker, Telegram, authorization, interval and calendar behavior. |
 | PostgreSQL suite | 15 passed against isolated PostgreSQL 18.4, including 11 Feature 005 cases for migration, the three recurrence types, concurrent claims, restart recovery, ambiguous commit, lifecycle races, bounded backlogs, and retry exhaustion. |
 
-Application QA used mocked Telegram and a native disposable PostgreSQL server. The live
-Telegram and Docker smoke walkthrough remains pending.
+Finalization reran the full QA harness on Windows with mocked Telegram and a disposable
+native PostgreSQL server. The operator separately confirmed the live checks below.
+
+| Live smoke check | Operator-reported result |
+| --- | --- |
+| PostgreSQL running in Docker | Passed |
+| Alembic migrations | Passed |
+| Recurring task creation and explicit authorization in Telegram | Passed |
+| Worker operating independently of Telegram polling | Passed |
+| Recurring reminder delivery in Telegram | Passed |
+| `delivered` recorded in `scheduled_occurrences` and `execution_attempts` | Passed |
+| Task pausing and deletion | Passed |
+| Duplicate delivery | No duplicates observed during this run |
+
+Manual verification remains pending for restart without replay, suppression of later sends
+after pausing, history retention after deletion, live daily and weekly schedules including
+daylight-saving transitions, and live concurrency or provider failure scenarios.
+
+## Remaining limitations and technical debt
+
+- An uncertain Telegram send can leave the delivery outcome unresolved. The worker records
+  the outcome, holds future delivery, and never automatically resends that occurrence.
+  An operator can review the outcome and confirm resume for future slots. Automatic
+  retries apply only when the failure is known to be temporary and delivery did not occur.
+- Recovery considers only the latest unstarted slot within five minutes. A task with an
+  open occurrence can skip subsequent slots.
+- Execution history is available through PostgreSQL. There is no operator UI for reviewing
+  held tasks or automated retention for execution history.
+- The pinned Telegram library emits `retry_after` deprecation warnings during QA. The
+  adapter accepts both return types. Review the warnings at the next dependency upgrade.

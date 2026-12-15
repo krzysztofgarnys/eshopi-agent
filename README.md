@@ -156,23 +156,6 @@ An unresolved Telegram send holds future delivery for that reminder. Review the 
 then confirm resume to authorize future slots. The worker does not resend the uncertain slot.
 See the [Feature 005 smoke test](specs/005-scheduler-background-worker/quickstart.md#optional-live-smoke-test).
 
-### Run the scheduled reminder worker
-
-Apply the current Alembic migrations using the Docker setup above. In a separate terminal,
-inject `ESHOPI_DATABASE_URL`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_AUTHORIZED_USER_ID`
-through the protected process environment. Use the same database and Telegram identity
-as the polling process, then run:
-
-```powershell
-uv run --locked python -m eshopi_agent.scheduled_worker
-```
-
-The worker can run while polling is stopped and needs no OpenAI settings. Press **Ctrl+C**
-to stop it gracefully. Stop polling and all workers before changing the authorized identity.
-An unresolved Telegram send holds future delivery for that reminder. Review the outcome,
-then confirm resume to authorize future slots. The worker does not resend the uncertain slot.
-See the [Feature 005 smoke test](specs/005-scheduler-background-worker/quickstart.md#optional-live-smoke-test).
-
 ### Run PostgreSQL integration tests
 
 With the development Compose service running, create a separate test database once, then run
