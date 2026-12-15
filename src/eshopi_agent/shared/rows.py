@@ -17,6 +17,7 @@ from sqlalchemy import (
     Uuid,
     text,
 )
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -24,6 +25,7 @@ from eshopi_agent.shared.scheduling import LocalGap
 from eshopi_agent.shared.tasks import (
     Definition,
     DeliveryState,
+    EmailTarget,
     Frequency,
     Schedule,
     State,
@@ -35,13 +37,41 @@ class Base(DeclarativeBase):
     pass
 
 
+class EmailAccountRow(Base):
+    __tablename__ = "email_accounts"
+    __table_args__ = (
+        UniqueConstraint("host", "port", "login", name="uq_email_account_address"),
+        CheckConstraint(
+            "port BETWEEN 1 AND 65535 AND authorization_generation > 0 "
+            "AND credential_ref ~ '^[A-Z0-9_]+$'",
+            name="ck_email_account_identity",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    alias: Mapped[str] = mapped_column(String(32), unique=True)
+    host: Mapped[str] = mapped_column(String(253))
+    port: Mapped[int] = mapped_column(Integer)
+    login: Mapped[str] = mapped_column(String(254))
+    credential_ref: Mapped[str] = mapped_column(String(48), unique=True)
+    enabled: Mapped[bool]
+    authorization_generation: Mapped[int] = mapped_column(BigInteger)
+
+    def target(self, reset: int | None = None) -> EmailTarget:
+        return EmailTarget(self.id, self.alias, self.authorization_generation, reset)
+
+
 class TaskRow(Base):
     __tablename__ = "tasks"
     __table_args__ = (
         CheckConstraint("owner_id > 0", name="ck_tasks_owner"),
-        CheckConstraint("task_type = 'reminder'", name="ck_tasks_type"),
+        CheckConstraint(
+            "(task_type = 'reminder' AND email_account_id IS NULL "
+            "AND reminder_text IS NOT NULL AND length(btrim(reminder_text)) > 0) OR "
+            "(task_type = 'email_monitor' AND email_account_id IS NOT NULL AND reminder_text IS NULL)",
+            name="ck_tasks_type",
+        ),
         CheckConstraint("length(btrim(name)) > 0", name="ck_tasks_name"),
-        CheckConstraint("length(btrim(reminder_text)) > 0", name="ck_tasks_text"),
         CheckConstraint("state IN ('enabled', 'paused')", name="ck_tasks_state"),
         CheckConstraint(
             "(frequency = 'interval' AND interval_minutes IS NOT NULL AND "
@@ -56,6 +86,12 @@ class TaskRow(Base):
         ),
         Index("ix_tasks_owner_id_id", "owner_id", "id"),
         Index(
+            "ix_tasks_enabled_email_account",
+            "email_account_id",
+            unique=True,
+            postgresql_where=text("task_type = 'email_monitor' AND state = 'enabled'"),
+        ),
+        Index(
             "ix_tasks_next_due_at_id",
             "next_due_at",
             "id",
@@ -65,9 +101,12 @@ class TaskRow(Base):
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
     owner_id: Mapped[int] = mapped_column(BigInteger)
-    task_type: Mapped[str] = mapped_column(String(8))
+    task_type: Mapped[str] = mapped_column(String(16))
+    email_account_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("email_accounts.id", name="fk_tasks_email_account")
+    )
     name: Mapped[str] = mapped_column(String(80))
-    reminder_text: Mapped[str] = mapped_column(String(400))
+    reminder_text: Mapped[str | None] = mapped_column(String(400))
     frequency: Mapped[str] = mapped_column(String(8))
     interval_minutes: Mapped[int | None] = mapped_column(Integer)
     weekday: Mapped[int | None] = mapped_column(SmallInteger)
@@ -85,12 +124,18 @@ class TaskRow(Base):
             self.time_zone,
         )
 
-    def definition(self, delivery: DeliveryState = DeliveryState.UNAUTHORIZED) -> Task:
+    def definition(
+        self,
+        delivery: DeliveryState = DeliveryState.UNAUTHORIZED,
+        email: EmailTarget | None = None,
+        hold_reason: str | None = None,
+    ) -> Task:
         return Task(
             self.id,
-            Definition(self.name, self.reminder_text, self.schedule()),
+            Definition(self.name, self.reminder_text or "", self.schedule(), email),
             State(self.state),
             delivery,
+            hold_reason,
         )
 
 
@@ -104,7 +149,10 @@ class GrantRow(Base):
     __tablename__ = "reminder_delivery_grants"
     __table_args__ = (
         CheckConstraint(
-            "actor_id > 0 AND bot_id > 0 AND chat_id > 0 AND action = 'send_reminder'",
+            "actor_id > 0 AND bot_id > 0 AND chat_id > 0 AND "
+            "((action = 'send_reminder' AND email_account_id IS NULL AND account_generation IS NULL) OR "
+            "(action = 'email_read_notify' AND email_account_id IS NOT NULL "
+            "AND account_generation IS NOT NULL AND account_generation > 0))",
             name="ck_reminder_delivery_grants_scope",
         ),
         CheckConstraint(
@@ -121,6 +169,10 @@ class GrantRow(Base):
     bot_id: Mapped[int] = mapped_column(BigInteger())
     chat_id: Mapped[int] = mapped_column(BigInteger())
     action: Mapped[str] = mapped_column(String(24))
+    email_account_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("email_accounts.id", name="fk_delivery_grants_email_account")
+    )
+    account_generation: Mapped[int | None] = mapped_column(BigInteger)
     authorized_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     held_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     hold_reason: Mapped[str | None] = mapped_column(String(40))
@@ -134,7 +186,7 @@ class OccurrenceRow(Base):
             name="ck_scheduled_occurrences_actor_type",
         ),
         CheckConstraint(
-            "status IN ('ready', 'claimed', 'dispatching', 'retry_wait', 'delivered', 'failed', 'canceled', 'missed', 'review_required')",
+            "status IN ('ready', 'claimed', 'dispatching', 'retry_wait', 'delivered', 'failed', 'canceled', 'missed', 'review_required', 'completed')",
             name="ck_scheduled_occurrences_status",
         ),
         CheckConstraint(
@@ -146,7 +198,7 @@ class OccurrenceRow(Base):
             name="ck_scheduled_occurrences_ready",
         ),
         CheckConstraint(
-            "(reason IS NOT NULL) = (status IN ('failed', 'canceled', 'missed', 'review_required'))",
+            "(reason IS NOT NULL) = (status IN ('failed', 'canceled', 'missed', 'review_required', 'completed'))",
             name="ck_scheduled_occurrences_reason",
         ),
         UniqueConstraint("task_id", "due_at", name="uq_scheduled_occurrences_due"),
@@ -214,12 +266,94 @@ class AttemptRow(Base):
         Uuid(), ForeignKey("scheduled_occurrences.id"), primary_key=True
     )
     number: Mapped[int] = mapped_column(SmallInteger(), primary_key=True)
+    batch_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey(
+            "mail_notification_batches.id", name="fk_execution_attempts_mail_batch"
+        )
+    )
     dispatch_token: Mapped[UUID] = mapped_column(Uuid(), unique=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(22))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     provider_reference: Mapped[str | None] = mapped_column(String(64))
     reason: Mapped[str | None] = mapped_column(String(40))
+
+
+class MailboxSyncRow(Base):
+    __tablename__ = "mailbox_sync_state"
+    __table_args__ = (
+        CheckConstraint(
+            "mailbox = 'INBOX' AND revision > 0 "
+            "AND uidvalidity BETWEEN 1 AND 4294967295 AND scanned_through BETWEEN 0 AND 4294967295 "
+            "AND (observed_uidvalidity IS NULL OR observed_uidvalidity BETWEEN 1 AND 4294967295) "
+            "AND (reset_uidvalidity IS NULL OR "
+            "(observed_uidvalidity IS NOT NULL AND reset_uidvalidity = observed_uidvalidity))",
+            name="ck_mailbox_sync_cursor",
+        ),
+    )
+
+    task_id: Mapped[UUID] = mapped_column(
+        ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True
+    )
+    account_id: Mapped[UUID] = mapped_column(ForeignKey("email_accounts.id"))
+    mailbox: Mapped[str] = mapped_column(String(8))
+    uidvalidity: Mapped[int] = mapped_column(BigInteger)
+    scanned_through: Mapped[int] = mapped_column(BigInteger)
+    revision: Mapped[int] = mapped_column(BigInteger)
+    observed_uidvalidity: Mapped[int | None] = mapped_column(BigInteger)
+    reset_uidvalidity: Mapped[int | None] = mapped_column(BigInteger)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class MailBatchRow(Base):
+    __tablename__ = "mail_notification_batches"
+    __table_args__ = (
+        CheckConstraint(
+            "uidvalidity BETWEEN 1 AND 4294967295 AND scan_from BETWEEN 1 AND scan_through "
+            "AND scan_through <= 4294967295 AND scan_through - scan_from < 256 "
+            "AND message_count BETWEEN 1 AND scan_through - scan_from + 1 "
+            "AND attempt_count BETWEEN 0 AND 3 AND ((attempt_count = 0) = (first_dispatch_at IS NULL))",
+            name="ck_mail_batch_bounds",
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'dispatching', 'delivered', 'failed', 'canceled', 'uncertain') "
+            "AND ((status IN ('pending','dispatching')) = (pending_uids IS NOT NULL)) "
+            "AND (pending_uids IS NULL OR cardinality(pending_uids) = message_count) "
+            "AND ((status IN ('failed','canceled','uncertain')) = (reason IS NOT NULL)) "
+            "AND (status NOT IN ('dispatching','delivered','uncertain') OR attempt_count > 0) "
+            "AND (ready_at IS NULL OR status = 'pending')",
+            name="ck_mail_batch_status",
+        ),
+        Index(
+            "ix_mail_batches_active_task",
+            "task_id",
+            unique=True,
+            postgresql_where=text("status IN ('pending','dispatching')"),
+        ),
+        Index(
+            "ix_mail_batches_dispatching_account",
+            "account_id",
+            postgresql_where=text("status = 'dispatching'"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    task_id: Mapped[UUID] = mapped_column(Uuid)
+    account_id: Mapped[UUID] = mapped_column(ForeignKey("email_accounts.id"))
+    originating_occurrence_id: Mapped[UUID] = mapped_column(
+        ForeignKey("scheduled_occurrences.id"), unique=True
+    )
+    uidvalidity: Mapped[int] = mapped_column(BigInteger)
+    scan_from: Mapped[int] = mapped_column(BigInteger)
+    scan_through: Mapped[int] = mapped_column(BigInteger)
+    message_count: Mapped[int] = mapped_column(SmallInteger)
+    pending_uids: Mapped[list[int] | None] = mapped_column(ARRAY(BigInteger))
+    status: Mapped[str] = mapped_column(String(16))
+    first_dispatch_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ready_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempt_count: Mapped[int] = mapped_column(SmallInteger)
+    reason: Mapped[str | None] = mapped_column(String(40))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class MissedRow(Base):

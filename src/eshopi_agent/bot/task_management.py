@@ -20,23 +20,31 @@ from eshopi_agent.bot.task_confirmation import (
     Origin,
     PreviewReply,
 )
-from eshopi_agent.bot.task_tools import TaskResult, registry
+from eshopi_agent.bot.task_tools import INTERVAL_INSTRUCTIONS, TaskResult, registry
 from eshopi_agent.bot.tools import Prepared, Scope, ToolError, ToolRejected
 from eshopi_agent.shared.tasks import OutcomeKind, Page, StoreUnavailable, TaskStore
 
 LOG = logging.getLogger("eshopi_agent.task_management")
 INSTRUCTIONS = (
-    "Interpret one private reminder-management request. Never propose a mutation for questions,"
+    "Interpret one private request to manage reminders or email monitors. Never propose a mutation for questions,"
     " negations, quoted examples, ambiguous requests, or multiple intents. Only use the declared"
     " functions. Preserve user-supplied reminder text and names. Do not invent missing fields,"
     " time zones, cursors, or targets. Use null for missing or inapplicable arguments."
-    " For unsupported schedules or requests, return no function call."
+    " Use only a user-supplied provisioned email account alias. Never request credentials."
+    " For unsupported schedules or requests, return no function call. "
+    + INTERVAL_INSTRUCTIONS
 )
+SCHEDULE_GUIDANCE = (
+    "Specify one schedule. For intervals, use a positive whole number of minutes or hours, "
+    "such as 'every minute' or 'every 2 hours'. For daily or weekly schedules, include a "
+    "local time and IANA time zone. Weekly schedules also need a weekday."
+)
+ACCOUNT_GUIDANCE = "Use the exact alias of an enabled, provisioned email account."
 GUIDANCE = (
     "Please send one complete task request. For example, create a reminder named Stock check"
     " with text Count shelves every 2 hours. Daily and weekly reminders need a local time"
     " and time zone; weekly also needs a weekday. For an existing task, include its exact"
-    " name or ID."
+    " name or ID. For email monitoring, provide the provisioned account alias and schedule."
 )
 UNAVAILABLE = "Task management is unavailable right now."
 BAD_CONFIRMATION = (
@@ -57,15 +65,31 @@ def _wire_length(text: str) -> int:
 def _render(result: TaskResult) -> str:
     if isinstance(result, Page):
         if not result.tasks:
-            return f"No reminders on this page.\n\n{STATE_NOTE}"
+            return f"No reminders or email monitors on this page.\n\n{STATE_NOTE}"
         lines: list[str] = []
         last_id = None
         for task in result.tasks:
             definition = task.definition
+            detail = f"Reminder: {definition.reminder_text}"
+            if definition.email is not None:
+                detail = f"Email monitor: {definition.email.alias} (INBOX, count-only)"
+                hold = {
+                    "email_account_revoked": "Account authorization changed.",
+                    "email_credentials": "Check the worker credential for this account.",
+                    "email_tls": "Check the IMAP certificate and endpoint.",
+                    "email_protocol": "Check the mailbox and supported IMAP responses.",
+                    "email_namespace": "Confirm an inbox baseline reset to resume.",
+                    "delivery_unknown": "Review the unresolved Telegram send.",
+                    "dispatch_expired": "Review the unresolved Telegram send.",
+                    "rejected": "Review the Telegram rejection.",
+                    "retry_exhausted": "Review the Telegram retry failure.",
+                }.get(task.hold_reason or "")
+                if hold:
+                    detail += f"\nAttention: {hold}"
             line = (
                 f"{task.id} · {task.state.value} · {definition.schedule.label()}\n"
                 f"Delivery: {task.delivery.value}\n"
-                f"Name: {definition.name}\nReminder: {definition.reminder_text}"
+                f"Name: {definition.name}\n{detail}"
             )
             if _wire_length("\n\n".join([*lines, line])) > MAX_TEXT_LENGTH - 180:
                 break
@@ -94,11 +118,13 @@ def _render(result: TaskResult) -> str:
     if result.kind == OutcomeKind.DELETED:
         return f"Deleted: {result.task_id}.\n\n{STATE_NOTE}"
     return {
-        OutcomeKind.MISSING: "That reminder no longer exists.",
+        OutcomeKind.MISSING: "That task no longer exists.",
         OutcomeKind.AMBIGUOUS: GUIDANCE,
         OutcomeKind.ALREADY_PROCESSED: "This request was already processed. List tasks to check the saved state.",
         OutcomeKind.UNAVAILABLE: "The change could not be saved. Request a new preview to try again.",
         OutcomeKind.UNCERTAIN: "I could not verify the outcome. List tasks before requesting another change.",
+        OutcomeKind.CONFLICT: "This account already has an enabled monitor or a send is still settling. List tasks before trying again.",
+        OutcomeKind.SCOPE_CHANGED: "The account or inbox authorization changed. Request a fresh preview.",
     }[result.kind]
 
 
@@ -236,11 +262,19 @@ class TaskManagement:
             return self._reply(_render(result))
         except ToolRejected as error:
             self._audit(scope, update, "interpret", error.error.value, key)
-            return TaskReply(
-                "No reminder matched that name or ID."
-                if error.error == ToolError.MISSING
-                else GUIDANCE
-            )
+            answers = {
+                ToolError.MISSING: "No reminder matched that name or ID.",
+                ToolError.ACCOUNT: ACCOUNT_GUIDANCE,
+                ToolError.SCHEDULE: SCHEDULE_GUIDANCE,
+            }
+            if error.error == ToolError.INVALID and proposal.name in (
+                "create_task",
+                "create_email_monitor",
+            ):
+                return TaskReply(
+                    "The task details could not be validated. " + SCHEDULE_GUIDANCE
+                )
+            return TaskReply(answers.get(error.error, GUIDANCE))
         except StoreUnavailable:
             self._audit(scope, update, "interpret", "unavailable", key)
             return TaskReply(UNAVAILABLE)

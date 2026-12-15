@@ -1,4 +1,4 @@
-"""Independent, send-only scheduled worker process."""
+"""Independent scheduled worker process with a send-only Telegram connection."""
 
 import asyncio
 import logging
@@ -14,11 +14,14 @@ from sqlalchemy.engine import URL
 from telegram import Bot
 
 from eshopi_agent.shared.database import database_url
-from eshopi_agent.shared.tasks import StoreUnavailable
+from eshopi_agent.shared.tasks import EMAIL_MONITOR, REMINDER, StoreUnavailable
 from eshopi_agent.shared.telegram_identity import telegram_identity
+from eshopi_agent.worker.email_accounts import SECRET_PREFIX
+from eshopi_agent.worker.email_monitor import email_handler, email_preparation
 from eshopi_agent.worker.execution import (
     ExecutionStore,
     Handler,
+    Preparation,
     WorkerIdentity,
     execute_one,
     reminder_handler,
@@ -36,6 +39,7 @@ class WorkerSettings:
     actor: int
     url: URL = field(repr=False)
     protected: tuple[str, ...] = field(repr=False)
+    email_secrets: Mapping[str, str] = field(default_factory=dict, repr=False)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Self:
@@ -44,7 +48,11 @@ class WorkerSettings:
         url = database_url(raw_url)
         password = url.password or ""
         return cls(
-            token, actor, url, (token, raw_url, password, quote(password, safe=""))
+            token,
+            actor,
+            url,
+            (token, raw_url, password, quote(password, safe="")),
+            {key: value for key, value in env.items() if key.startswith(SECRET_PREFIX)},
         )
 
 
@@ -58,6 +66,7 @@ async def run_worker(
     identity: WorkerIdentity,
     handlers: Mapping[str, Handler],
     stop: asyncio.Event,
+    preparations: Mapping[str, Preparation] | None = None,
 ) -> None:
     while not stop.is_set():
         try:
@@ -65,7 +74,7 @@ async def run_worker(
             if stop.is_set():
                 break
             materialized = await store.materialize(identity)
-            executed = await execute_one(store, identity, handlers, stop)
+            executed = await execute_one(store, identity, handlers, stop, preparations)
             if recovered or materialized or executed:
                 continue
         except StoreUnavailable:
@@ -92,9 +101,17 @@ async def run(settings: WorkerSettings) -> None:
             PostgresScheduledStore(settings.url) as store,
         ):
             identity = WorkerIdentity(settings.actor, bot.id)
-            handler = reminder_handler(TelegramDelivery(bot).send, settings.protected)
+            sender = TelegramDelivery(bot).send
+            protected = (*settings.protected, *settings.email_secrets.values())
+            handler = reminder_handler(sender, protected)
             LOG.info("actor=%s operation=worker_start result=ready", identity.actor)
-            await run_worker(store, identity, {"reminder": handler}, stop)
+            await run_worker(
+                store,
+                identity,
+                {REMINDER: handler, EMAIL_MONITOR: email_handler(sender, protected)},
+                stop,
+                {EMAIL_MONITOR: email_preparation(store, settings.email_secrets)},
+            )
     finally:
         for signum, callback in previous.items():
             signal.signal(signum, callback)
@@ -110,6 +127,7 @@ def main() -> int:
                 LOG.name,
                 "eshopi_agent.worker.repository",
                 "eshopi_agent.worker.execution",
+                "eshopi_agent.worker.email_repository",
             }
         )
     )

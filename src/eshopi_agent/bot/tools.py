@@ -16,6 +16,8 @@ class ToolError(StrEnum):
     DENIED = "denied"
     CLARIFY = "clarification_needed"
     MISSING = "target_missing"
+    ACCOUNT = "account_missing"
+    SCHEDULE = "invalid_schedule"
 
 
 class ToolRejected(Exception):

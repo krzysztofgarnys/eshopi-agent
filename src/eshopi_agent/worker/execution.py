@@ -70,9 +70,11 @@ class Dispatch:
     payload: object = field(repr=False)
     attempt: int
     budget_seconds: float
+    batch_id: UUID | None = None
 
 
 type Handler = Callable[[Dispatch], Awaitable[DeliveryResult]]
+type Preparation = Callable[[Claim, WorkerIdentity], Awaitable[None]]
 type ReminderSender = Callable[[int, str], Awaitable[DeliveryResult]]
 
 
@@ -113,6 +115,7 @@ async def execute_one(
     identity: WorkerIdentity,
     handlers: Mapping[str, Handler],
     stop: asyncio.Event,
+    preparations: Mapping[str, Preparation] | None = None,
 ) -> bool:
     if stop.is_set():
         return False
@@ -123,6 +126,12 @@ async def execute_one(
         # No intent exists. An expired pre-send claim can be recovered.
         return True
     handler = handlers.get(claim.task_type)
+    if handler is not None and preparations is not None:
+        prepare = preparations.get(claim.task_type)
+        if prepare is not None:
+            await prepare(claim, identity)
+            if stop.is_set():
+                return True
     started = monotonic()
     dispatch = await store.permit(claim, identity, handler is not None)
     if dispatch is None or handler is None:

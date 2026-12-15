@@ -9,7 +9,7 @@ from typing import Annotated, Literal, Self
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from eshopi_agent.bot.tools import (
     Intent,
@@ -23,6 +23,8 @@ from eshopi_agent.bot.tools import (
 from eshopi_agent.shared.tasks import (
     Change,
     Definition,
+    EmailAccountLookup,
+    EmailTarget,
     Frequency,
     Outcome,
     OutcomeKind,
@@ -33,8 +35,27 @@ from eshopi_agent.shared.tasks import (
 )
 
 type FrequencyValue = Literal["interval", "daily", "weekly"]
+type IntervalUnit = Literal["minute", "minutes", "hour", "hours"]
 type TaskResult = Outcome | Page
 MAX_INT = 2**31 - 1
+INTERVAL_INSTRUCTIONS = (
+    "For an interval, set frequency to interval and use a positive whole number. "
+    "For 'every minute', set interval_value to 1 and interval_unit to minutes. "
+    "For 'every hour', set interval_value to 1 and interval_unit to hours. "
+    "Do not fill in a quantity or unit unless the request states it. "
+    "Set unused schedule fields to null."
+)
+_INTERVAL_PHRASE = re.compile(
+    r""""[^"\r\n]*"|(?<!\w)'[^'\r\n]*'(?!\w)|“[^”\r\n]*”|‘[^’\r\n]*’|"""
+    r"\bevery[ \t]+(?:([+-]?[0-9]+(?:[.,][0-9]+)?)[ \t]+)?(minutes?|hours?)\b",
+    re.IGNORECASE,
+)
+_DIRECT_REQUEST = re.compile(
+    r"^\s*(?:please\s+)?(?:monitor|create|add|remind)\b", re.IGNORECASE
+)
+_INCOMPLETE_INTERVAL = re.compile(
+    r"\bevery(?:[ \t]+[+-]?[0-9]+)?[. !\t]*$", re.IGNORECASE
+)
 _BIDI_FORMAT = frozenset(
     "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
 )
@@ -47,9 +68,7 @@ def _safe_text(value: str) -> bool:
     )
 
 
-class StoredCreate(BaseModel, strict=True, extra="forbid", frozen=True):
-    name: Annotated[str, Field(min_length=1, max_length=80)]
-    reminder_text: Annotated[str, Field(min_length=1, max_length=400)]
+class StoredSchedule(BaseModel, strict=True, extra="forbid", frozen=True):
     frequency: FrequencyValue
     interval_minutes: Annotated[int, Field(gt=0, le=MAX_INT)] | None
     weekday: Annotated[int, Field(ge=1, le=7)] | None
@@ -57,10 +76,7 @@ class StoredCreate(BaseModel, strict=True, extra="forbid", frozen=True):
     time_zone: Annotated[str, Field(min_length=1, max_length=64)] | None
 
     @model_validator(mode="after")
-    def check_definition(self) -> Self:
-        for value in (self.name, self.reminder_text):
-            if not value.strip() or value != value.strip() or not _safe_text(value):
-                raise ValueError("Invalid reminder text")
+    def check_schedule(self) -> Self:
         if self.frequency == "interval":
             if self.interval_minutes is None or any(
                 value is not None
@@ -83,54 +99,138 @@ class StoredCreate(BaseModel, strict=True, extra="forbid", frozen=True):
             raise ValueError("Invalid IANA time zone") from None
         return self
 
-    def definition(self) -> Definition:
-        return Definition(
-            self.name,
-            self.reminder_text,
-            Schedule(
-                Frequency(self.frequency),
-                self.interval_minutes,
-                self.weekday,
-                time.fromisoformat(self.local_time)
-                if self.local_time is not None
-                else None,
-                self.time_zone,
-            ),
+    def schedule(self) -> Schedule:
+        return Schedule(
+            Frequency(self.frequency),
+            self.interval_minutes,
+            self.weekday,
+            time.fromisoformat(self.local_time)
+            if self.local_time is not None
+            else None,
+            self.time_zone,
         )
 
 
-class CreateArgs(BaseModel, strict=True, extra="forbid"):
-    name: str | None
-    reminder_text: str | None
+class StoredCreate(StoredSchedule, frozen=True):
+    name: Annotated[str, Field(min_length=1, max_length=80)]
+    reminder_text: Annotated[str, Field(min_length=1, max_length=400)]
+
+    @field_validator("name", "reminder_text")
+    @classmethod
+    def check_text(cls, value: str) -> str:
+        if not value or value != value.strip() or not _safe_text(value):
+            raise ValueError("Invalid task text")
+        return value
+
+    def definition(self) -> Definition:
+        return Definition(self.name, self.reminder_text, self.schedule())
+
+
+class ScheduleArgs(BaseModel, strict=True, extra="forbid"):
     frequency: FrequencyValue | None
     interval_value: int | None
-    interval_unit: Literal["minutes", "hours"] | None
+    interval_unit: IntervalUnit | None
     weekday: int | None
     local_time: str | None
     time_zone: str | None
 
-    def normalized(self) -> StoredCreate:
-        if self.frequency == "interval":
-            if self.interval_value is None or self.interval_unit is None:
+    def schedule_values(self, source: str = "") -> dict[str, int | str | None]:
+        frequency = self.frequency
+        value = self.interval_value
+        unit = (
+            self.interval_unit.rstrip("s") if self.interval_unit is not None else None
+        )
+        explicit = _explicit_interval(source)
+        if explicit is not None:
+            explicit_value, explicit_unit = explicit
+            if (
+                frequency not in (None, "interval")
+                or value not in (None, explicit_value)
+                or unit not in (None, explicit_unit)
+            ):
+                raise ValueError(
+                    "The proposed schedule conflicts with the written interval"
+                )
+            frequency, value, unit = "interval", explicit_value, explicit_unit
+        if frequency == "interval":
+            if value is None or unit is None:
                 raise ValueError("Supply the interval and unit")
-            minutes = self.interval_value * (60 if self.interval_unit == "hours" else 1)
-        elif self.interval_value is None and self.interval_unit is None:
+            minutes = value * (60 if unit == "hour" else 1)
+        elif value is None and unit is None:
             minutes = None
         else:
             raise ValueError("A calendar schedule cannot contain an interval")
+        return {
+            "frequency": frequency,
+            "interval_minutes": minutes,
+            "weekday": self.weekday,
+            "local_time": self.local_time,
+            "time_zone": self.time_zone,
+        }
+
+
+def _explicit_interval(source: str) -> tuple[int, str] | None:
+    # Only use a written cadence at the end of a direct request as fallback evidence.
+    if not _DIRECT_REQUEST.match(source):
+        return None
+    matches = [
+        match for match in _INTERVAL_PHRASE.finditer(source) if match[2] is not None
+    ]
+    if len(matches) > 1:
+        raise ValueError("Specify one interval")
+    if _INCOMPLETE_INTERVAL.search(source):
+        raise ValueError("Supply the interval quantity and unit")
+    if not matches or source[matches[0].end() :].strip() not in ("", ".", "!"):
+        return None
+    quantity, unit = matches[0].groups()
+    unit = unit.lower()
+    if quantity is None and unit.endswith("s"):
+        raise ValueError("Supply the interval quantity")
+    value = int(quantity) if quantity is not None else 1
+    return value, unit.rstrip("s")
+
+
+class CreateArgs(ScheduleArgs):
+    name: str | None
+    reminder_text: str | None
+
+    def normalized(self, source: str = "") -> StoredCreate:
         return StoredCreate.model_validate(
             {
+                **self.schedule_values(source),
                 "name": self.name.strip() if self.name is not None else None,
                 "reminder_text": self.reminder_text.strip()
                 if self.reminder_text is not None
                 else None,
-                "frequency": self.frequency,
-                "interval_minutes": minutes,
-                "weekday": self.weekday,
-                "local_time": self.local_time,
-                "time_zone": self.time_zone,
             }
         )
+
+
+class EmailCreateArgs(ScheduleArgs):
+    account: str | None
+
+
+class StoredEmailTarget(BaseModel, strict=True, extra="forbid", frozen=True):
+    id: UUID
+    alias: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$")]
+    generation: Annotated[int, Field(gt=0)]
+    reset_uidvalidity: Annotated[int, Field(gt=0, le=2**32 - 1)] | None = None
+
+    @classmethod
+    def from_target(cls, target: EmailTarget) -> Self:
+        return cls(
+            id=target.id,
+            alias=target.alias,
+            generation=target.generation,
+            reset_uidvalidity=target.reset_uidvalidity,
+        )
+
+    def target(self) -> EmailTarget:
+        return EmailTarget(self.id, self.alias, self.generation, self.reset_uidvalidity)
+
+
+class StoredEmailMonitor(StoredSchedule, frozen=True):
+    email: StoredEmailTarget
 
 
 class ListArgs(BaseModel, strict=True, extra="forbid"):
@@ -143,6 +243,7 @@ class SelectArgs(BaseModel, strict=True, extra="forbid"):
 
 class TargetArgs(BaseModel, strict=True, extra="forbid", frozen=True):
     task_id: UUID
+    email: StoredEmailTarget | None = None
 
 
 def _literal(value: str, text: str) -> bool:
@@ -161,10 +262,47 @@ def _check_cursor(args: BaseModel, text: str) -> None:
 async def _prepare_create(scope: Scope, args: BaseModel, text: str) -> Prepared:
     assert isinstance(args, CreateArgs)
     try:
-        normalized = args.normalized()
+        normalized = args.normalized(text)
+    except ValidationError as error:
+        if any(
+            item["loc"] in (("name",), ("reminder_text",))
+            for item in error.errors(include_input=False)
+        ):
+            raise ToolRejected(ToolError.CLARIFY) from None
+        raise ToolRejected(ToolError.SCHEDULE) from None
     except ValueError:
-        raise ToolRejected(ToolError.CLARIFY) from None
+        raise ToolRejected(ToolError.SCHEDULE) from None
     return Prepared(Intent("create_task", normalized.model_dump_json()))
+
+
+async def _prepare_email(
+    store: TaskStore, scope: Scope, args: BaseModel, text: str
+) -> Prepared:
+    assert isinstance(args, EmailCreateArgs)
+    alias = (args.account or "").strip()
+    if (
+        not alias
+        or not _literal(alias, text)
+        or not isinstance(store, EmailAccountLookup)
+    ):
+        raise ToolRejected(ToolError.ACCOUNT)
+    account = await store.email_account(alias)
+    if account is None:
+        raise ToolRejected(ToolError.ACCOUNT)
+    try:
+        normalized = StoredEmailMonitor.model_validate(
+            {
+                **args.schedule_values(text),
+                "email": StoredEmailTarget.from_target(account),
+            }
+        )
+    except ValueError:
+        raise ToolRejected(ToolError.SCHEDULE) from None
+    return Prepared(
+        Intent("create_email_monitor", normalized.model_dump_json()),
+        account.alias,
+        f"Schedule: {normalized.schedule().label()}. Start with new arrivals after the first check.",
+    )
 
 
 async def _prepare_change(
@@ -184,14 +322,47 @@ async def _prepare_change(
             ToolError.MISSING if task.kind == OutcomeKind.MISSING else ToolError.CLARIFY
         )
         raise ToolRejected(error)
+    email = task.definition.email
+    target_args = TargetArgs(task_id=task.id)
+    note = None
+    if change == Change.RESUME:
+        if email is None:
+            note = f"Schedule: {task.definition.schedule.label()}. Reminder: {task.definition.reminder_text}"
+        else:
+            target_args = TargetArgs(
+                task_id=task.id, email=StoredEmailTarget.from_target(email)
+            )
+            if email.reset_uidvalidity is not None:
+                policy = (
+                    "Reset the changed inbox baseline and skip mail already present."
+                )
+            elif task.hold_reason in {
+                "delivery_unknown",
+                "dispatch_expired",
+                "retry_exhausted",
+                "rejected",
+            }:
+                policy = "Keep the saved mailbox boundary and authorize future alerts without replaying the closed batch."
+            else:
+                policy = (
+                    "Keep saved progress. Mail received while paused may be reported."
+                )
+            note = f"Schedule: {task.definition.schedule.label()}. {policy}"
     return Prepared(
-        Intent(change.value, TargetArgs(task_id=task.id).model_dump_json()),
-        task.definition.name,
-        (
-            f"Schedule: {task.definition.schedule.label()}. Reminder: {task.definition.reminder_text}"
-            if change == Change.RESUME
-            else None
-        ),
+        Intent(change.value, target_args.model_dump_json()), task.definition.name, note
+    )
+
+
+async def _create_email(
+    store: TaskStore, scope: Scope, args: BaseModel, key: str
+) -> TaskResult:
+    assert isinstance(args, StoredEmailMonitor)
+    account = args.email.target()
+    return await store.create(
+        scope.actor,
+        key,
+        Definition(account.alias, "", args.schedule(), account),
+        scope=ReminderScope(scope.actor, scope.bot, scope.chat, account),
     )
 
 
@@ -224,7 +395,12 @@ async def _change(
             key,
             args.task_id,
             change,
-            scope=ReminderScope(scope.actor, scope.bot, scope.chat),
+            scope=ReminderScope(
+                scope.actor,
+                scope.bot,
+                scope.chat,
+                args.email.target() if args.email else None,
+            ),
         )
     return await store.change(scope.actor, key, args.task_id, change)
 
@@ -235,8 +411,9 @@ def registry(
     entries: list[Tool[TaskResult]] = [
         Tool(
             "create_task",
-            "Propose a new reminder. Use null for missing or inapplicable arguments."
-            " Interval uses a positive whole number of minutes or hours. Daily/weekly"
+            "Propose a new reminder. Use null for missing or inapplicable arguments. "
+            + INTERVAL_INSTRUCTIONS
+            + " Daily/weekly"
             " use HH:MM and an explicit IANA zone; weekly also uses ISO weekday 1–7.",
             CreateArgs,
             partial(_create, store),
@@ -245,17 +422,31 @@ def registry(
         ),
         Tool(
             "list_tasks",
-            "List reminders. Use null unless the message specifies a cursor UUID.",
+            "List reminders and email monitors. Use null unless the message specifies a cursor UUID.",
             ListArgs,
             partial(_list, store),
             check_source=_check_cursor,
         ),
     ]
+    if isinstance(store, EmailAccountLookup):
+        entries.append(
+            Tool(
+                "create_email_monitor",
+                "Propose read-only INBOX monitoring for an exact previously provisioned account alias. "
+                "Never ask for login details. Use null for missing or inapplicable arguments. "
+                + INTERVAL_INSTRUCTIONS
+                + " Use HH:MM and an explicit IANA zone for calendar schedules.",
+                EmailCreateArgs,
+                partial(_create_email, store),
+                StoredEmailMonitor,
+                partial(_prepare_email, store),
+            )
+        )
     for change in Change:
         entries.append(
             Tool(
                 change.value,
-                f"Propose {change.name.lower()} for one reminder. Pass its exact name or UUID"
+                f"Propose {change.name.lower()} for one saved task. Pass its exact name or UUID"
                 " from the message; use null if clarification is needed.",
                 SelectArgs,
                 partial(_change, store, change),
