@@ -118,7 +118,9 @@ Task mode sends the current ordinary request with task schemas and uses applicat
 replies. List tasks by asking in ordinary language. To change one definition, review the bot's
 preview and reply directly to it with `/confirm` within five minutes. Intervals use whole minutes
 or hours. Daily and weekly schedules need a local time and an explicit zone such as
-`Europe/Warsaw`. Reminder execution and delivery are outside this feature.
+`Europe/Warsaw`. A confirmed create or resume preview explicitly authorizes scheduled
+delivery to the indicated private chat. Definitions saved before scheduler support need a
+confirmed resume to enable delivery. Pause and delete revoke future delivery.
 
 If creation asks for clarification, resend the full request with the task name, reminder text,
 and schedule in one message. Task mode interprets each request independently.
@@ -136,6 +138,23 @@ and schedule in one message. Task mode interprets each request independently.
 4. Open **Run and Debug**, select **Eshopi Agent - Telegram**, and press **F5**. Send
    `/start` from the configured Telegram private chat. Stop debugging before starting another
    bot instance with the same token.
+
+### Run the scheduled reminder worker
+
+Apply the current Alembic migrations using the Docker setup above. In a separate terminal,
+inject `ESHOPI_DATABASE_URL`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_AUTHORIZED_USER_ID`
+through the protected process environment. Use the same database and Telegram identity
+as the polling process, then run:
+
+```powershell
+uv run --locked python -m eshopi_agent.scheduled_worker
+```
+
+The worker can run while polling is stopped and needs no OpenAI settings. Press **Ctrl+C**
+to stop it gracefully. Stop polling and all workers before changing the authorized identity.
+An unresolved Telegram send holds future delivery for that reminder. Review the outcome,
+then confirm resume to authorize future slots. The worker does not resend the uncertain slot.
+See the [Feature 005 smoke test](specs/005-scheduler-background-worker/quickstart.md#optional-live-smoke-test).
 
 ### Run PostgreSQL integration tests
 

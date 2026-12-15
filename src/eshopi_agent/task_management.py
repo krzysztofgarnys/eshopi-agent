@@ -42,7 +42,7 @@ UNAVAILABLE = "Task management is unavailable right now."
 BAD_CONFIRMATION = (
     "That confirmation is invalid, expired, or already used. Request a fresh preview."
 )
-STATE_NOTE = "States describe saved definitions. Reminder execution and delivery are unavailable."
+STATE_NOTE = "Configuration and delivery authorization describe saved state."
 
 
 @dataclass(frozen=True)
@@ -64,6 +64,7 @@ def _render(result: TaskResult) -> str:
             definition = task.definition
             line = (
                 f"{task.id} · {task.state.value} · {definition.schedule.label()}\n"
+                f"Delivery: {task.delivery.value}\n"
                 f"Name: {definition.name}\nReminder: {definition.reminder_text}"
             )
             if _wire_length("\n\n".join([*lines, line])) > MAX_TEXT_LENGTH - 180:
@@ -84,7 +85,12 @@ def _render(result: TaskResult) -> str:
             OutcomeKind.UPDATED: "Updated",
             OutcomeKind.ALREADY_IN_STATE: "Already in that state",
         }[result.kind]
-        return f"{verb}: {result.task_id} ({result.state.value}).\n\n{STATE_NOTE}"
+        delivery = (
+            f" Delivery: {result.delivery.value}."
+            if result.delivery is not None
+            else ""
+        )
+        return f"{verb}: {result.task_id} ({result.state.value}).{delivery}\n\n{STATE_NOTE}"
     if result.kind == OutcomeKind.DELETED:
         return f"Deleted: {result.task_id}.\n\n{STATE_NOTE}"
     return {
@@ -203,9 +209,9 @@ class TaskManagement:
                 scope, proposal.name, proposal.arguments, text
             )
             if isinstance(result, Prepared):
-                if self._arguments_protected(result.intent.arguments) or (
-                    result.target_name is not None
-                    and self._protected(result.target_name)
+                if self._arguments_protected(result.intent.arguments) or any(
+                    value is not None and self._protected(value)
+                    for value in (result.target_name, result.review_note)
                 ):
                     self._audit(scope, update, "prepare", "protected_content", key)
                     return TaskReply(UNAVAILABLE)

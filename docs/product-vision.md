@@ -2,10 +2,12 @@
 
 ## Vision
 
-eshopi-agent is an extensible, AI-powered virtual employee that users direct through
-natural-language conversations in Telegram. A user can assign a recurring responsibility once,
-and the agent remembers it and carries it out on schedule while the user is offline. The MVP
-proves this with email triage for one account.
+eshopi-agent is an extensible, self-improving virtual employee that users direct through
+natural-language conversations in Telegram. A user can assign a recurring responsibility,
+authorize its scope, and have it carried out while they are offline. The same application
+can take on responsibilities across business domains as the required task types, tools,
+and skills are registered and authorized. The MVP proves the recurring-work model with
+email triage for one account.
 
 ## Target user and goals
 
@@ -57,13 +59,32 @@ when authorization is absent or ambiguous, or when the policy requires individua
 History links the initiating actor, authorization decision, task run, and outcome by a shared
 identifier and omits secrets and unnecessary message content.
 
-## Out of scope and future capabilities
+## Long-term capabilities
+
+The virtual employee should build persistent operational memory from execution outcomes,
+approved workflow changes, and user feedback. Operators should be able to tell what ran,
+what outcome was observed, which behavior version applied, and whether the user corrected
+or accepted the result. Retention and access should reflect the sensitivity of the evidence.
+
+The application should support controlled improvement loops. It can reflect on failures
+and feedback, propose changes to prompts, rules, or workflows, and evaluate candidates
+against recorded outcomes, AI evaluations, and regression cases. Prompts, rules, and
+workflows should be versioned so a candidate can be compared with the active version.
+
+Human approval policies govern which changes may be activated and who may authorize them.
+Changes that affect permissions still require explicit user authorization. An approved
+version can be rolled back for future executions while preserving the audit trail and past
+outcomes. Rollback of behavior cannot undo an external action that already took effect.
+
+## Outside the MVP
 
 - Allegro integration and inventory monitoring.
 - Automatic email replies, even with user authorization. Authorized automatic replies are a
   future capability.
 - Additional external integrations, including additional email accounts.
 - An administration dashboard and multi-tenant support.
+- Persistent operational memory beyond the execution records needed for the MVP,
+  feedback collection, versioned behavior, and the controlled improvement system.
 
 ## Measurable MVP success criteria
 
@@ -91,3 +112,5 @@ the test scenarios and operating conditions.
 - **Authorization management:** How the user inspects, changes, and revokes existing grants.
 - **Pilot validation:** Confirm the proposed targets, sample size, and test conditions with the
   initial user before treating the measures as release criteria.
+- **Improvement governance:** Define what evidence can be retained or reused, which AI
+  evaluations are required per responsibility, and who can approve activation or rollback.

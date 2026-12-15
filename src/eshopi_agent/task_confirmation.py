@@ -16,6 +16,8 @@ PREVIEW_MARKER = "eshopi-confirm-v1:"
 PREVIEW_HEADER = (
     "Proposed change. Reply directly with /confirm within five minutes of your request."
 )
+RECURRING_DELIVERY = "Authorize recurring Telegram reminders to the private chat shown."
+DELIVERY_OPERATIONS = frozenset({"create_task", "resume_task"})
 TTL_SECONDS = 300
 MAX_PREVIEW_LENGTH = 2000
 type TrustedID = Annotated[int, Field(gt=0, le=2**63 - 1)]
@@ -39,6 +41,8 @@ class PreviewBody(BaseModel, strict=True, extra="forbid"):
     operation: str
     arguments: dict[str, JsonValue]
     target_name: str | None
+    review_note: str | None
+    recurring_delivery: str | None
     actor: TrustedID
     chat: TrustedID
     bot: TrustedID
@@ -65,6 +69,12 @@ class Confirmation:
                 operation=prepared.intent.operation,
                 arguments=json.loads(prepared.intent.arguments),
                 target_name=prepared.target_name,
+                review_note=prepared.review_note,
+                recurring_delivery=(
+                    RECURRING_DELIVERY
+                    if prepared.intent.operation in DELIVERY_OPERATIONS
+                    else None
+                ),
                 actor=origin.scope.actor,
                 chat=origin.scope.chat,
                 bot=origin.scope.bot,
@@ -98,8 +108,12 @@ class Confirmation:
         now = self._clock()
         expected = Scope(body.actor, body.chat, body.bot)
         key = body.original_request
+        expected_delivery = (
+            RECURRING_DELIVERY if body.operation in DELIVERY_OPERATIONS else None
+        )
         if (
             scope != expected
+            or body.recurring_delivery != expected_delivery
             or not body.expires_at - TTL_SECONDS <= now < body.expires_at
             or key in self._consumed
         ):
