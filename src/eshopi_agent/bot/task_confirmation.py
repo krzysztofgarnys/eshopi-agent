@@ -17,6 +17,7 @@ PREVIEW_HEADER = (
     "Proposed change. Reply directly with /confirm within five minutes of your request."
 )
 RECURRING_DELIVERY = "Authorize recurring Telegram reminders to the private chat shown."
+EMAIL_DELIVERY = "Authorize recurring read-only INBOX access and count-only alerts to the private chat shown."
 DELIVERY_OPERATIONS = frozenset({"create_task", "resume_task"})
 TTL_SECONDS = 300
 MAX_PREVIEW_LENGTH = 2000
@@ -50,6 +51,14 @@ class PreviewBody(BaseModel, strict=True, extra="forbid"):
     expires_at: int
 
 
+def _delivery_text(operation: str, arguments: dict[str, JsonValue]) -> str | None:
+    if operation == "create_email_monitor" or (
+        operation == "resume_task" and arguments.get("email") is not None
+    ):
+        return EMAIL_DELIVERY
+    return RECURRING_DELIVERY if operation in DELIVERY_OPERATIONS else None
+
+
 class Confirmation:
     def __init__(self, clock: Callable[[], float] = time) -> None:
         self._clock = clock
@@ -65,16 +74,13 @@ class Confirmation:
         if not origin.received_at <= now < expiry:
             return None
         try:
+            arguments = json.loads(prepared.intent.arguments)
             body = PreviewBody(
                 operation=prepared.intent.operation,
-                arguments=json.loads(prepared.intent.arguments),
+                arguments=arguments,
                 target_name=prepared.target_name,
                 review_note=prepared.review_note,
-                recurring_delivery=(
-                    RECURRING_DELIVERY
-                    if prepared.intent.operation in DELIVERY_OPERATIONS
-                    else None
-                ),
+                recurring_delivery=_delivery_text(prepared.intent.operation, arguments),
                 actor=origin.scope.actor,
                 chat=origin.scope.chat,
                 bot=origin.scope.bot,
@@ -85,7 +91,7 @@ class Confirmation:
             preview = f"{signed}\n{PREVIEW_MARKER}{self._tag(signed)}"
             if len(preview.encode("utf-16-le")) // 2 <= MAX_PREVIEW_LENGTH:
                 return preview
-        except (ValueError, UnicodeError):
+        except (AttributeError, ValueError, UnicodeError):
             return None
         return None
 
@@ -108,9 +114,7 @@ class Confirmation:
         now = self._clock()
         expected = Scope(body.actor, body.chat, body.bot)
         key = body.original_request
-        expected_delivery = (
-            RECURRING_DELIVERY if body.operation in DELIVERY_OPERATIONS else None
-        )
+        expected_delivery = _delivery_text(body.operation, body.arguments)
         if (
             scope != expected
             or body.recurring_delivery != expected_delivery

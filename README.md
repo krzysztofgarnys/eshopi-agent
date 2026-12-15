@@ -139,7 +139,7 @@ and schedule in one message. Task mode interprets each request independently.
    `/start` from the configured Telegram private chat. Stop debugging before starting another
    bot instance with the same token.
 
-### Run the scheduled reminder worker
+### Run the scheduled worker
 
 Apply the current Alembic migrations using the Docker setup above. In a separate terminal,
 inject `ESHOPI_DATABASE_URL`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_AUTHORIZED_USER_ID`
@@ -155,6 +155,41 @@ to stop it gracefully. Stop polling and all workers before changing the authoriz
 An unresolved Telegram send holds future delivery for that reminder. Review the outcome,
 then confirm resume to authorize future slots. The worker does not resend the uncertain slot.
 See the [Feature 005 smoke test](specs/005-scheduler-background-worker/quickstart.md#optional-live-smoke-test).
+
+### Monitor an email account
+
+Apply the current Alembic migrations. In a protected operator shell with
+`ESHOPI_DATABASE_URL` configured, provision each account once. Replace the example
+host with the account provider's trusted IMAP endpoint. The command prompts for the
+login. It stores a reference to the worker secret.
+
+```powershell
+uv run --locked python -m eshopi_agent.worker.email_accounts provision shop --host imap.example.test --credential-ref SHOP
+```
+
+In the worker terminal only, inject the account's password or app password as
+`ESHOPI_IMAP_SECRET_SHOP` through your protected environment. For a local PowerShell
+test fixture, enter it at a masked prompt before starting the worker.
+
+```powershell
+$imapSecret = Read-Host 'IMAP password or app password' -AsSecureString
+$env:ESHOPI_IMAP_SECRET_SHOP = [System.Net.NetworkCredential]::new('', $imapSecret).Password
+Remove-Variable imapSecret
+uv run --locked python -m eshopi_agent.worker
+```
+
+Use a different reference for each account. To rotate a password, update the value
+behind its existing reference and restart all workers with the new setting. Use
+`uv run --locked python -m eshopi_agent.worker.email_accounts disable shop` to revoke
+monitoring outside Telegram. Re-enable the same account with the `enable` command
+and confirm a fresh authorization in Telegram.
+
+With task management enabled in the bot, send “Monitor shop every minute” in the
+configured private chat. Check the preview and reply directly with `/confirm`. The
+worker establishes an INBOX baseline and sends account aliases and counts for new
+mail. It uses read-only IMAP over verified implicit TLS. OAuth-only accounts require
+a future integration. The [Feature 006 smoke walkthrough](specs/006-email-integration/quickstart.md#live-walkthrough)
+covers two accounts and pause and resume behavior.
 
 ### Run PostgreSQL integration tests
 

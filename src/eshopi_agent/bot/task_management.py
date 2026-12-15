@@ -26,17 +26,18 @@ from eshopi_agent.shared.tasks import OutcomeKind, Page, StoreUnavailable, TaskS
 
 LOG = logging.getLogger("eshopi_agent.task_management")
 INSTRUCTIONS = (
-    "Interpret one private reminder-management request. Never propose a mutation for questions,"
+    "Interpret one private request to manage reminders or email monitors. Never propose a mutation for questions,"
     " negations, quoted examples, ambiguous requests, or multiple intents. Only use the declared"
     " functions. Preserve user-supplied reminder text and names. Do not invent missing fields,"
     " time zones, cursors, or targets. Use null for missing or inapplicable arguments."
+    " Use only a user-supplied provisioned email account alias. Never request credentials."
     " For unsupported schedules or requests, return no function call."
 )
 GUIDANCE = (
     "Please send one complete task request. For example, create a reminder named Stock check"
     " with text Count shelves every 2 hours. Daily and weekly reminders need a local time"
     " and time zone; weekly also needs a weekday. For an existing task, include its exact"
-    " name or ID."
+    " name or ID. For email monitoring, provide the provisioned account alias and schedule."
 )
 UNAVAILABLE = "Task management is unavailable right now."
 BAD_CONFIRMATION = (
@@ -57,15 +58,31 @@ def _wire_length(text: str) -> int:
 def _render(result: TaskResult) -> str:
     if isinstance(result, Page):
         if not result.tasks:
-            return f"No reminders on this page.\n\n{STATE_NOTE}"
+            return f"No reminders or email monitors on this page.\n\n{STATE_NOTE}"
         lines: list[str] = []
         last_id = None
         for task in result.tasks:
             definition = task.definition
+            detail = f"Reminder: {definition.reminder_text}"
+            if definition.email is not None:
+                detail = f"Email monitor: {definition.email.alias} (INBOX, count-only)"
+                hold = {
+                    "email_account_revoked": "Account authorization changed.",
+                    "email_credentials": "Check the worker credential for this account.",
+                    "email_tls": "Check the IMAP certificate and endpoint.",
+                    "email_protocol": "Check the mailbox and supported IMAP responses.",
+                    "email_namespace": "Confirm an inbox baseline reset to resume.",
+                    "delivery_unknown": "Review the unresolved Telegram send.",
+                    "dispatch_expired": "Review the unresolved Telegram send.",
+                    "rejected": "Review the Telegram rejection.",
+                    "retry_exhausted": "Review the Telegram retry failure.",
+                }.get(task.hold_reason or "")
+                if hold:
+                    detail += f"\nAttention: {hold}"
             line = (
                 f"{task.id} · {task.state.value} · {definition.schedule.label()}\n"
                 f"Delivery: {task.delivery.value}\n"
-                f"Name: {definition.name}\nReminder: {definition.reminder_text}"
+                f"Name: {definition.name}\n{detail}"
             )
             if _wire_length("\n\n".join([*lines, line])) > MAX_TEXT_LENGTH - 180:
                 break
@@ -94,11 +111,13 @@ def _render(result: TaskResult) -> str:
     if result.kind == OutcomeKind.DELETED:
         return f"Deleted: {result.task_id}.\n\n{STATE_NOTE}"
     return {
-        OutcomeKind.MISSING: "That reminder no longer exists.",
+        OutcomeKind.MISSING: "That task no longer exists.",
         OutcomeKind.AMBIGUOUS: GUIDANCE,
         OutcomeKind.ALREADY_PROCESSED: "This request was already processed. List tasks to check the saved state.",
         OutcomeKind.UNAVAILABLE: "The change could not be saved. Request a new preview to try again.",
         OutcomeKind.UNCERTAIN: "I could not verify the outcome. List tasks before requesting another change.",
+        OutcomeKind.CONFLICT: "This account already has an enabled monitor or a send is still settling. List tasks before trying again.",
+        OutcomeKind.SCOPE_CHANGED: "The account or inbox authorization changed. Request a fresh preview.",
     }[result.kind]
 
 

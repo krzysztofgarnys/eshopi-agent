@@ -3,8 +3,12 @@
 from dataclasses import dataclass, field
 from datetime import time
 from enum import StrEnum
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 from uuid import UUID
+
+REMINDER = "reminder"
+EMAIL_MONITOR = "email_monitor"
+READ_AND_NOTIFY = "email_read_notify"
 
 
 class Frequency(StrEnum):
@@ -25,10 +29,24 @@ class DeliveryState(StrEnum):
 
 
 @dataclass(frozen=True)
+class EmailTarget:
+    id: UUID
+    alias: str
+    generation: int
+    reset_uidvalidity: int | None = None
+
+
+@runtime_checkable
+class EmailAccountLookup(Protocol):
+    async def email_account(self, alias: str) -> EmailTarget | None: ...
+
+
+@dataclass(frozen=True)
 class ReminderScope:
     actor: int
     bot: int
     chat: int
+    email: EmailTarget | None = None
 
 
 @dataclass(frozen=True)
@@ -56,6 +74,7 @@ class Definition:
     name: str = field(repr=False)
     reminder_text: str = field(repr=False)
     schedule: Schedule
+    email: EmailTarget | None = None
 
 
 @dataclass(frozen=True)
@@ -64,6 +83,7 @@ class Task:
     definition: Definition
     state: State
     delivery: DeliveryState = DeliveryState.UNAUTHORIZED
+    hold_reason: str | None = None
 
 
 class Change(StrEnum):
@@ -89,6 +109,8 @@ class OutcomeKind(StrEnum):
     ALREADY_PROCESSED = "already_processed"
     UNAVAILABLE = "unavailable"
     UNCERTAIN = "uncertain"
+    CONFLICT = "conflict"
+    SCOPE_CHANGED = "scope_changed"
 
 
 @dataclass(frozen=True)

@@ -10,14 +10,14 @@ One authorized user manages recurring tasks in Telegram. Feature 004 stores recu
 definitions and their configured states. Its [feature specification](../specs/004-tool-calling-task-management/spec.md)
 sets that delivery boundary. [Feature 005](../specs/005-scheduler-background-worker/spec.md)
 adds a scheduler and background worker for authorized reminders. The planned email MVP
-uses the same scheduling boundary for triage and reply suggestions. Future business
+uses the same scheduling boundary for read-only inbox monitoring and later triage. Future business
 responsibilities can register their own capabilities and authorization policies.
 
 ```mermaid
 flowchart LR
     User["Authorized user"] <-->|"Instructions, results, notices"| Telegram["Telegram"]
     Telegram <-->|"Updates and responses"| App["eshopi-agent"]
-    App <-->|"Read mail over IMAP"| Mail["One email account"]
+    App <-->|"Read mailbox identifiers over IMAP"| Mail["Provisioned email accounts"]
     App <-->|"Approved input and structured proposals"| Model["OpenAI API"]
     App <-->|"Schedules, state, and history"| DB[("PostgreSQL")]
     Secrets["Protected deployment secrets"] -->|"Credentials at runtime"| App
@@ -100,19 +100,19 @@ the model. Previewing a change does not write task state. A transactional receip
 original Telegram proposal makes confirmed changes idempotent across restarts and deletion.
 The same dispatch boundary can register future integration handlers.
 
-## 5. Scheduled email monitoring (future)
+## 5. Scheduled email monitoring
 
-1. The scheduler records a run for a due occurrence. A worker claims it and checks the current
-   task state and authorization before reading the mailbox.
-2. The IMAP adapter retrieves approved mailbox data. The application uses durable mailbox
-   progress and per-message tracking to avoid reprocessing completed work after a restart.
-3. The application sends policy and the minimum necessary email content to the approved model
-   service. The model returns a structured classification and, where applicable, a proposed
-   reply. The application validates the result and applies the user's rules to select an outcome.
-4. The application ignores spam, stores eligible draft replies, and dispatches important-message
-   notifications only after rechecking authorization for the destination and content scope.
-5. The worker persists outcomes and updates mailbox progress. Pending or unresolved items stay
-   recoverable when a run ends partially. There is no email send path in the MVP.
+1. The scheduler records a due occurrence. A worker claims it and checks the current
+   task state, account generation, and authorization before reading the mailbox.
+2. The worker resolves an account-specific secret. Its bounded IMAP subprocess uses verified
+   TLS and a read-only INBOX session to enumerate identifiers. PostgreSQL commits the cursor
+   and any pending notification batch in one transaction.
+3. Before sending, the worker rechecks the grant, account generation and private destination,
+   then commits a send intent for the exact batch. Acknowledgment settles the batch, attempt,
+   and occurrence together. An unresolved send requires review before future alerts resume.
+4. The bot manages aliases, schedules, confirmations and task status. It has no mailbox
+   credentials. The worker sends count-only notifications and uses no model. Future AI
+   classification requires separate authorization before retrieving message content.
 
 ## 6. Persistence strategy
 

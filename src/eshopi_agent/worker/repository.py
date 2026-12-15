@@ -14,14 +14,24 @@ from sqlalchemy.orm import load_only
 from eshopi_agent.shared.database import PostgresStore, database_now
 from eshopi_agent.shared.rows import (
     AttemptRow,
+    EmailAccountRow,
     GrantRow,
+    MailBatchRow,
     MissedRow,
     OccurrenceRow,
     TaskRow,
     record_local_gap,
 )
 from eshopi_agent.shared.scheduling import InvalidSchedule, due_slots
-from eshopi_agent.shared.tasks import ReminderScope, State, StoreUnavailable
+from eshopi_agent.shared.tasks import (
+    EMAIL_MONITOR,
+    ReminderScope,
+    State,
+    StoreUnavailable,
+)
+from eshopi_agent.worker import email_repository
+from eshopi_agent.worker.email_imap import FailureKind, MailboxSnapshot
+from eshopi_agent.worker.email_repository import ReadPermit
 from eshopi_agent.worker.execution import (
     OWNERSHIP_SECONDS,
     RETRY_WINDOW,
@@ -33,36 +43,13 @@ from eshopi_agent.worker.execution import (
     WorkerIdentity,
     next_retry,
 )
+from eshopi_agent.worker.run_state import hold as _hold
+from eshopi_agent.worker.run_state import transition as _transition
 
 LOG = logging.getLogger(__name__)
 PAGE_LIMIT = 16
 OPEN = ("ready", "claimed", "dispatching", "retry_wait")
 LEASE = timedelta(seconds=OWNERSHIP_SECONDS)
-
-
-def _transition(
-    row: OccurrenceRow,
-    status: str,
-    now: datetime,
-    reason: Reason | None = None,
-    *,
-    ready_at: datetime | None = None,
-) -> None:
-    row.status = status
-    row.updated_at = now
-    row.reason = reason
-    row.claim_token = None
-    row.claim_until = None
-    row.ready_at = ready_at
-
-
-def _hold(
-    task: TaskRow | None, grant: GrantRow | None, now: datetime, reason: Reason
-) -> None:
-    if task is not None and grant is not None:
-        task.next_due_at = None
-        grant.held_at = now
-        grant.hold_reason = reason
 
 
 def _audit(row: OccurrenceRow, action: str, result: str) -> None:
@@ -109,6 +96,17 @@ class PostgresScheduledStore(PostgresStore):
                 TaskRow.next_due_at <= func.clock_timestamp(),
                 GrantRow.held_at.is_(None),
                 ~is_open,
+                or_(
+                    TaskRow.task_type != EMAIL_MONITOR,
+                    exists(
+                        select(EmailAccountRow.id).where(
+                            EmailAccountRow.id == TaskRow.email_account_id,
+                            EmailAccountRow.enabled.is_(True),
+                            EmailAccountRow.authorization_generation
+                            == GrantRow.account_generation,
+                        )
+                    ),
+                ),
             )
             .order_by(TaskRow.next_due_at, TaskRow.id)
             .limit(PAGE_LIMIT)
@@ -223,6 +221,57 @@ class PostgresScheduledStore(PostgresStore):
         except SQLAlchemyError:
             raise StoreUnavailable from None
 
+    async def prepare_email_read(
+        self, claim: Claim, identity: WorkerIdentity
+    ) -> ReadPermit | None:
+        try:
+            async with self._session.begin() as session:
+                task, grant, row = await self._lock_run(
+                    session, claim.task_id, claim.occurrence_id
+                )
+                now = await database_now(session)
+                if row is None or not self._owns(row, claim, now, "claimed"):
+                    return None
+                account = await self._account(session, task)
+                if not email_repository.authorized(task, grant, account, row, identity):
+                    _transition(row, "canceled", now, Reason.SCOPE_DENIED)
+                    _audit(row, "email_authorize", Reason.SCOPE_DENIED)
+                    return None
+                assert task is not None and grant is not None and account is not None
+                return await email_repository.prepare_read(
+                    session, task, account, grant, row, now
+                )
+        except SQLAlchemyError:
+            raise StoreUnavailable from None
+
+    async def finish_email_read(
+        self,
+        claim: Claim,
+        identity: WorkerIdentity,
+        permit: ReadPermit,
+        result: MailboxSnapshot | FailureKind,
+    ) -> None:
+        try:
+            async with self._session.begin() as session:
+                task, grant, row = await self._lock_run(
+                    session, claim.task_id, claim.occurrence_id
+                )
+                now = await database_now(session)
+                if row is None or not self._owns(row, claim, now, "claimed"):
+                    return
+                account = await self._account(session, task)
+                if not email_repository.authorized(task, grant, account, row, identity):
+                    _transition(row, "canceled", now, Reason.SCOPE_DENIED)
+                    return
+                assert task is not None and grant is not None
+                await email_repository.record_read(
+                    session, task, grant, row, permit, result, now
+                )
+        except SQLAlchemyError:
+            # Never grant a send based on the in-memory result of an unknown commit.
+            # The next permit or recovered claim consults only durable batches.
+            raise StoreUnavailable from None
+
     async def permit(
         self, claim: Claim, identity: WorkerIdentity, registered: bool
     ) -> Dispatch | None:
@@ -259,6 +308,22 @@ class PostgresScheduledStore(PostgresStore):
         registered: bool,
         now: datetime,
     ) -> Dispatch | None:
+        if row.task_type == EMAIL_MONITOR:
+            if not registered:
+                _transition(row, "failed", now, Reason.UNSUPPORTED_TYPE)
+                return None
+            account = await self._account(session, task)
+            if not email_repository.authorized(task, grant, account, row, identity):
+                _transition(row, "canceled", now, Reason.SCOPE_DENIED)
+                _audit(row, "email_authorize", Reason.SCOPE_DENIED)
+                return None
+            assert task is not None and grant is not None and account is not None
+            dispatch = await email_repository.permit_send(
+                session, task, grant, account, row, claim, now
+            )
+            if dispatch is not None:
+                _audit(row, "email_authorize_send", "permitted")
+            return dispatch
         if (
             task is None
             or grant is None
@@ -348,11 +413,25 @@ class PostgresScheduledStore(PostgresStore):
                 attempt = await session.get(
                     AttemptRow, (dispatch.claim.occurrence_id, dispatch.attempt)
                 )
+                batch = (
+                    await session.get(MailBatchRow, dispatch.batch_id)
+                    if dispatch.batch_id is not None
+                    else None
+                )
                 now = await database_now(session)
                 return (
                     self._owns(row, dispatch.claim, now, "dispatching")
                     and attempt is not None
                     and attempt.dispatch_token == dispatch.claim.token
+                    and attempt.batch_id == dispatch.batch_id
+                    and (
+                        dispatch.batch_id is None
+                        or (
+                            batch is not None
+                            and batch.status == "dispatching"
+                            and batch.task_id == dispatch.claim.task_id
+                        )
+                    )
                     and attempt.status == "dispatching"
                 )
         except SQLAlchemyError:
@@ -368,6 +447,13 @@ class PostgresScheduledStore(PostgresStore):
                 now = await database_now(session)
                 if not self._owns(row, claim, now, "dispatching") or row is None:
                     return False
+                batch = (
+                    await session.get(
+                        MailBatchRow, dispatch.batch_id, with_for_update=True
+                    )
+                    if dispatch.batch_id is not None
+                    else None
+                )
                 attempt = await session.get(
                     AttemptRow, (row.id, dispatch.attempt), with_for_update=True
                 )
@@ -375,11 +461,24 @@ class PostgresScheduledStore(PostgresStore):
                     attempt is None
                     or attempt.status != "dispatching"
                     or attempt.dispatch_token != claim.token
+                    or attempt.batch_id != dispatch.batch_id
                 ):
                     return False
-                await self._record_result(
-                    session, task, grant, row, attempt, result, now
-                )
+                if dispatch.batch_id is not None:
+                    if (
+                        batch is None
+                        or batch.status != "dispatching"
+                        or batch.task_id != row.task_id
+                    ):
+                        return False
+                    account = await self._account(session, task)
+                    email_repository.record_send(
+                        task, grant, account, row, batch, attempt, result, now
+                    )
+                else:
+                    await self._record_result(
+                        session, task, grant, row, attempt, result, now
+                    )
                 return True
         except SQLAlchemyError:
             # A result-write failure never grants permission to repeat the provider call.
@@ -415,23 +514,28 @@ class PostgresScheduledStore(PostgresStore):
                     ):
                         continue
                     attempt = await session.scalar(
-                        select(AttemptRow)
-                        .where(
+                        select(AttemptRow).where(
                             AttemptRow.occurrence_id == row.id,
                             AttemptRow.dispatch_token == row.claim_token,
                         )
-                        .with_for_update()
                     )
                     assert attempt is not None and attempt.status == "dispatching"
-                    await self._record_result(
-                        session,
-                        task,
-                        grant,
-                        row,
-                        attempt,
-                        DeliveryResult(ResultKind.UNCERTAIN, Reason.DISPATCH_EXPIRED),
-                        now,
+                    result = DeliveryResult(
+                        ResultKind.UNCERTAIN, Reason.DISPATCH_EXPIRED
                     )
+                    if attempt.batch_id is not None:
+                        batch = await session.get(
+                            MailBatchRow, attempt.batch_id, with_for_update=True
+                        )
+                        assert batch is not None and batch.status == "dispatching"
+                        account = await self._account(session, task)
+                        email_repository.record_send(
+                            task, grant, account, row, batch, attempt, result, now
+                        )
+                    else:
+                        await self._record_result(
+                            session, task, grant, row, attempt, result, now
+                        )
                     _audit(row, "recover", "review_required")
                     recovered += 1
             return recovered
@@ -499,8 +603,19 @@ class PostgresScheduledStore(PostgresStore):
             if task is not None
             else None
         )
+        await PostgresScheduledStore._account(session, task)
         row = await session.get(OccurrenceRow, occurrence_id, with_for_update=True)
         return task, grant, row
+
+    @staticmethod
+    async def _account(
+        session: AsyncSession, task: TaskRow | None
+    ) -> EmailAccountRow | None:
+        if task is None or task.email_account_id is None:
+            return None
+        return await session.get(
+            EmailAccountRow, task.email_account_id, with_for_update=True
+        )
 
     @staticmethod
     def _owns(

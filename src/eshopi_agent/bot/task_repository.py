@@ -1,16 +1,19 @@
-"""Atomic, owner-scoped reminder changes in PostgreSQL."""
+"""Atomic, owner-scoped task changes in PostgreSQL."""
 
 from collections.abc import Awaitable, Callable
 from uuid import UUID, uuid4
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eshopi_agent.shared.database import PostgresStore, database_now
 from eshopi_agent.shared.rows import (
+    EmailAccountRow,
     GrantRow,
+    MailBatchRow,
+    MailboxSyncRow,
     OccurrenceRow,
     ReceiptRow,
     TaskRow,
@@ -18,9 +21,13 @@ from eshopi_agent.shared.rows import (
 )
 from eshopi_agent.shared.scheduling import InvalidSchedule, first_slot
 from eshopi_agent.shared.tasks import (
+    EMAIL_MONITOR,
+    READ_AND_NOTIFY,
+    REMINDER,
     Change,
     Definition,
     DeliveryState,
+    EmailTarget,
     Outcome,
     OutcomeKind,
     Page,
@@ -39,7 +46,41 @@ def _delivery(grant: GrantRow | None) -> DeliveryState:
     return DeliveryState.HELD if grant.held_at is not None else DeliveryState.AUTHORIZED
 
 
+def _task_view(
+    task: TaskRow,
+    grant: GrantRow | None,
+    account: EmailAccountRow | None,
+    sync: MailboxSyncRow | None,
+) -> Task:
+    delivery = _delivery(grant)
+    reason = grant.hold_reason if grant is not None else None
+    email = None
+    if account is not None:
+        reset = sync.observed_uidvalidity if sync is not None else None
+        email = account.target(reset)
+        if not account.enabled or (
+            grant is not None
+            and grant.account_generation != account.authorization_generation
+        ):
+            delivery = DeliveryState.HELD
+            reason = "email_account_revoked"
+    return task.definition(delivery, email, reason)
+
+
 class PostgresTaskStore(PostgresStore):
+    async def email_account(self, alias: str) -> EmailTarget | None:
+        try:
+            async with self._session() as session:
+                row = await session.scalar(
+                    select(EmailAccountRow).where(
+                        EmailAccountRow.alias == alias.strip().lower(),
+                        EmailAccountRow.enabled.is_(True),
+                    )
+                )
+                return row.target() if row is not None else None
+        except SQLAlchemyError:
+            raise StoreUnavailable from None
+
     async def has_receipt(self, key: str) -> bool:
         try:
             async with self._session() as session:
@@ -49,8 +90,10 @@ class PostgresTaskStore(PostgresStore):
 
     async def list(self, owner: int, after: UUID | None) -> Page:
         statement = (
-            select(TaskRow, GrantRow)
+            select(TaskRow, GrantRow, EmailAccountRow, MailboxSyncRow)
             .outerjoin(GrantRow, GrantRow.task_id == TaskRow.id)
+            .outerjoin(EmailAccountRow, EmailAccountRow.id == TaskRow.email_account_id)
+            .outerjoin(MailboxSyncRow, MailboxSyncRow.task_id == TaskRow.id)
             .where(TaskRow.owner_id == owner)
             .order_by(TaskRow.id)
         )
@@ -61,8 +104,8 @@ class PostgresTaskStore(PostgresStore):
                 rows = (await session.execute(statement.limit(PAGE_SIZE + 1))).all()
                 return Page(
                     tuple(
-                        task.definition(_delivery(grant))
-                        for task, grant in rows[:PAGE_SIZE]
+                        _task_view(task, grant, account, sync)
+                        for task, grant, account, sync in rows[:PAGE_SIZE]
                     ),
                     len(rows) > PAGE_SIZE,
                 )
@@ -70,25 +113,31 @@ class PostgresTaskStore(PostgresStore):
             raise StoreUnavailable from None
 
     async def resolve(self, owner: int, selector: UUID | str) -> Task | Outcome:
-        statement = select(TaskRow).where(TaskRow.owner_id == owner)
+        statement = (
+            select(TaskRow, GrantRow, EmailAccountRow, MailboxSyncRow)
+            .outerjoin(GrantRow, GrantRow.task_id == TaskRow.id)
+            .outerjoin(EmailAccountRow, EmailAccountRow.id == TaskRow.email_account_id)
+            .outerjoin(MailboxSyncRow, MailboxSyncRow.task_id == TaskRow.id)
+            .where(TaskRow.owner_id == owner)
+        )
         try:
             async with self._session() as session:
                 if isinstance(selector, UUID):
-                    row = await session.scalar(statement.where(TaskRow.id == selector))
+                    row = (
+                        await session.execute(statement.where(TaskRow.id == selector))
+                    ).one_or_none()
                     return (
-                        row.definition()
+                        _task_view(*row)
                         if row is not None
                         else Outcome(OutcomeKind.MISSING)
                     )
                 match = None
-                rows = await session.stream_scalars(
-                    statement.execution_options(yield_per=100)
-                )
-                async for row in rows:
+                rows = await session.stream(statement.execution_options(yield_per=100))
+                async for row, grant, account, sync in rows:
                     if row.name.casefold() == selector.casefold():
                         if match is not None:
                             return Outcome(OutcomeKind.AMBIGUOUS)
-                        match = row.definition()
+                        match = _task_view(row, grant, account, sync)
                 return match if match is not None else Outcome(OutcomeKind.MISSING)
         except SQLAlchemyError:
             raise StoreUnavailable from None
@@ -103,16 +152,24 @@ class PostgresTaskStore(PostgresStore):
     ) -> Outcome:
         if scope is not None and not _scope_allowed(scope, owner):
             return Outcome(OutcomeKind.UNAVAILABLE)
+        email = definition.email
+        if email != (scope.email if scope is not None else None):
+            return Outcome(OutcomeKind.SCOPE_CHANGED)
 
         async def change(session: AsyncSession) -> Outcome:
+            if email is not None:
+                denial = await _email_activation(session, email, None)
+                if denial is not None:
+                    return Outcome(denial)
             task_id = uuid4()
             schedule = definition.schedule
             row = TaskRow(
                 id=task_id,
                 owner_id=owner,
-                task_type="reminder",
+                task_type=EMAIL_MONITOR if email is not None else REMINDER,
+                email_account_id=email.id if email is not None else None,
                 name=definition.name,
-                reminder_text=definition.reminder_text,
+                reminder_text=definition.reminder_text if email is None else None,
                 frequency=schedule.frequency,
                 interval_minutes=schedule.interval_minutes,
                 weekday=schedule.weekday,
@@ -154,12 +211,41 @@ class PostgresTaskStore(PostgresStore):
                 return Outcome(OutcomeKind.MISSING)
             grant = await session.get(GrantRow, target, with_for_update=True)
             state = change.state()
+            if row.email_account_id is not None:
+                if change == Change.RESUME:
+                    if (
+                        scope is None
+                        or scope.email is None
+                        or scope.email.id != row.email_account_id
+                    ):
+                        return Outcome(OutcomeKind.SCOPE_CHANGED)
+                    denial = await _email_activation(session, scope.email, row.id)
+                    if denial is not None:
+                        return Outcome(denial)
+                    sync = await session.get(
+                        MailboxSyncRow, row.id, with_for_update=True
+                    )
+                    expected = sync.observed_uidvalidity if sync is not None else None
+                    if scope.email.reset_uidvalidity != expected:
+                        return Outcome(OutcomeKind.SCOPE_CHANGED)
+                    if sync is not None and expected is not None:
+                        sync.reset_uidvalidity = expected
+                        sync.revision += 1
+                        await _cancel_email_batch(session, row.id)
+                else:
+                    await session.get(
+                        EmailAccountRow, row.email_account_id, with_for_update=True
+                    )
+            elif scope is not None and scope.email is not None:
+                return Outcome(OutcomeKind.SCOPE_CHANGED)
             if change != Change.RESUME:
                 await _cancel_pending(session, row)
                 if grant is not None:
                     await session.delete(grant)
                     await session.flush()
             if state is None:
+                if row.email_account_id is not None:
+                    await _cancel_email_batch(session, target)
                 await session.execute(
                     delete(TaskRow).where(
                         TaskRow.id == target, TaskRow.owner_id == owner
@@ -172,6 +258,10 @@ class PostgresTaskStore(PostgresStore):
                 or grant.held_at is not None
                 or (grant.actor_id, grant.bot_id, grant.chat_id)
                 != (scope.actor, scope.bot, scope.chat)
+                or (
+                    scope.email is not None
+                    and grant.account_generation != scope.email.generation
+                )
             ):
                 await _cancel_pending(session, row)
                 await _enable_delivery(session, row, scope, grant)
@@ -206,7 +296,11 @@ class PostgresTaskStore(PostgresStore):
                 if claimed is None:
                     return Outcome(OutcomeKind.ALREADY_PROCESSED)
                 outcome = await change(session)
-                if outcome.kind == OutcomeKind.MISSING:
+                if outcome.kind in (
+                    OutcomeKind.MISSING,
+                    OutcomeKind.CONFLICT,
+                    OutcomeKind.SCOPE_CHANGED,
+                ):
                     return outcome
                 await session.flush()
                 commit_attempted = True
@@ -234,6 +328,52 @@ def _scope_allowed(scope: ReminderScope, owner: int) -> bool:
     )
 
 
+async def _email_activation(
+    session: AsyncSession, target: EmailTarget, current: UUID | None
+) -> OutcomeKind | None:
+    account = await session.get(EmailAccountRow, target.id, with_for_update=True)
+    if (
+        account is None
+        or not account.enabled
+        or account.authorization_generation != target.generation
+        or account.alias != target.alias
+        or (current is None and target.reset_uidvalidity is not None)
+    ):
+        return OutcomeKind.SCOPE_CHANGED
+    if await session.scalar(
+        select(
+            exists().where(
+                TaskRow.email_account_id == target.id,
+                TaskRow.state == State.ENABLED,
+                TaskRow.id != current,
+            )
+        )
+    ) or await session.scalar(
+        select(
+            exists().where(
+                MailBatchRow.account_id == target.id,
+                MailBatchRow.status == "dispatching",
+            )
+        )
+    ):
+        return OutcomeKind.CONFLICT
+    return None
+
+
+async def _cancel_email_batch(session: AsyncSession, task_id: UUID) -> None:
+    await session.execute(
+        update(MailBatchRow)
+        .where(MailBatchRow.task_id == task_id, MailBatchRow.status == "pending")
+        .values(
+            status="canceled",
+            pending_uids=None,
+            ready_at=None,
+            reason="grant_revoked",
+            updated_at=func.clock_timestamp(),
+        )
+    )
+
+
 async def _enable_delivery(
     session: AsyncSession,
     task: TaskRow,
@@ -247,7 +387,11 @@ async def _enable_delivery(
     grant.actor_id = scope.actor
     grant.bot_id = scope.bot
     grant.chat_id = scope.chat
-    grant.action = "send_reminder"
+    grant.action = READ_AND_NOTIFY if scope.email is not None else "send_reminder"
+    grant.email_account_id = scope.email.id if scope.email is not None else None
+    grant.account_generation = (
+        scope.email.generation if scope.email is not None else None
+    )
     grant.authorized_at = now
     grant.held_at = None
     grant.hold_reason = None

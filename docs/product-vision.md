@@ -6,8 +6,8 @@ eshopi-agent is an extensible, self-improving virtual employee that users direct
 natural-language conversations in Telegram. A user can assign a recurring responsibility,
 authorize its scope, and have it carried out while they are offline. The same application
 can take on responsibilities across business domains as the required task types, tools,
-and skills are registered and authorized. The MVP proves the recurring-work model with
-email triage for one account.
+and skills are registered and authorized. Recurring monitoring for multiple email accounts
+proves the mailbox integration. AI triage and reply suggestions are later capabilities.
 
 ## Target user and goals
 
@@ -21,18 +21,17 @@ already uses Telegram. The MVP serves one authorized user.
 
 ## Core workflows
 
-1. **Connect email.** The user securely connects one email account outside ordinary Telegram
+1. **Connect email.** The operator securely connects named email accounts outside ordinary Telegram
    messages. Credentials are stored securely with restricted access and kept out of LLM prompts,
-   logs, and source control. The user defines email triage policies and explicitly authorizes
-   the recurring task to read the mailbox and send permitted Telegram notifications.
+   logs, and source control. The user explicitly authorizes each monitor to read the inbox
+   and send count-only Telegram notifications.
 2. **Manage recurring work.** The user asks in Telegram to create, list, pause, resume, or delete
    a task. The LLM interprets the request. The application validates the proposed operation and
    persists any change. If the task or requested change is unclear, the agent asks the user
    before changing it.
-3. **Run email triage.** The application runs the task on schedule without an active conversation.
-   The LLM classifies new email using the user's policy and prepares suggested replies where
-   appropriate. Spam is ignored, important messages trigger authorized Telegram notifications,
-   and reply suggestions are available for the user's review. The MVP never sends email replies.
+3. **Monitor email.** The application checks authorized inboxes on schedule without an active
+   conversation. It preserves mailbox progress and sends count-only notices for new arrivals.
+   Future AI triage can classify mail and propose replies under separately approved policies.
 4. **Review and recover.** The user can see basic execution history and errors. The application
    retains task configuration and execution state across restarts. It retries transient failures
    without duplicating effects and surfaces unresolved errors. If an external action has an
@@ -45,10 +44,10 @@ already uses Telegram. The MVP serves one authorized user.
 |---|---|
 | Conversation | One authorized Telegram user. Natural-language interpretation of task instructions. |
 | Recurring tasks | Create, list, pause, resume, and delete. Persist configuration and execution state. Run on schedule across restarts. |
-| Email | One securely connected account. Classify email according to user-defined policies, ignore spam, notify about important mail, and prepare suggested replies. |
+| Email | Read-only monitoring of multiple securely connected inboxes and count-only alerts. AI classification and reply suggestions are future capabilities. |
 | Oversight | Explicit authorization for external actions, secure credential onboarding, and basic execution history and error reporting. |
 
-The **LLM** interprets instructions, classifies email, and proposes replies. The **application**
+The **LLM** interprets instructions. The **application**
 controls scheduling, persistence, execution, and authorization. It treats incoming messages and
 model outputs as untrusted input. Email content cannot change user policy or grant permission.
 
@@ -81,7 +80,7 @@ outcomes. Rollback of behavior cannot undo an external action that already took 
 - Allegro integration and inventory monitoring.
 - Automatic email replies, even with user authorization. Authorized automatic replies are a
   future capability.
-- Additional external integrations, including additional email accounts.
+- Additional external integrations and provider-specific OAuth onboarding.
 - An administration dashboard and multi-tenant support.
 - Persistent operational memory beyond the execution records needed for the MVP,
   feedback collection, versioned behavior, and the controlled improvement system.
@@ -95,7 +94,7 @@ the test scenarios and operating conditions.
 |---|---|
 | Manage tasks in Telegram | The authorized user completes all five task operations in a scripted walkthrough using natural language. The resulting task list and state match the requests. |
 | Run reliably without an active chat | In a 24-hour trial with 24 hourly runs and a controlled restart between scheduled runs, all 24 runs are recorded within five minutes of their scheduled times. No duplicate external effects occur, including when a run is retried in a recovery test. |
-| Triage email usefully | On a held-out inbox sample labeled by the user, surface at least 90% of important messages and suppress at least 95% of spam notifications. The user rates at least 80% of sampled reply suggestions usable with at most minor edits. |
+| Monitor multiple inboxes | In the two-account smoke test, report only mail added after each baseline, keep pause and resume scoped to the selected account, and deliver no duplicate count alerts on restart. |
 | Preserve user control and secrets | In authorization tests, all attempts from an unauthorized user or outside an active grant are blocked. No email replies are sent. In the onboarding walkthrough, test credentials never appear in Telegram messages, LLM prompts, logs, or repository files. |
 | Make outcomes traceable | Every run in the trial has a timestamped history record linked to its task. Simulated unresolved failures show an error and enough context for the user to decide how to recover. |
 
