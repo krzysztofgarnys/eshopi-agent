@@ -4,7 +4,8 @@
 
 **Created**: 2026-12-15
 
-**Status**: Implemented and locally verified. Human review and live smoke testing are pending.
+**Status**: Implemented and locally verified. Human review and the remaining live
+smoke checks are pending. See the [live smoke test record](quickstart.md#live-smoke-test-record).
 
 **Input**: Configure recurring IMAP monitoring in natural language for multiple securely
 provisioned email accounts. Persist progress, detect duplicates, and notify through Telegram.

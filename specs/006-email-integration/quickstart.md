@@ -1,7 +1,7 @@
 # Validation Quickstart: Email Integration
 
-The live walkthrough is pending. Run it with disposable accounts and record only
-the results you observe.
+See the [live smoke test record](#live-smoke-test-record) for confirmed and pending
+checks. Run the walkthrough with disposable accounts and record only observed results.
 
 ## Environment and automated checks
 
@@ -95,9 +95,29 @@ LIMIT 20;
 | Pre-change baseline | 113 default and 15 PostgreSQL tests passed. |
 | Locked toolchain and dependencies | uv 0.13.15 and CPython 3.13.18 verified. Checked lock and locked sync passed. |
 | Ruff and strict Mypy | Lint, formatting, and type checks passed. |
-| Default pytest suite | 127 passed. Includes IMAP command bounds, encrypted connection setup, child-process isolation, account-scoped confirmation, and worker preparation. |
+| Default pytest suite | 157 passed. Includes the one-minute prompt and confirmation regression, singular and plural interval units, incomplete or conflicting schedules, IMAP command bounds, and account-scoped authorization. |
 | PostgreSQL integration suite | 24 passed against a disposable PostgreSQL 18 instance. Includes migration preservation, concurrent provisioning and claiming, interrupted progress commits, restart, calendar schedules, revocation between read and send, and ambiguous Telegram recovery. |
-| Live two-account smoke test | Pending. Automated tests used controlled IMAP and Telegram fixtures. |
+
+## Live smoke test record
+
+The Feature 006 operator reported the schedule interpretation fix as confirmed.
+The local automated suite used controlled IMAP and Telegram fixtures.
+
+| Smoke check | Result |
+| --- | --- |
+| Natural-language schedule interpretation | Confirmed by the operator after the fix. The regression test exercises `Monitor shop every minute` as a one-minute schedule. |
+| PostgreSQL setup, Alembic upgrade, and two-account provisioning | Manual result pending. |
+| Task confirmation, baseline, count-only delivery, and PostgreSQL delivery evidence | Manual result pending. |
+| Worker restart and duplicate suppression | Manual result pending. |
+| Pause, resume, and deletion | Manual result pending. |
+| Read-only message status | Unverified. Message read flags still need to be compared before and after the live check. |
+
+## Remaining limitations
+
+The interval fallback handles an explicit cadence at the end of a direct request,
+such as `every minute` or `every hour`. Requests with missing or conflicting schedule
+details still require clarification. Mailbox authentication uses passwords or app
+passwords with verified implicit TLS. OAuth-only accounts are outside the current scope.
 
 The pinned Telegram library still emits its existing retry-after deprecation warnings.
 Duplicate provisioning detection compares configured endpoints and exact logins.

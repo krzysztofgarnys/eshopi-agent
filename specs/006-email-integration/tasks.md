@@ -4,7 +4,8 @@
 
 **Inputs** [Specification](spec.md), [plan](plan.md), [research](research.md), [data model](data-model.md), [contract](contracts/monitoring.md), and [validation guide](quickstart.md).
 
-**Gate** Implementation authorized. Automated verification is complete and the live smoke walkthrough is pending.
+**Gate** Implementation authorized. Automated verification is complete.
+See the [live smoke test record](quickstart.md#live-smoke-test-record) for outstanding manual checks.
 
 ## Format and Path Conventions
 

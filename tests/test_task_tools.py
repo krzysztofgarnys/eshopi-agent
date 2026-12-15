@@ -39,6 +39,79 @@ def test_interval_and_calendar_schedule_normalization() -> None:
 
 
 @pytest.mark.parametrize(
+    ("unit", "minutes"), [("minute", 2), ("minutes", 2), ("hour", 120), ("hours", 120)]
+)
+def test_singular_and_plural_units_normalize(unit: str, minutes: int) -> None:
+    args = CreateArgs.model_validate(
+        FIELDS | {"interval_value": 2, "interval_unit": unit}
+    )
+    assert args.normalized().interval_minutes == minutes
+
+
+@pytest.mark.parametrize(
+    ("source", "minutes"),
+    [
+        ("Monitor shop every minute", 1),
+        ("Please monitor shop every hour.", 60),
+        ('Create a reminder with text "Check every minute" every 2 hours', 120),
+        ("Add a reminder every 15 minutes", 15),
+    ],
+)
+def test_explicit_interval_supplies_only_written_fields(
+    source: str, minutes: int
+) -> None:
+    args = CreateArgs.model_validate(
+        FIELDS | {"frequency": None, "interval_value": None, "interval_unit": None}
+    )
+    assert args.normalized(source).interval_minutes == minutes
+
+
+@pytest.mark.parametrize(
+    ("source", "change"),
+    [
+        ("Monitor shop every minutes", {}),
+        ("Monitor shop every 2", {}),
+        ("Monitor shop every 2", {"interval_value": 2, "interval_unit": "minutes"}),
+        ("Monitor shop regularly", {}),
+        ("Monitor shop every minute or every hour", {}),
+        ("Monitor shop every minute?", {}),
+        ("Don't monitor shop every minute", {}),
+        ('Create a reminder with text "Check every minute"', {}),
+        ("Monitor shop every 0 minutes", {}),
+        ("Monitor shop every 40000000 hours", {}),
+        ("Monitor shop every 1.5 hours", {}),
+        (
+            "Monitor shop every 1.5 hours",
+            {"interval_value": 1, "interval_unit": "hour"},
+        ),
+        ("Monitor shop every minute", {"interval_value": 5}),
+        ("Monitor shop every minute", {"interval_unit": "hour"}),
+        (
+            "Monitor shop every minute",
+            {"frequency": "daily", "local_time": "09:00", "time_zone": "UTC"},
+        ),
+        ("Monitor shop every minute", {"weekday": 1}),
+    ],
+)
+def test_incomplete_ambiguous_or_conflicting_intervals_are_rejected(
+    source: str, change: dict[str, object]
+) -> None:
+    args = CreateArgs.model_validate(
+        FIELDS | {"interval_value": None, "interval_unit": None} | change
+    )
+    with pytest.raises(ValueError):
+        args.normalized(source)
+
+
+def test_missing_structured_field_is_not_treated_as_explicit_null() -> None:
+    incomplete = {
+        key: value for key, value in FIELDS.items() if key != "interval_value"
+    }
+    with pytest.raises(ValidationError):
+        CreateArgs.model_validate(incomplete)
+
+
+@pytest.mark.parametrize(
     "change",
     [
         {"interval_value": 0},

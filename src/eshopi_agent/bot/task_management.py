@@ -20,7 +20,7 @@ from eshopi_agent.bot.task_confirmation import (
     Origin,
     PreviewReply,
 )
-from eshopi_agent.bot.task_tools import TaskResult, registry
+from eshopi_agent.bot.task_tools import INTERVAL_INSTRUCTIONS, TaskResult, registry
 from eshopi_agent.bot.tools import Prepared, Scope, ToolError, ToolRejected
 from eshopi_agent.shared.tasks import OutcomeKind, Page, StoreUnavailable, TaskStore
 
@@ -31,8 +31,15 @@ INSTRUCTIONS = (
     " functions. Preserve user-supplied reminder text and names. Do not invent missing fields,"
     " time zones, cursors, or targets. Use null for missing or inapplicable arguments."
     " Use only a user-supplied provisioned email account alias. Never request credentials."
-    " For unsupported schedules or requests, return no function call."
+    " For unsupported schedules or requests, return no function call. "
+    + INTERVAL_INSTRUCTIONS
 )
+SCHEDULE_GUIDANCE = (
+    "Specify one schedule. For intervals, use a positive whole number of minutes or hours, "
+    "such as 'every minute' or 'every 2 hours'. For daily or weekly schedules, include a "
+    "local time and IANA time zone. Weekly schedules also need a weekday."
+)
+ACCOUNT_GUIDANCE = "Use the exact alias of an enabled, provisioned email account."
 GUIDANCE = (
     "Please send one complete task request. For example, create a reminder named Stock check"
     " with text Count shelves every 2 hours. Daily and weekly reminders need a local time"
@@ -255,11 +262,19 @@ class TaskManagement:
             return self._reply(_render(result))
         except ToolRejected as error:
             self._audit(scope, update, "interpret", error.error.value, key)
-            return TaskReply(
-                "No reminder matched that name or ID."
-                if error.error == ToolError.MISSING
-                else GUIDANCE
-            )
+            answers = {
+                ToolError.MISSING: "No reminder matched that name or ID.",
+                ToolError.ACCOUNT: ACCOUNT_GUIDANCE,
+                ToolError.SCHEDULE: SCHEDULE_GUIDANCE,
+            }
+            if error.error == ToolError.INVALID and proposal.name in (
+                "create_task",
+                "create_email_monitor",
+            ):
+                return TaskReply(
+                    "The task details could not be validated. " + SCHEDULE_GUIDANCE
+                )
+            return TaskReply(answers.get(error.error, GUIDANCE))
         except StoreUnavailable:
             self._audit(scope, update, "interpret", "unavailable", key)
             return TaskReply(UNAVAILABLE)
