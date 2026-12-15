@@ -1,7 +1,7 @@
 # Tasks: Secure Credential Store
 
 **Feature** 007
-**Gate** Implementation approved. Live smoke testing and human review remain pending.
+**Gate** Implementation complete. See the [manual smoke-test record](quickstart.md#manual-smoke-tests) for confirmed and pending checks. Human review remains pending.
 **Inputs** [Specification](spec.md), [plan](plan.md), [data model](data-model.md),
 [research](research.md), [contract](contracts/credential-store.md), and [quickstart](quickstart.md).
 

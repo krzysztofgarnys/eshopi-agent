@@ -171,7 +171,7 @@ in the protected process environment, provision an account at its trusted IMAP e
 uv run --locked python -m eshopi_agent.worker.email_accounts provision shop --host imap.example.test
 ```
 
-The command prompts for the exact username and password. PostgreS`L retains the protected
+The command prompts for the exact username and password. PostgreSQL retains the protected
 username and stores only an encrypted password. Password replacement requires the same
 account identity. It takes effect on the next authorized read without restarting the worker.
 

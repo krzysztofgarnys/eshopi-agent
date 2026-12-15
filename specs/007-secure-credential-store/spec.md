@@ -2,7 +2,7 @@
 
 **Feature**: 007
 **Created**: 2026-12-15
-**Status**: Approved and implemented. Local QA passed. Live smoke testing pending.
+**Status**: Approved and implemented. Local QA passed. Confirmed and pending live checks are recorded in the [quickstart](quickstart.md#manual-smoke-tests).
 **Input**: Store complete IMAP account configuration in PostgreSQL, encrypt IMAP passwords with Fernet and an externally held key, and support secure provisioning and password updates.
 
 ## User Scenarios & Testing *(mandatory)*

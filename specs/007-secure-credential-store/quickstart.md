@@ -1,6 +1,6 @@
 # Feature 007 smoke test: Secure Credential Store
 
-Status: Live checks pending. Use disposable PostgreSQL, two test IMAP inboxes, and a
+Status: Operator-confirmed results are recorded below. Use disposable PostgreSQL, two test IMAP inboxes, and a
 test Telegram bot. Use the existing [Docker Compose setup](../../README.md#start-postgresql-and-enable-task-management).
 Keep PowerShell transcripts off while entering secrets.
 
@@ -29,9 +29,10 @@ Set `ESHOPI_DATABASE_URL` independently for the migration administrator, credent
 operator, bot, and worker. Use a URL of the form
 `postgresql+psycopg://role:encoded-password@127.0.0.1:5433/database`. Percent-encode the
 password. Configure the private bot and worker with the same Telegram identity
-(`TELEGRAM_BOT_TOKEN` and `TELEGRAM_AUTHORIZED_USER_ID`) and enable
-`ESHOPI_TASKS_ENABLED=true` in the bot. Use your vault or OS secret facility to inject
-process variables.
+(`TELEGRAM_BOT_TOKEN` and `TELEGRAM_AUTHORIZED_USER_ID`). For natural-language monitor
+creation, set `ESHOPI_TASKS_ENABLED=true`, `ESHOPI_LLM_ENABLED=true`, `OPENAI_API_KEY`,
+and `OPENAI_MODEL` in the bot. Use a Responses model that supports function calling.
+Inject process variables through your vault or OS secret facility.
 
 Generate one Fernet key for the deployment and keep a recoverable copy outside the
 database backup in protected storage. For a disposable Windows smoke test, the
@@ -147,8 +148,10 @@ from the operator shell after changing that test mailbox password. Expect only t
 password revision to increase. Its account ID, authorization, schedule and cursor are
 preserved. New messages should still arrive after the update with the worker running.
 
-Try `SELECT login FROM email_accounts` and `SELECT ciphertext FROM credential_records`
-from the bot role. Both should be denied. Separately, verify with an isolated backup
+Try `SELECT login FROM email_accounts WHERE FALSE` and
+`SELECT ciphertext FROM credential_records WHERE FALSE` from the bot role. Both
+should be denied. The filters prevent output if the role is misconfigured.
+Separately, verify with an isolated backup
 restore and the original deployment key that bindings are valid. Repeat with a missing
 and an unrelated test key. Expect zero successful credential reads, writes or IMAP
 connections in those cases. Use an isolated test worker or the integration fixtures so
@@ -165,4 +168,29 @@ results without raw database rows, mailbox details or secret values.
 | Locked setup, Python version, Ruff lint and format, and mypy | Passed locally |
 | `uv run --locked pytest` | 160 passed |
 | `uv run --locked pytest -m postgres` | 33 passed against disposable PostgreSQL 18 |
-| Live Telegram and IMAP delivery, restart, password update, and isolated operational restore | Pending |
+
+### Manual smoke tests
+
+Evidence comes from the operator's confirmed Feature 007 smoke-test report.
+
+| Check | Result |
+| --- | --- |
+| Database migrations and role configuration | Passed |
+| Encrypted IMAP password storage and monitoring | Passed |
+| Telegram notification delivery | Passed |
+| Bot permission probes for username and password ciphertext | Passed. Both queries were denied |
+| Worker restart | Passed |
+| Password replacement using the existing mailbox password | Passed |
+| Continued monitoring after password replacement | Passed |
+| Password replacement with a different provider password | Pending |
+| Absence of duplicate alerts after worker restart | Pending |
+| Missing or incorrect Fernet key handling in a live run | Pending |
+| Isolated operational backup recovery with the original key | Pending |
+| Other live cases without explicit operator confirmation, including the legacy import and cutover drill | Pending |
+
+### Operational limitations
+
+- The mailbox username is part of the account identity. Correcting it requires a
+  new account and fresh monitor authorization.
+- Fernet key rotation is deferred. Recovery depends on separately retaining the
+  original Fernet key and testing its use with a restored database.

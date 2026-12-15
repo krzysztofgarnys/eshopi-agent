@@ -1,7 +1,7 @@
 # Implementation Plan: Secure Credential Store
 
 **Feature** 007 | **Spec** [Revised specification](spec.md)
-**Status** Approved and implemented. Local QA passed. Live smoke testing pending.
+**Status** Approved and implemented. Local QA passed. Confirmed and pending live checks are recorded in the [quickstart](quickstart.md#manual-smoke-tests).
 **Workspace** `007-secure-credential-store` branch.
 
 ## Summary
