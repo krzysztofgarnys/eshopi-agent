@@ -100,17 +100,23 @@ LIMIT 20;
 
 ## Live smoke test record
 
-The Feature 006 operator reported the schedule interpretation fix as confirmed.
-The local automated suite used controlled IMAP and Telegram fixtures.
+The Feature 006 operator reported the live results below, including confirmation of the
+schedule interpretation fix. The local automated suite used controlled IMAP and Telegram
+fixtures.
 
 | Smoke check | Result |
 | --- | --- |
 | Natural-language schedule interpretation | Confirmed by the operator after the fix. The regression test exercises `Monitor shop every minute` as a one-minute schedule. |
-| PostgreSQL setup, Alembic upgrade, and two-account provisioning | Manual result pending. |
-| Task confirmation, baseline, count-only delivery, and PostgreSQL delivery evidence | Manual result pending. |
-| Worker restart and duplicate suppression | Manual result pending. |
-| Pause, resume, and deletion | Manual result pending. |
-| Read-only message status | Unverified. Message read flags still need to be compared before and after the live check. |
+| PostgreSQL and Alembic | Passed. PostgreSQL setup and migrations succeeded. |
+| IMAP account registration | Passed. Both test accounts were registered. |
+| New mail and Telegram delivery | Passed. New emails were detected and Telegram notifications arrived. |
+| Worker restart and duplicate suppression | Passed. No notifications were repeated during the observed restart. |
+| New mail after worker restart | Passed. The worker detected new emails after restarting. |
+| Pause | Passed. Pausing `shop` stopped its alerts while `support` continued. |
+| Resume | Passed. Resuming `shop` restored its notifications. |
+| Delete | Passed. Deleting the `shop` monitor stopped its notifications. |
+| Read-only message status | Pending. Compare message read flags before and after a live check. |
+| Other live evidence | Pending. This includes detailed confirmation behavior, suppression of existing mail at baseline, exact count-only alert contents, and delivery status in PostgreSQL. |
 
 ## Remaining limitations
 
