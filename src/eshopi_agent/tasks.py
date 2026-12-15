@@ -18,6 +18,19 @@ class State(StrEnum):
     PAUSED = "paused"
 
 
+class DeliveryState(StrEnum):
+    UNAUTHORIZED = "unauthorized"
+    AUTHORIZED = "authorized"
+    HELD = "held for review"
+
+
+@dataclass(frozen=True)
+class ReminderScope:
+    actor: int
+    bot: int
+    chat: int
+
+
 @dataclass(frozen=True)
 class Schedule:
     frequency: Frequency
@@ -50,6 +63,7 @@ class Task:
     id: UUID
     definition: Definition
     state: State
+    delivery: DeliveryState = DeliveryState.UNAUTHORIZED
 
 
 class Change(StrEnum):
@@ -82,6 +96,7 @@ class Outcome:
     kind: OutcomeKind
     task_id: UUID | None = None
     state: State | None = None
+    delivery: DeliveryState | None = None
 
 
 @dataclass(frozen=True)
@@ -98,7 +113,20 @@ class TaskStore(Protocol):
     async def has_receipt(self, key: str) -> bool: ...
     async def list(self, owner: int, after: UUID | None) -> Page: ...
     async def resolve(self, owner: int, selector: UUID | str) -> Task | Outcome: ...
-    async def create(self, owner: int, key: str, definition: Definition) -> Outcome: ...
+    async def create(
+        self,
+        owner: int,
+        key: str,
+        definition: Definition,
+        *,
+        scope: ReminderScope | None = None,
+    ) -> Outcome: ...
     async def change(
-        self, owner: int, key: str, target: UUID, change: Change
+        self,
+        owner: int,
+        key: str,
+        target: UUID,
+        change: Change,
+        *,
+        scope: ReminderScope | None = None,
     ) -> Outcome: ...

@@ -8,9 +8,10 @@ and delivery, and [AGENTS.md](../AGENTS.md) describes the repository workflow.
 
 One authorized user manages recurring tasks in Telegram. Feature 004 stores recurring reminder
 definitions and their configured states. Its [feature specification](../specs/004-tool-calling-task-management/spec.md)
-sets that delivery boundary. The planned email MVP runs scheduled triage for one account and
-prepares reply suggestions for review. Feature 004 has no scheduler, email integration, reminder
-delivery, or persistent conversation history.
+sets that delivery boundary. [Feature 005](../specs/005-scheduler-background-worker/spec.md)
+adds a scheduler and background worker for authorized reminders. The planned email MVP
+uses the same scheduling boundary for triage and reply suggestions. Future business
+responsibilities can register their own capabilities and authorization policies.
 
 ```mermaid
 flowchart LR
@@ -29,8 +30,10 @@ flowchart LR
 | Telegram adapter | Receives updates and sends replies and notifications through python-telegram-bot. Maps transport data to application input and checks the configured user identity before accepting commands. |
 | Task and conversation application | Coordinates instruction processing. Applies task lifecycle rules for create, list, pause, resume, and delete. Selects any conversation context needed for interpretation. |
 | Authorization | Applies user policies and active grants to the actor, action, target, and scope. Returns an allow, deny, or approval-required decision and records the outcome. |
-| Scheduler and worker | Discover due work in PostgreSQL, claim it, and invoke application workflows. Record run progress and recover interrupted work. |
-| Email triage application | Orchestrates reading new mail, classification, suggested replies, and authorized notifications. Applies user policies and records per-message outcomes. |
+| Scheduler | Resolves schedules, advances due times, and coordinates occurrence identity and claims in PostgreSQL. Business operation details belong to the registered handler. |
+| Background execution | Routes claimed work by task type, coordinates authorization and retry decisions, and records execution outcomes. Runs independently of Telegram polling. |
+| Business handlers | Validate task-specific inputs, apply domain rules, and call approved adapters. Reminder delivery is the first scheduled handler. Future email triage supplies its own mailbox, classification, and reply-suggestion rules. |
+| Learning and evaluation (future) | Reads authorized execution evidence and user feedback, analyzes failures, and proposes and evaluates changes. Activation and rollback follow human approval policies. |
 | External adapters | Use IMAP for mailbox reads and the OpenAI SDK directly for interpretation, classification, and reply suggestions. Pydantic validates structured input and output at the application boundary. |
 | Persistence | Uses SQLAlchemy for transactions and access to PostgreSQL. Alembic manages schema migrations. |
 
@@ -44,9 +47,17 @@ adapters implement those interfaces and translate provider data at the boundary.
 entry points wire the modules together.
 
 Keep task mutations and outbound effects behind application workflows so the Telegram process
-and worker apply the same rules. Introduce interfaces for the current integrations as needed.
-Use the OpenAI SDK directly, without an agent framework, tool execution loop, or model access to
-the application database.
+and worker apply the same authorization rules. A shared scheduler needs a task identity,
+registered type, schedule, and lifecycle state. The executor routes the occurrence by type.
+Handlers own business-specific inputs, side effects, and provider details. The handler
+registry starts with reminders in Feature 005. Register another type when its business
+behavior and authorization are defined, without adding that domain's rules to the scheduler.
+
+Task types identify executable responsibilities, tools expose bounded application operations,
+and skills describe reusable ways to perform work. Keep their registration and authorization
+separate. Feature 005 uses an in-process handler registry and the existing tool infrastructure.
+Introduce reusable skill registration and additional interfaces when a later feature needs
+them. Keep the existing direct model SDK integration for use cases that need it.
 
 ## 4. User instruction processing
 
@@ -81,7 +92,7 @@ the model. Previewing a change does not write task state. A transactional receip
 original Telegram proposal makes confirmed changes idempotent across restarts and deletion.
 The same dispatch boundary can register future integration handlers.
 
-## 5. Scheduled email monitoring
+## 5. Scheduled email monitoring (future)
 
 1. The scheduler records a run for a due occurrence. A worker claims it and checks the current
    task state and authorization before reading the mailbox.
@@ -103,12 +114,12 @@ user policies and grants, and relevant conversation context. Retain only the con
 context needed for continuity. Keep it separate from task definitions and authorization so
 conversation text cannot grant permission or become the authoritative source of task state.
 
-Use transactions to record due occurrences and advance schedules consistently. Enforce a unique
-identity for each scheduled occurrence and use atomic claims so workers cannot acquire the same
-available run simultaneously. Record the intent and result of each external notification using
-a stable identity linked to the message and action. Use short transactions around durable state
-changes and keep external requests outside those transactions. Store credential references with
-integration configuration and keep actual secrets in protected deployment storage.
+Feature 005 materializes at most one open occurrence per task and advances the due cursor in the
+same PostgreSQL transaction. Workers claim eligible rows with `FOR UPDATE SKIP LOCKED` and
+short-lived tokens. A separate transaction rechecks the grant and records a fenced send intent.
+Expired pre-send claims can be recovered. An unresolved send intent goes to review after expiry.
+Provider calls run outside database transactions. Store credential references with integration
+configuration and keep actual secrets in protected deployment storage.
 
 ## 7. Authorization and security boundaries
 
@@ -139,13 +150,33 @@ pause for human review. Recover only outstanding work after partial success. Lin
 authorization decisions, and external outcomes with a shared identifier and record time,
 initiating actor, operation, and result. Omit secrets and unnecessary message content.
 
+### Execution evidence and future improvement
+
+Feature 005 stores stable task and occurrence identifiers, the registered task type, scheduled
+and attempt times, structured outcomes and failure reasons, and authorization references.
+Keep that evidence accessible to authorized operators after a task is deleted. This gives
+future evaluators comparable evidence across runs without requiring a task's original message
+content or provider payload.
+
+Future operational memory and feedback can reference those records. Keep feedback, reflection,
+and evaluations separate from scheduling and execution state. An improvement workflow may read
+authorized evidence, propose a versioned prompt, rule, or workflow change, and run offline
+AI evaluations and regressions. Evaluate a candidate against the current version before any
+approved activation. Record the version applied to a run when behavior versioning is introduced.
+
+Application code enforces the approval policy for activation and rollback. Learning proposals
+and feedback cannot grant execution authority. Retain the previous approved version and its
+activation record so operators can restore it for future work while preserving historical
+evidence. Feature 005 adds no feedback pipeline, version store, evaluation runtime, or
+self-improvement engine.
+
 ## 9. Deployment architecture
 
-Assume one Docker Compose deployment with a Telegram process, a background scheduler and worker
-process, and persistent PostgreSQL storage. The two Python entry points use the same codebase
-and image. PostgreSQL supplies durable coordination without a separate broker. Use uv for
-dependency management and Alembic for a migration step before starting the application processes.
-Inject runtime credentials separately from source code and container images.
+Run Telegram polling and the scheduled worker as separate Python processes from the same
+codebase. The repository's Compose service supplies persistent local PostgreSQL. PostgreSQL
+coordinates worker instances without a separate broker. Use uv for dependency management and
+apply Alembic migrations before starting the processes. Inject runtime credentials through
+protected settings.
 
 GitHub Actions runs Ruff, Mypy, and Pytest. Cover business rules and critical workflows,
 including restart recovery, duplicate work, uncertain external outcomes, and authorization
@@ -159,12 +190,12 @@ implementation as the feature specifications are approved.
 |---|---|
 | Hosting and Telegram ingress | Where will Compose run, and will Telegram updates arrive by polling or webhook? |
 | Credential onboarding | Which mailbox provider and authentication method will be supported first, and how will secrets be provisioned and rotated? |
-| Schedule semantics | Which expressions and time zones are supported, and what happens to occurrences missed during downtime? |
-| Worker recovery | How long should claims last, how will active runs renew them, and what retry limits suit the MVP? |
+| Schedule semantics and worker recovery | Feature 005 defines policies for reminders. Later capabilities must review any additional schedule, recovery, or provider-specific requirements. |
 | Mailbox progress | How will the integration detect and recover from a reset or change to mailbox message identifiers? |
 | Privacy and retention | Which email fields may go to the model or Telegram, and how long should context, drafts, and history be retained? |
 | Human oversight | Where will the user inspect and revoke grants, review uncertain triage results, and resolve deliveries that cannot be verified? |
 | Database operations | What backup, restore, and operator alerting procedures will the first deployment need? |
+| Learning and release governance | Which evidence may be reused, which regression and AI evaluation thresholds apply, and who can approve activation or rollback for each workflow? |
 
 ## Related document review
 

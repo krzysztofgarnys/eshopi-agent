@@ -41,6 +41,7 @@ class Intent:
 class Prepared:
     intent: Intent
     target_name: str | None = field(default=None, repr=False)
+    review_note: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)

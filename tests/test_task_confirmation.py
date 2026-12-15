@@ -8,6 +8,33 @@ ORIGIN = Origin(SCOPE, "telegram:3:2:4", 100)
 PREPARED = Prepared(Intent("pause_task", '{"task_id":"target"}'), "Stock check")
 
 
+def test_recurring_approval_binds_the_scope_and_reviewed_definition() -> None:
+    confirmation = Confirmation(clock=lambda: 110)
+    review = Prepared(
+        Intent("resume_task", '{"task_id":"target"}'),
+        "Stock check",
+        "Every 2 min; count shelves",
+    )
+    preview = confirmation.issue(ORIGIN, review)
+    assert preview is not None
+    assert "Authorize recurring Telegram reminders" in preview
+    assert "Every 2 min; count shelves" in preview
+    assert confirmation.verify(Scope(1, 9, 3), PreviewReply(preview, 3, 9)) is None
+    assert (
+        confirmation.verify(
+            SCOPE, PreviewReply(preview.replace("count shelves", "other text"), 3, 2)
+        )
+        is None
+    )
+    approval = confirmation.verify(SCOPE, PreviewReply(preview, 3, 2))
+    assert (
+        approval is not None
+        and approval.scope == SCOPE
+        and approval.intent == review.intent
+    )
+    assert confirmation.verify(SCOPE, PreviewReply(preview, 3, 2)) is None
+
+
 def test_exact_proposal_is_single_use() -> None:
     confirmation = Confirmation(clock=lambda: 110)
     preview = confirmation.issue(ORIGIN, PREPARED)

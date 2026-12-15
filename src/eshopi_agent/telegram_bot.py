@@ -3,7 +3,6 @@
 import asyncio
 import logging
 import os
-import re
 import sys
 from asyncio import sleep
 from collections.abc import Mapping
@@ -25,7 +24,12 @@ from telegram.error import (
     TelegramError,
 )
 
-from eshopi_agent.communication import MessageKind, is_authorized, reply_for
+from eshopi_agent.communication import (
+    MessageKind,
+    is_authorized,
+    reply_for,
+    telegram_identity,
+)
 from eshopi_agent.conversation import Conversation, LLMSettings
 from eshopi_agent.openai_llm import OpenAITextGenerator
 from eshopi_agent.task_confirmation import Origin, PreviewReply
@@ -47,24 +51,7 @@ class BotSettings:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Self:
-        token = env.get("TELEGRAM_BOT_TOKEN", "")
-        user_id = env.get("TELEGRAM_AUTHORIZED_USER_ID", "")
-        if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
-            raise ValueError("TELEGRAM_BOT_TOKEN is missing or malformed")
-        if not re.fullmatch(r"[0-9]+", user_id):
-            raise ValueError(
-                "TELEGRAM_AUTHORIZED_USER_ID must be a positive numeric ID"
-            )
-        try:
-            numeric_id = int(user_id)
-        except ValueError:
-            raise ValueError(
-                "TELEGRAM_AUTHORIZED_USER_ID must be a positive numeric ID"
-            ) from None
-        if numeric_id <= 0:
-            raise ValueError(
-                "TELEGRAM_AUTHORIZED_USER_ID must be a positive numeric ID"
-            )
+        token, numeric_id = telegram_identity(env)
         return cls(
             token,
             numeric_id,

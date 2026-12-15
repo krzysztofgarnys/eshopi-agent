@@ -18,6 +18,7 @@ from eshopi_agent.tasks import (
     Outcome,
     OutcomeKind,
     Page,
+    ReminderScope,
     Schedule,
     TaskStore,
 )
@@ -186,6 +187,11 @@ async def _prepare_change(
     return Prepared(
         Intent(change.value, TargetArgs(task_id=task.id).model_dump_json()),
         task.definition.name,
+        (
+            f"Schedule: {task.definition.schedule.label()}. Reminder: {task.definition.reminder_text}"
+            if change == Change.RESUME
+            else None
+        ),
     )
 
 
@@ -193,7 +199,12 @@ async def _create(
     store: TaskStore, scope: Scope, args: BaseModel, key: str
 ) -> TaskResult:
     assert isinstance(args, StoredCreate)
-    return await store.create(scope.actor, key, args.definition())
+    return await store.create(
+        scope.actor,
+        key,
+        args.definition(),
+        scope=ReminderScope(scope.actor, scope.bot, scope.chat),
+    )
 
 
 async def _list(
@@ -207,6 +218,14 @@ async def _change(
     store: TaskStore, change: Change, scope: Scope, args: BaseModel, key: str
 ) -> TaskResult:
     assert isinstance(args, TargetArgs)
+    if change == Change.RESUME:
+        return await store.change(
+            scope.actor,
+            key,
+            args.task_id,
+            change,
+            scope=ReminderScope(scope.actor, scope.bot, scope.chat),
+        )
     return await store.change(scope.actor, key, args.task_id, change)
 
 

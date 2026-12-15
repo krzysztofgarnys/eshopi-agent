@@ -35,6 +35,7 @@ from eshopi_agent.tasks import (
     Outcome,
     OutcomeKind,
     Page,
+    ReminderScope,
     Schedule,
     State,
     Task,
@@ -218,6 +219,7 @@ def test_task_mode_exact_confirmation_and_all_operations(
             ),
         )
         preview = await send(update(4, "Create Stock every two hours"))
+        assert "Authorize recurring Telegram reminders" in preview
         store.create.assert_not_awaited()
         assert (
             await send(update(5, "/confirm", reply_to=original(40, preview, ACTOR)))
@@ -236,6 +238,9 @@ def test_task_mode_exact_confirmation_and_all_operations(
         )
         provider.propose.assert_awaited_once()
         store.create.assert_awaited_once()
+        assert store.create.await_args.kwargs["scope"] == ReminderScope(
+            ACTOR, bot_id, ACTOR
+        )
         provider.propose.return_value = FunctionProposal(
             "list_tasks", '{"after_id":null}'
         )
@@ -257,6 +262,14 @@ def test_task_mode_exact_confirmation_and_all_operations(
                 "Deleted:" if change == Change.DELETE else "Updated:"
             )
             assert store.change.await_args.args[2:] == (task.id, change)
+            if change == Change.RESUME:
+                assert "Authorize recurring Telegram reminders" in preview
+                assert "Reminder: Count" in preview
+                assert store.change.await_args.kwargs["scope"] == ReminderScope(
+                    ACTOR, bot_id, ACTOR
+                )
+            else:
+                assert "Authorize recurring Telegram reminders" not in preview
             store.resolve.return_value = task
         assert provider.propose.await_count == 5
         assert store.change.await_count == 3
