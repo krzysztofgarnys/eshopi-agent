@@ -51,7 +51,6 @@ class Endpoint:
     host: str = field(repr=False)
     port: int
     login: str = field(repr=False)
-    credential_ref: str = field(repr=False)
 
 
 class BoundedIMAP(imaplib.IMAP4_SSL):

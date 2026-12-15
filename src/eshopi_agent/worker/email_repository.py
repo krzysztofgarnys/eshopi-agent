@@ -13,6 +13,7 @@ from eshopi_agent.shared.rows import (
     AttemptRow,
     EmailAccountRow,
     GrantRow,
+    LockedEmailAccount,
     MailBatchRow,
     MailboxSyncRow,
     OccurrenceRow,
@@ -25,6 +26,13 @@ from eshopi_agent.shared.tasks import (
     ReminderScope,
     State,
 )
+from eshopi_agent.worker.credential_crypto import (
+    Binding,
+    CredentialCipher,
+    CredentialError,
+)
+from eshopi_agent.worker.credential_store import read_password
+from eshopi_agent.worker.email_accounts import INTEGRATION
 from eshopi_agent.worker.email_imap import (
     UID_MAX,
     WINDOW,
@@ -56,6 +64,7 @@ class ReadPermit:
     cursor: ReadCursor
     revision: int
     budget: float
+    password: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -79,7 +88,7 @@ async def pending_batch(session: AsyncSession, task: UUID) -> MailBatchRow | Non
 def authorized(
     task: TaskRow | None,
     grant: GrantRow | None,
-    account: EmailAccountRow | None,
+    account: LockedEmailAccount | None,
     row: OccurrenceRow,
     identity: WorkerIdentity,
 ) -> bool:
@@ -105,10 +114,11 @@ def authorized(
 async def prepare_read(
     session: AsyncSession,
     task: TaskRow,
-    account: EmailAccountRow,
+    account: LockedEmailAccount,
     grant: GrantRow,
     row: OccurrenceRow,
     now: datetime,
+    cipher: CredentialCipher | None,
 ) -> ReadPermit | None:
     sync = await session.get(MailboxSyncRow, task.id, with_for_update=True)
     if await pending_batch(session, task.id) is not None:
@@ -122,18 +132,40 @@ async def prepare_read(
     if due != row.due_at:
         transition(row, "missed", now, Reason.SUPERSEDED)
         return None
-    endpoint = Endpoint(
-        account.host, account.port, account.login, account.credential_ref
-    )
+    host, port, username = (
+        await session.execute(
+            select(
+                EmailAccountRow.host, EmailAccountRow.port, EmailAccountRow.login
+            ).where(EmailAccountRow.id == account.id)
+        )
+    ).one()
+    endpoint = Endpoint(host, port, username)
+    password = None
+    if cipher is not None:
+        try:
+            password = await read_password(
+                session,
+                cipher,
+                Binding(INTEGRATION, account.id, host, port),
+            )
+        except CredentialError as error:
+            LOG.warning(
+                "actor=%s task=%s occurrence=%s operation=credential_read result=%s",
+                row.actor_id,
+                row.task_id,
+                row.id,
+                error,
+            )
     assert row.claim_until is not None
     budget = (row.claim_until - now).total_seconds()
     if sync is None:
-        return ReadPermit(endpoint, ReadCursor(), 0, budget)
+        return ReadPermit(endpoint, ReadCursor(), 0, budget, password)
     return ReadPermit(
         endpoint,
         ReadCursor(sync.uidvalidity, sync.scanned_through, sync.reset_uidvalidity),
         sync.revision,
         budget,
+        password,
     )
 
 
@@ -250,7 +282,7 @@ async def permit_send(
     session: AsyncSession,
     task: TaskRow,
     grant: GrantRow,
-    account: EmailAccountRow,
+    account: LockedEmailAccount,
     row: OccurrenceRow,
     claim: Claim,
     now: datetime,
@@ -330,7 +362,7 @@ def settle_batch(
 def record_send(
     task: TaskRow | None,
     grant: GrantRow | None,
-    account: EmailAccountRow | None,
+    account: LockedEmailAccount | None,
     row: OccurrenceRow,
     batch: MailBatchRow,
     attempt: AttemptRow,

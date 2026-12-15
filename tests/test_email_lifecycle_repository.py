@@ -13,7 +13,9 @@ from eshopi_agent.shared.tasks import (
     ReminderScope,
     Schedule,
 )
+from eshopi_agent.worker.credential_crypto import CredentialCipher
 from eshopi_agent.worker.email_accounts import AccountConfig, PostgresEmailAccounts
+from tests.fixtures.credential_store import TEST_KEY
 from tests.test_scheduled_repository import identity, key, run
 from tests.test_scheduled_repository import url as url
 
@@ -22,19 +24,21 @@ pytestmark = pytest.mark.postgres
 
 def test_concurrent_provisioning_has_one_winner(url: URL) -> None:
     async def scenario() -> None:
+        cipher = CredentialCipher(TEST_KEY)
         suffix = uuid4().hex[:12]
         host = f"{suffix}.example.test"
-        first = AccountConfig.parse(f"shop-{suffix}", host, None, "user", "A_" + suffix)
-        second = AccountConfig.parse(
-            f"other-{suffix}", host.upper() + ".", 993, "user", "B_" + suffix
-        )
+        first = AccountConfig.parse(f"shop-{suffix}", host, None, "user")
+        second = AccountConfig.parse(f"other-{suffix}", host.upper() + ".", 993, "user")
         async with (
             PostgresEmailAccounts(url) as left,
             PostgresEmailAccounts(url) as right,
         ):
             assert (
                 sum(
-                    await asyncio.gather(left.provision(first), right.provision(second))
+                    await asyncio.gather(
+                        left.provision(first, "left-test-password", cipher),
+                        right.provision(second, "right-test-password", cipher),
+                    )
                 )
                 == 1
             )
@@ -44,6 +48,7 @@ def test_concurrent_provisioning_has_one_winner(url: URL) -> None:
 
 def test_account_provisioning_collision_and_monitor_lifecycle(url: URL) -> None:
     async def scenario() -> None:
+        cipher = CredentialCipher(TEST_KEY)
         suffix = uuid4().hex[:12]
         who = identity()
         async with (
@@ -51,9 +56,9 @@ def test_account_provisioning_collision_and_monitor_lifecycle(url: URL) -> None:
             PostgresTaskStore(url) as tasks,
         ):
             config = AccountConfig.parse(
-                f"shop-{suffix}", f"{suffix}.example.test", None, "user", suffix
+                f"shop-{suffix}", f"{suffix}.example.test", None, "user"
             )
-            assert await accounts.provision(config)
+            assert await accounts.provision(config, "test-password", cipher)
             target = await tasks.email_account(config.alias)
             assert target is not None
             assert not await accounts.provision(
@@ -62,8 +67,9 @@ def test_account_provisioning_collision_and_monitor_lifecycle(url: URL) -> None:
                     config.host.upper() + ".",
                     993,
                     "user",
-                    "OTHER_" + suffix,
-                )
+                ),
+                "test-password",
+                cipher,
             )
             definition = Definition(
                 config.alias, "", Schedule(Frequency.INTERVAL, 1), target

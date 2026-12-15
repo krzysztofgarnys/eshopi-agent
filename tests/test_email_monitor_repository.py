@@ -31,6 +31,7 @@ from eshopi_agent.shared.tasks import (
     Schedule,
     StoreUnavailable,
 )
+from eshopi_agent.worker.credential_crypto import CredentialCipher
 from eshopi_agent.worker.email_accounts import AccountConfig, PostgresEmailAccounts
 from eshopi_agent.worker.email_imap import (
     Endpoint,
@@ -48,6 +49,7 @@ from eshopi_agent.worker.execution import (
     execute_one,
 )
 from eshopi_agent.worker.repository import PostgresScheduledStore
+from tests.fixtures.credential_store import TEST_KEY
 from tests.test_scheduled_repository import identity, key, run
 from tests.test_scheduled_repository import url as url
 
@@ -58,9 +60,11 @@ async def provision_monitor(url: URL, who: WorkerIdentity, frequency: Schedule) 
     suffix = uuid4().hex[:12]
     async with PostgresEmailAccounts(url) as accounts, PostgresTaskStore(url) as tasks:
         config = AccountConfig.parse(
-            f"shop-{suffix}", f"{suffix}.example.test", None, "user", suffix
+            f"shop-{suffix}", f"{suffix}.example.test", None, "user"
         )
-        assert await accounts.provision(config)
+        assert await accounts.provision(
+            config, "mailbox-test-password", CredentialCipher(TEST_KEY)
+        )
         account = await tasks.email_account(config.alias)
         assert account is not None
         scope = ReminderScope(who.actor, who.bot, who.actor, account)
@@ -94,8 +98,8 @@ def test_baseline_and_atomic_batch_survive_a_worker_restart(
         try:
             async with (
                 AsyncSession(engine) as session,
-                PostgresScheduledStore(url) as first,
-                PostgresScheduledStore(url) as second,
+                PostgresScheduledStore(url, CredentialCipher(TEST_KEY)) as first,
+                PostgresScheduledStore(url, CredentialCipher(TEST_KEY)) as second,
             ):
                 await due(session, task, 3)
                 await first.materialize(who)
@@ -193,7 +197,7 @@ def test_stale_scan_and_namespace_reset_need_current_authority(url: URL) -> None
         try:
             async with (
                 AsyncSession(engine) as session,
-                PostgresScheduledStore(url) as worker,
+                PostgresScheduledStore(url, CredentialCipher(TEST_KEY)) as worker,
                 PostgresTaskStore(url) as tasks,
             ):
                 await due(session, task, 3)
@@ -274,7 +278,7 @@ def test_email_retry_keeps_batch_and_uncertain_send_is_never_replayed(url: URL) 
         try:
             async with (
                 AsyncSession(engine) as session,
-                PostgresScheduledStore(url) as worker,
+                PostgresScheduledStore(url, CredentialCipher(TEST_KEY)) as worker,
                 PostgresTaskStore(url) as tasks,
             ):
                 for offset, result in (
@@ -381,7 +385,7 @@ def test_daily_and_weekly_mailboxes_progress_independently(url: URL) -> None:
         try:
             async with (
                 AsyncSession(engine, expire_on_commit=False) as session,
-                PostgresScheduledStore(url) as worker,
+                PostgresScheduledStore(url, CredentialCipher(TEST_KEY)) as worker,
             ):
                 tasks = (
                     await session.scalars(
@@ -415,19 +419,13 @@ def test_daily_and_weekly_mailboxes_progress_independently(url: URL) -> None:
                 async def reader(
                     endpoint: Endpoint, password: str, cursor: ReadCursor, budget: float
                 ) -> MailboxSnapshot:
+                    assert password == "mailbox-test-password"
                     if cursor.uidvalidity is None:
                         raise ImapFailure(FailureKind.TEMPORARY)
                     return MailboxSnapshot(7, 5, (4, 5))
 
-                secrets = {
-                    "ESHOPI_IMAP_SECRET_"
-                    + item.name.removeprefix("shop-").upper(): "fixture"
-                    for item in tasks
-                }
                 handler = {EMAIL_MONITOR: email_handler(sender)}
-                preparation = {
-                    EMAIL_MONITOR: email_preparation(worker, secrets, reader)
-                }
+                preparation = {EMAIL_MONITOR: email_preparation(worker, reader)}
                 for _ in range(2):
                     assert await execute_one(
                         worker, who, handler, asyncio.Event(), preparation
@@ -459,7 +457,7 @@ def test_revoking_account_after_read_denies_notification_permit(url: URL) -> Non
         try:
             async with (
                 AsyncSession(engine) as session,
-                PostgresScheduledStore(url) as worker,
+                PostgresScheduledStore(url, CredentialCipher(TEST_KEY)) as worker,
                 PostgresEmailAccounts(url) as accounts,
             ):
                 for offset, result in (

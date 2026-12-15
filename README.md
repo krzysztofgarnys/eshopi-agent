@@ -144,7 +144,8 @@ and schedule in one message. Task mode interprets each request independently.
 Apply the current Alembic migrations using the Docker setup above. In a separate terminal,
 inject `ESHOPI_DATABASE_URL`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_AUTHORIZED_USER_ID`
 through the protected process environment. Use the same database and Telegram identity
-as the polling process, then run:
+as the polling process, with a separate worker database role for IMAP deployments.
+Inject the external Fernet key into the worker only when monitoring email. Then run:
 
 ```powershell
 uv run --locked python -m eshopi_agent.worker
@@ -158,42 +159,38 @@ See the [Feature 005 smoke test](specs/005-scheduler-background-worker/quickstar
 
 ### Monitor an email account
 
-Apply the current Alembic migrations. In a protected operator shell with
-`ESHOPI_DATABASE_URL` configured, provision each account once. Replace the example
-host with the account provider's trusted IMAP endpoint. The command prompts for the
-login. It stores a reference to the worker secret.
+Follow the [credential store quickstart](specs/007-secure-credential-store/quickstart.md)
+to set up role isolation, migrate existing accounts, and inject the deployment Fernet key
+into the operator and worker processes from protected external storage. Use a distinct
+bot database role that cannot read usernames, encrypted passwords or the key verifier.
+
+In the credential operator shell, with `ESHOPI_DATABASE_URL` and `ESHOPI_CREDENTIAL_KEY`
+in the protected process environment, provision an account at its trusted IMAP endpoint.
 
 ```powershell
-uv run --locked python -m eshopi_agent.worker.email_accounts provision shop --host imap.example.test --credential-ref SHOP
+uv run --locked python -m eshopi_agent.worker.email_accounts provision shop --host imap.example.test
 ```
 
-In the worker terminal only, inject the account's password or app password as
-`ESHOPI_IMAP_SECRET_SHOP` through your protected environment. For a local PowerShell
-test fixture, enter it at a masked prompt before starting the worker.
+The command prompts for the exact username and password. PostgreS`L retains the protected
+username and stores only an encrypted password. Password replacement requires the same
+account identity. It takes effect on the next authorized read without restarting the worker.
 
 ```powershell
-$imapSecret = Read-Host 'IMAP password or app password' -AsSecureString
-$env:ESHOPI_IMAP_SECRET_SHOP = [System.Net.NetworkCredential]::new('', $imapSecret).Password
-Remove-Variable imapSecret
-uv run --locked python -m eshopi_agent.worker
+uv run --locked python -m eshopi_agent.worker.email_accounts replace-password shop
+uv run --locked python -m eshopi_agent.worker.email_accounts disable shop
 ```
 
-Use a different reference for each account. To rotate a password, update the value
-behind its existing reference and restart all workers with the new setting. Use
-`uv run --locked python -m eshopi_agent.worker.email_accounts disable shop` to revoke
-monitoring outside Telegram. Re-enable the same account with the `enable` command
-and confirm a fresh authorization in Telegram.
+Use `enable` to restore availability after a disable, then confirm a fresh authorization
+in Telegram. For a held monitor, confirm resume after fixing its credentials.
 
-With task management enabled in the bot, send “Monitor shop every minute” in the
-configured private chat. Check the preview and reply directly with `/confirm`. The
-worker establishes an INBOX baseline and sends account aliases and counts for new
-mail. It uses read-only IMAP over verified implicit TLS. OAuth-only accounts require
-a future integration. The [Feature 006 smoke walkthrough](specs/006-email-integration/quickstart.md#live-walkthrough)
-covers two accounts and pause and resume behavior.
+With task management enabled in the bot, send "Monitor shop every minute" in the
+configured private chat. Check the preview and reply directly with `/confirm`. The worker
+establishes an INBOX baseline and sends account aliases and counts for new mail. It uses
+read-only IMAP over verified implicit TLS. OAuth-only accounts require a future integration.
 
 ### Run PostgreSQL integration tests
 
-With the development Compose service running, create a separate test database once, then run
+With the development Compose service running, use a fresh, separate test database, then run
 the marked tests. The test suite applies Alembic migrations itself.
 
 ```powershell

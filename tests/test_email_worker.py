@@ -13,22 +13,15 @@ def test_email_preparation_uses_only_bound_account_secret() -> None:
     async def scenario() -> None:
         identity = WorkerIdentity(1, 2)
         claim = Claim(uuid4(), uuid4(), EMAIL_MONITOR, 1, uuid4())
-        endpoint = Endpoint("shop.example.test", 993, "user", "SHOP")
-        permit = ReadPermit(endpoint, ReadCursor(), 0, 25.0)
+        endpoint = Endpoint("shop.example.test", 993, "user")
+        permit = ReadPermit(endpoint, ReadCursor(), 0, 25.0, "shop-fixture")
         store = Mock(
             prepare_email_read=AsyncMock(return_value=permit),
             finish_email_read=AsyncMock(),
         )
         snapshot = MailboxSnapshot(7, 42)
         reader = AsyncMock(return_value=snapshot)
-        prepare = email_preparation(
-            store,
-            {
-                "ESHOPI_IMAP_SECRET_SHOP": "shop-fixture",
-                "ESHOPI_IMAP_SECRET_OTHER": "other-fixture",
-            },
-            reader,
-        )
+        prepare = email_preparation(store, reader)
         await prepare(claim, identity)
         reader.assert_awaited_once()
         assert reader.await_args is not None

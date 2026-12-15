@@ -7,6 +7,7 @@ from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from eshopi_agent.shared.database import PostgresStore, database_now
 from eshopi_agent.shared.rows import (
@@ -17,6 +18,7 @@ from eshopi_agent.shared.rows import (
     OccurrenceRow,
     ReceiptRow,
     TaskRow,
+    lock_email_account,
     record_local_gap,
 )
 from eshopi_agent.shared.scheduling import InvalidSchedule, first_slot
@@ -38,6 +40,13 @@ from eshopi_agent.shared.tasks import (
 )
 
 PAGE_SIZE = 3
+ACCOUNT_METADATA = load_only(
+    EmailAccountRow.id,
+    EmailAccountRow.alias,
+    EmailAccountRow.enabled,
+    EmailAccountRow.authorization_generation,
+    raiseload=True,
+)
 
 
 def _delivery(grant: GrantRow | None) -> DeliveryState:
@@ -72,7 +81,9 @@ class PostgresTaskStore(PostgresStore):
         try:
             async with self._session() as session:
                 row = await session.scalar(
-                    select(EmailAccountRow).where(
+                    select(EmailAccountRow)
+                    .options(ACCOUNT_METADATA)
+                    .where(
                         EmailAccountRow.alias == alias.strip().lower(),
                         EmailAccountRow.enabled.is_(True),
                     )
@@ -91,6 +102,7 @@ class PostgresTaskStore(PostgresStore):
     async def list(self, owner: int, after: UUID | None) -> Page:
         statement = (
             select(TaskRow, GrantRow, EmailAccountRow, MailboxSyncRow)
+            .options(ACCOUNT_METADATA)
             .outerjoin(GrantRow, GrantRow.task_id == TaskRow.id)
             .outerjoin(EmailAccountRow, EmailAccountRow.id == TaskRow.email_account_id)
             .outerjoin(MailboxSyncRow, MailboxSyncRow.task_id == TaskRow.id)
@@ -115,6 +127,7 @@ class PostgresTaskStore(PostgresStore):
     async def resolve(self, owner: int, selector: UUID | str) -> Task | Outcome:
         statement = (
             select(TaskRow, GrantRow, EmailAccountRow, MailboxSyncRow)
+            .options(ACCOUNT_METADATA)
             .outerjoin(GrantRow, GrantRow.task_id == TaskRow.id)
             .outerjoin(EmailAccountRow, EmailAccountRow.id == TaskRow.email_account_id)
             .outerjoin(MailboxSyncRow, MailboxSyncRow.task_id == TaskRow.id)
@@ -233,9 +246,7 @@ class PostgresTaskStore(PostgresStore):
                         sync.revision += 1
                         await _cancel_email_batch(session, row.id)
                 else:
-                    await session.get(
-                        EmailAccountRow, row.email_account_id, with_for_update=True
-                    )
+                    await lock_email_account(session, row.email_account_id)
             elif scope is not None and scope.email is not None:
                 return Outcome(OutcomeKind.SCOPE_CHANGED)
             if change != Change.RESUME:
@@ -331,7 +342,7 @@ def _scope_allowed(scope: ReminderScope, owner: int) -> bool:
 async def _email_activation(
     session: AsyncSession, target: EmailTarget, current: UUID | None
 ) -> OutcomeKind | None:
-    account = await session.get(EmailAccountRow, target.id, with_for_update=True)
+    account = await lock_email_account(session, target.id)
     if (
         account is None
         or not account.enabled
