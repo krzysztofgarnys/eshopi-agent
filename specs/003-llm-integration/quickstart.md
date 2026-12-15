@@ -19,7 +19,7 @@ Inject settings in the launch environment through a protected mechanism. Keep cr
 out of commands, Telegram messages, screenshots, logs, and Git.
 
 - Start with generation off and no other poller or webhook using the bot. Run
-  `uv run --locked python -m eshopi_agent.telegram_bot`. In the configured user's private chat,
+  `uv run --locked python -m eshopi_agent.bot`. In the configured user's private chat,
   verify `/start` returns `eshopi-agent is ready.` and ordinary text returns `Message received.`
 - Stop the bot. Set `ESHOPI_LLM_ENABLED=true`, supply `OPENAI_API_KEY` and a project-accessible
   `OPENAI_MODEL`, and restart it. Verify the same exact `/start` reply. Send “Remember that the

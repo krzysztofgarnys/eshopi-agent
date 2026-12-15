@@ -34,7 +34,7 @@ needs the existing opt-in task-management and model configuration.
 
 1. Follow the [local PostgreSQL setup](../../README.md#start-postgresql-and-enable-task-management)
    and confirm Alembic upgraded the test database. Start polling with
-   `uv run --locked python -m eshopi_agent.telegram_bot`.
+   `uv run --locked python -m eshopi_agent.bot`.
 2. Request a reminder named “Scheduler smoke” with text “Test reminder” every minute.
    Verify the preview explicitly authorizes recurring Telegram delivery, then reply directly
    with `/confirm`. Record the task ID and stop polling.

@@ -11,7 +11,7 @@ and never require a token or a live bot.
    and `TELEGRAM_AUTHORIZED_USER_ID` into the launch environment through a protected local
    mechanism. Keep values out of command history, screenshots, chat, terminal logs, and Git.
    Confirm no other poller or webhook uses the test bot.
-2. Run `uv run --locked python -m eshopi_agent.telegram_bot`. In the configured user's private
+2. Run `uv run --locked python -m eshopi_agent.bot`. In the configured user's private
    chat, send `/start` and two distinct text messages. Compare the three replies to the
    [interaction contract](contracts/telegram.md).
 3. From another account, send a private message and confirm silence. Also verify the bot does

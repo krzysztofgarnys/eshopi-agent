@@ -40,10 +40,10 @@ and [tasks](tasks.md).
 
 | Path | Responsibility |
 |---|---|
-| `src/eshopi_agent/llm.py` | Provider-independent async protocol and typed request/result boundary. No SDK imports. |
-| `src/eshopi_agent/conversation.py` | Opt-in policy, input bounds, history, deadline and safe fallback. Commit context only after Telegram confirms delivery. |
-| `src/eshopi_agent/openai_llm.py` | Own one `AsyncOpenAI` client, map request/response fields, and convert provider failures into safe results. |
-| `src/eshopi_agent/telegram_bot.py` | Reject unsupported or unauthorized messages before orchestration. Preserve `/start`, recheck the same chat before sending and close the provider with the process. |
+| `src/eshopi_agent/bot/llm.py` | Provider-independent async protocol and typed request/result boundary. No SDK imports. |
+| `src/eshopi_agent/bot/conversation.py` | Opt-in policy, input bounds, history, deadline and safe fallback. Commit context only after Telegram confirms delivery. |
+| `src/eshopi_agent/bot/openai_llm.py` | Own one `AsyncOpenAI` client, map request/response fields, and convert provider failures into safe results. |
+| `src/eshopi_agent/bot/runtime.py` | Reject unsupported or unauthorized messages before orchestration. Preserve `/start`, recheck the same chat before sending and close the provider with the process. |
 | `tests/test_conversation.py`, `tests/test_openai_llm.py`, `tests/test_telegram_bot.py` | Policy and history, mocked SDK, and mocked end-to-end gating and recovery. |
 | `pyproject.toml`, `uv.lock`, `.env.example`, `README.md` | Pin and lock the dependency and document safe opt-in. |
 

@@ -1,7 +1,7 @@
 import pytest
 
-from eshopi_agent.task_confirmation import Confirmation, Origin, PreviewReply
-from eshopi_agent.tools import Intent, Prepared, Scope
+from eshopi_agent.bot.task_confirmation import Confirmation, Origin, PreviewReply
+from eshopi_agent.bot.tools import Intent, Prepared, Scope
 
 SCOPE = Scope(1, 2, 3)
 ORIGIN = Origin(SCOPE, "telegram:3:2:4", 100)

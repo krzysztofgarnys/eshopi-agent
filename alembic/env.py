@@ -7,7 +7,8 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
 from alembic import context
-from eshopi_agent.task_repository import CONNECT_ARGS, Base, database_url
+from eshopi_agent.shared.database import CONNECT_ARGS, database_url
+from eshopi_agent.shared.rows import Base
 
 
 def migrate(connection: Connection) -> None:

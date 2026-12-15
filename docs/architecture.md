@@ -53,9 +53,13 @@ Handlers own business-specific inputs, side effects, and provider details. The h
 registry starts with reminders in Feature 005. Register another type when its business
 behavior and authorization are defined, without adding that domain's rules to the scheduler.
 
-The `eshopi_agent.worker` package contains schedule calculations, execution routing,
-scheduled persistence, and the send-only Telegram adapter. Task management shares the
-schedule calculations and persistence mappings without starting the worker runtime.
+| Package | Owns |
+|---|---|
+| `eshopi_agent.bot` | Telegram polling and replies, conversation and model integration, tool calling, task confirmation, and task mutations. |
+| `eshopi_agent.worker` | Occurrence claiming and recovery, scheduled execution, retries, handler dispatch, and send-only Telegram delivery. |
+| `eshopi_agent.shared` | Task domain types, schedule calculations, Telegram identity validation, PostgreSQL connection settings, and schema mappings. |
+
+Both processes depend on `shared` and start independently. Alembic imports the shared schema.
 
 Task types identify executable responsibilities, tools expose bounded application operations,
 and skills describe reusable ways to perform work. Keep their registration and authorization
@@ -177,7 +181,8 @@ self-improvement engine.
 ## 9. Deployment architecture
 
 Run Telegram polling and the scheduled worker as separate Python processes from the same
-codebase. Start the worker with `uv run --locked python -m eshopi_agent.worker`. The
+codebase. Start polling with `uv run --locked python -m eshopi_agent.bot` and the worker
+with `uv run --locked python -m eshopi_agent.worker`. The
 repository's Compose service supplies persistent local PostgreSQL. PostgreSQL
 coordinates worker instances without a separate broker. Use uv for dependency management and
 apply Alembic migrations before starting the processes. Inject runtime credentials through

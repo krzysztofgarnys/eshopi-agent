@@ -4,7 +4,7 @@ from collections.abc import Awaitable, Callable
 import pytest
 from pydantic import BaseModel
 
-from eshopi_agent.tools import (
+from eshopi_agent.bot.tools import (
     Approval,
     Intent,
     Prepared,

@@ -42,13 +42,13 @@ No constitution violations identified. Resolve any violation before merging.
 
 | Path | Responsibility |
 |---|---|
-| `src/eshopi_agent/communication.py` | Transport-independent numeric identity and private-channel policy, message classification, and fixed responses. |
-| `src/eshopi_agent/telegram_bot.py` | Validate environment settings, translate updates, gate dispatch and recheck same-chat destination before send, manage polling lifecycle, and emit safe diagnostics. |
+| `src/eshopi_agent/bot/communication.py` | Transport-independent numeric identity and private-channel policy, message classification, and fixed responses. |
+| `src/eshopi_agent/bot/runtime.py` | Validate environment settings, translate updates, gate dispatch and recheck same-chat destination before send, manage polling lifecycle, and emit safe diagnostics. |
 | `tests/test_communication.py` | Test authorization and deterministic responses without Telegram types. |
 | `tests/test_telegram_bot.py` | Mock updates, replies, polling, error callbacks, and the shutdown lifecycle. |
 | `pyproject.toml`, `uv.lock`, `.env.example`, `README.md` | Pin dependency, record lock, describe blank settings, and document operation and smoke testing. |
 
-Use `uv run --locked python -m eshopi_agent.telegram_bot` as the planned entry point. Keep SDK
+Use `uv run --locked python -m eshopi_agent.bot` as the planned entry point. Keep SDK
 types and exceptions inside the adapter. Use the SDK's `Bot` context manager and a small
 sequential `get_updates` loop with an in-memory offset and message-only intake. Handle
 `/start` before ordinary text. Route every send through one checked path. Use Ctrl+C to

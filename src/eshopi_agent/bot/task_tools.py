@@ -11,7 +11,16 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field, model_validator
 
-from eshopi_agent.tasks import (
+from eshopi_agent.bot.tools import (
+    Intent,
+    Prepared,
+    Scope,
+    Tool,
+    ToolError,
+    ToolExecutor,
+    ToolRejected,
+)
+from eshopi_agent.shared.tasks import (
     Change,
     Definition,
     Frequency,
@@ -21,15 +30,6 @@ from eshopi_agent.tasks import (
     ReminderScope,
     Schedule,
     TaskStore,
-)
-from eshopi_agent.tools import (
-    Intent,
-    Prepared,
-    Scope,
-    Tool,
-    ToolError,
-    ToolExecutor,
-    ToolRejected,
 )
 
 type FrequencyValue = Literal["interval", "daily", "weekly"]

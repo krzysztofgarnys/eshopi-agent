@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 
-from eshopi_agent.tasks import ReminderScope
+from eshopi_agent.shared.tasks import ReminderScope
 from eshopi_agent.worker.execution import (
     Claim,
     DeliveryResult,

@@ -47,14 +47,14 @@ quickstart, and implementation tasks live in this feature directory.
 
 | Path | Responsibility |
 | --- | --- |
-| `src/eshopi_agent/llm.py`, `src/eshopi_agent/openai_llm.py` | Add provider-neutral proposal types and map Responses function calls into them. Preserve ordinary text generation. |
-| `src/eshopi_agent/tasks.py` | Define task value objects, lifecycle rules and a narrow repository interface with no SDK or ORM types. |
-| `src/eshopi_agent/tools.py` | Small provider- and transport-neutral registry and executor. An entry defines name, Pydantic arguments, read or write effect, and a typed handler. Reject unknown names, validate locally, recheck authorization, and require app-verified proof for writes. |
-| `src/eshopi_agent/task_tools.py` | Register five task operations with their schemas, scope rules and typed handlers. Normalize intervals and resolve mutation previews to exact targets. |
-| `src/eshopi_agent/task_confirmation.py` | Authenticate app-authored previews, verify expiry and exact actor/chat/bot/operation scope, and consume a proposal once in process. |
-| `src/eshopi_agent/task_management.py` | Coordinate proposal and confirmation paths, input protection, one provider request for an ordinary turn, safe replies and audit. |
-| `src/eshopi_agent/task_repository.py` | Map task records and receipts, resolve scoped targets, run transactions, and translate database outcomes. |
-| `src/eshopi_agent/telegram_bot.py` | Add trusted delivery context, mode wiring, startup/shutdown, private gating and same-chat replies. |
+| `src/eshopi_agent/bot/llm.py`, `src/eshopi_agent/bot/openai_llm.py` | Add provider-neutral proposal types and map Responses function calls into them. Preserve ordinary text generation. |
+| `src/eshopi_agent/shared/tasks.py` | Define task value objects, lifecycle rules and a narrow repository interface with no SDK or ORM types. |
+| `src/eshopi_agent/bot/tools.py` | Small provider- and transport-neutral registry and executor. An entry defines name, Pydantic arguments, read or write effect, and a typed handler. Reject unknown names, validate locally, recheck authorization, and require app-verified proof for writes. |
+| `src/eshopi_agent/bot/task_tools.py` | Register five task operations with their schemas, scope rules and typed handlers. Normalize intervals and resolve mutation previews to exact targets. |
+| `src/eshopi_agent/bot/task_confirmation.py` | Authenticate app-authored previews, verify expiry and exact actor/chat/bot/operation scope, and consume a proposal once in process. |
+| `src/eshopi_agent/bot/task_management.py` | Coordinate proposal and confirmation paths, input protection, one provider request for an ordinary turn, safe replies and audit. |
+| `src/eshopi_agent/bot/task_repository.py` | Map task records and receipts, resolve scoped targets, run transactions, and translate database outcomes. |
+| `src/eshopi_agent/bot/runtime.py` | Add trusted delivery context, mode wiring, startup/shutdown, private gating and same-chat replies. |
 | `compose.yml`, `alembic.ini`, `alembic/env.py`, `alembic/versions/0001_task_management.py` | Local database, protected migration configuration and initial schema. |
 | `tests/test_task_tools.py`, `tests/test_task_confirmation.py`, `tests/test_task_management.py`, `tests/test_task_repository.py` | Application rules, mocked workflows and real PostgreSQL cases. Extend existing OpenAI and Telegram tests. |
 | `pyproject.toml`, `uv.lock`, `.github/workflows/quality.yml`, `.env.example`, `README.md`, `docs/architecture.md` | Dependencies, QA service, safe setup and project guidance aligned with the feature. |

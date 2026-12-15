@@ -11,13 +11,17 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
-from eshopi_agent.task_repository import (
-    PostgresTaskStore,
+from eshopi_agent.shared.database import PostgresStore, database_now
+from eshopi_agent.shared.rows import (
+    AttemptRow,
+    GrantRow,
+    MissedRow,
+    OccurrenceRow,
     TaskRow,
-    database_now,
     record_local_gap,
 )
-from eshopi_agent.tasks import ReminderScope, State, StoreUnavailable
+from eshopi_agent.shared.scheduling import InvalidSchedule, due_slots
+from eshopi_agent.shared.tasks import ReminderScope, State, StoreUnavailable
 from eshopi_agent.worker.execution import (
     OWNERSHIP_SECONDS,
     RETRY_WINDOW,
@@ -29,8 +33,6 @@ from eshopi_agent.worker.execution import (
     WorkerIdentity,
     next_retry,
 )
-from eshopi_agent.worker.rows import AttemptRow, GrantRow, MissedRow, OccurrenceRow
-from eshopi_agent.worker.scheduling import InvalidSchedule, due_slots
 
 LOG = logging.getLogger(__name__)
 PAGE_LIMIT = 16
@@ -74,7 +76,7 @@ def _audit(row: OccurrenceRow, action: str, result: str) -> None:
     )
 
 
-class PostgresScheduledStore(PostgresTaskStore):
+class PostgresScheduledStore(PostgresStore):
     async def materialize(self, identity: WorkerIdentity) -> int:
         is_open = exists(
             select(OccurrenceRow.id)

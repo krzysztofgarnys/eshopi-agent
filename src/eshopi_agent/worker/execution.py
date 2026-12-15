@@ -10,7 +10,7 @@ from time import monotonic
 from typing import Protocol
 from uuid import UUID
 
-from eshopi_agent.tasks import ReminderScope
+from eshopi_agent.shared.tasks import ReminderScope
 
 LOG = logging.getLogger(__name__)
 OWNERSHIP_SECONDS = 30

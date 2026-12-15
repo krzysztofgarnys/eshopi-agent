@@ -6,8 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Self
 
-from eshopi_agent.communication import reply_for
-from eshopi_agent.llm import (
+from eshopi_agent.bot.communication import reply_for
+from eshopi_agent.bot.llm import (
     GenerationFailure,
     GenerationRequest,
     TextGenerator,

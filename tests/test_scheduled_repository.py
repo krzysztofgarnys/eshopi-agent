@@ -14,8 +14,16 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from alembic import command
-from eshopi_agent.task_repository import CONNECT_ARGS, TaskRow, database_url
-from eshopi_agent.tasks import (
+from eshopi_agent.bot.task_repository import PostgresTaskStore
+from eshopi_agent.shared.database import CONNECT_ARGS, database_url
+from eshopi_agent.shared.rows import (
+    AttemptRow,
+    GrantRow,
+    MissedRow,
+    OccurrenceRow,
+    TaskRow,
+)
+from eshopi_agent.shared.tasks import (
     Change,
     Definition,
     Frequency,
@@ -32,7 +40,6 @@ from eshopi_agent.worker.execution import (
     reminder_handler,
 )
 from eshopi_agent.worker.repository import PostgresScheduledStore
-from eshopi_agent.worker.rows import AttemptRow, GrantRow, MissedRow, OccurrenceRow
 
 pytestmark = pytest.mark.postgres
 BODY = "private reminder sentinel"
@@ -75,7 +82,7 @@ def key() -> str:
 
 
 async def reminder(
-    store: PostgresScheduledStore,
+    store: PostgresTaskStore,
     session: AsyncSession,
     who: WorkerIdentity,
     *,
@@ -155,8 +162,9 @@ def test_two_workers_claim_once_and_history_survives_delete(url: URL) -> None:
                 AsyncSession(engine) as session,
                 PostgresScheduledStore(url) as first,
                 PostgresScheduledStore(url) as second,
+                PostgresTaskStore(url) as tasks,
             ):
-                task = await reminder(first, session, who)
+                task = await reminder(tasks, session, who)
                 barrier = asyncio.Barrier(2)
 
                 async def materialize(store: PostgresScheduledStore) -> int:
@@ -183,7 +191,7 @@ def test_two_workers_claim_once_and_history_survives_delete(url: URL) -> None:
 
                 assert sum(await asyncio.gather(claim(first), claim(second))) == 1
                 assert (
-                    await first.change(who.actor, key(), task, Change.DELETE)
+                    await tasks.change(who.actor, key(), task, Change.DELETE)
                 ).kind == OutcomeKind.DELETED
             async with (
                 PostgresScheduledStore(url) as restarted,
@@ -213,8 +221,9 @@ def test_stop_before_dispatch_and_regrant_preserve_authority(url: URL) -> None:
             async with (
                 AsyncSession(engine) as session,
                 PostgresScheduledStore(url) as worker,
+                PostgresTaskStore(url) as tasks,
             ):
-                task = await reminder(worker, session, who)
+                task = await reminder(tasks, session, who)
                 grant = await session.get(GrantRow, task)
                 assert grant is not None
                 original = grant.id
@@ -223,16 +232,16 @@ def test_stop_before_dispatch_and_regrant_preserve_authority(url: URL) -> None:
                 claim = await worker.claim(who)
                 assert claim is not None
                 assert (
-                    await worker.change(who.actor, key(), task, Change.PAUSE)
+                    await tasks.change(who.actor, key(), task, Change.PAUSE)
                 ).kind == OutcomeKind.UPDATED
                 restore = key()
                 assert (
-                    await worker.change(
+                    await tasks.change(
                         who.actor, restore, task, Change.RESUME, scope=consent(who)
                     )
                 ).kind == OutcomeKind.UPDATED
                 assert (
-                    await worker.change(
+                    await tasks.change(
                         who.actor, restore, task, Change.RESUME, scope=consent(who)
                     )
                 ).kind == OutcomeKind.ALREADY_PROCESSED
@@ -244,7 +253,7 @@ def test_stop_before_dispatch_and_regrant_preserve_authority(url: URL) -> None:
                 assert task_row is not None
                 due = task_row.next_due_at
                 assert (
-                    await worker.change(
+                    await tasks.change(
                         who.actor, key(), task, Change.RESUME, scope=consent(who)
                     )
                 ).kind == OutcomeKind.ALREADY_IN_STATE
@@ -281,8 +290,9 @@ def test_restart_reclaims_only_before_send_and_holds_uncertainty(url: URL) -> No
             async with (
                 AsyncSession(engine) as session,
                 PostgresScheduledStore(url) as worker,
+                PostgresTaskStore(url) as tasks,
             ):
-                task = await reminder(worker, session, who)
+                task = await reminder(tasks, session, who)
                 assert await worker.materialize(who) == 1
                 old = await worker.claim(who)
                 assert old is not None
@@ -318,6 +328,7 @@ def test_restart_reclaims_only_before_send_and_holds_uncertainty(url: URL) -> No
             async with (
                 AsyncSession(engine) as session,
                 PostgresScheduledStore(url) as restarted,
+                PostgresTaskStore(url) as tasks,
             ):
                 assert await restarted.claim(who) is None
                 assert await restarted.recover(who) == 1
@@ -330,7 +341,7 @@ def test_restart_reclaims_only_before_send_and_holds_uncertainty(url: URL) -> No
                 assert grant is not None and grant.hold_reason == "dispatch_expired"
                 assert row is not None and row.status == "review_required"
                 assert (
-                    await restarted.change(
+                    await tasks.change(
                         who.actor, key(), task, Change.RESUME, scope=consent(who)
                     )
                 ).kind == OutcomeKind.UPDATED
@@ -354,8 +365,9 @@ def test_ambiguous_intent_commit_verifies_exact_durable_marker(
             async with (
                 AsyncSession(engine) as session,
                 PostgresScheduledStore(url) as worker,
+                PostgresTaskStore(url) as tasks,
             ):
-                await reminder(worker, session, who)
+                await reminder(tasks, session, who)
                 assert await worker.materialize(who) == 1
                 claim = await worker.claim(who)
                 assert claim is not None
@@ -390,8 +402,9 @@ def test_retry_cap_and_other_tasks_progress_while_a_retry_is_open(url: URL) -> N
             async with (
                 AsyncSession(engine) as session,
                 PostgresScheduledStore(url) as worker,
+                PostgresTaskStore(url) as tasks,
             ):
-                task = await reminder(worker, session, who)
+                task = await reminder(tasks, session, who)
                 assert await worker.materialize(who) == 1
                 claim = await worker.claim(who)
                 assert claim is not None
@@ -408,7 +421,7 @@ def test_retry_cap_and_other_tasks_progress_while_a_retry_is_open(url: URL) -> N
                         break
                     assert await worker.claim(who) is None
                     if attempt_no == 1:
-                        other = await reminder(worker, session, who)
+                        other = await reminder(tasks, session, who)
                         await session.execute(
                             update(TaskRow)
                             .where(TaskRow.id == task)
@@ -457,9 +470,10 @@ def test_downtime_materialization_is_paged_and_compacts_missed_slots(url: URL) -
             async with (
                 AsyncSession(engine) as session,
                 PostgresScheduledStore(url) as worker,
+                PostgresTaskStore(url) as tasks,
             ):
                 for _ in range(17):
-                    await reminder(worker, session, who, late=timedelta(days=400))
+                    await reminder(tasks, session, who, late=timedelta(days=400))
                 assert await worker.materialize(who) == 16
                 assert await worker.materialize(who) == 1
                 assert await worker.materialize(who) == 0
@@ -531,9 +545,10 @@ def test_worker_delivers_interval_daily_and_weekly_and_keeps_cursors(url: URL) -
             async with (
                 AsyncSession(engine) as session,
                 PostgresScheduledStore(url) as worker,
+                PostgresTaskStore(url) as tasks,
             ):
                 for schedule, advance in schedules:
-                    saved = await worker.create(
+                    saved = await tasks.create(
                         who.actor,
                         key(),
                         Definition(schedule.frequency, BODY, schedule),
@@ -585,15 +600,15 @@ def test_delete_at_the_dispatch_boundary_preserves_only_authorized_outcomes(
             async with (
                 AsyncSession(engine) as session,
                 PostgresScheduledStore(url) as worker,
-                PostgresScheduledStore(url) as control,
+                PostgresTaskStore(url) as tasks,
             ):
-                task = await reminder(worker, session, who)
+                task = await reminder(tasks, session, who)
                 assert await worker.materialize(who) == 1
                 claim = await worker.claim(who)
                 assert claim is not None
                 permit = await worker.permit(claim, who, True) if permit_first else None
                 assert (
-                    await control.change(who.actor, key(), task, Change.DELETE)
+                    await tasks.change(who.actor, key(), task, Change.DELETE)
                 ).kind == OutcomeKind.DELETED
                 assert await worker.permit(claim, who, True) is None
                 if permit_first:

@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from openai import OpenAIError
 
-from eshopi_agent import openai_llm
-from eshopi_agent.llm import (
+from eshopi_agent.bot import openai_llm
+from eshopi_agent.bot.llm import (
     FunctionDefinition,
     FunctionProposal,
     GenerationFailure,

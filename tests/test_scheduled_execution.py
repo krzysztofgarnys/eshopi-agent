@@ -10,7 +10,8 @@ import pytest
 from telegram import Bot
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TimedOut
 
-from eshopi_agent.tasks import Frequency, ReminderScope, Schedule
+from eshopi_agent.shared.scheduling import due_slots
+from eshopi_agent.shared.tasks import Frequency, ReminderScope, Schedule
 from eshopi_agent.worker.execution import (
     Claim,
     DeliveryResult,
@@ -23,7 +24,6 @@ from eshopi_agent.worker.execution import (
     next_retry,
     reminder_handler,
 )
-from eshopi_agent.worker.scheduling import due_slots
 from eshopi_agent.worker.telegram_delivery import TelegramDelivery
 
 IDENTITY = WorkerIdentity(1, 2)

@@ -5,7 +5,7 @@
             "name": "Eshopi Agent - Telegram",
             "type": "debugpy",
             "request": "launch",
-            "module": "eshopi_agent.telegram_bot",
+            "module": "eshopi_agent.bot",
             "console": "integratedTerminal",
             "cwd": "${workspaceFolder}",
             "envFile": "${workspaceFolder}/.env",

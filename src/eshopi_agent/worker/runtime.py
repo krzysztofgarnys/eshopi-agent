@@ -13,9 +13,9 @@ from urllib.parse import quote
 from sqlalchemy.engine import URL
 from telegram import Bot
 
-from eshopi_agent.communication import telegram_identity
-from eshopi_agent.task_repository import database_url
-from eshopi_agent.tasks import StoreUnavailable
+from eshopi_agent.shared.database import database_url
+from eshopi_agent.shared.tasks import StoreUnavailable
+from eshopi_agent.shared.telegram_identity import telegram_identity
 from eshopi_agent.worker.execution import (
     ExecutionStore,
     Handler,

@@ -7,7 +7,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ValidationError
 
-from eshopi_agent.llm import FunctionDefinition
+from eshopi_agent.bot.llm import FunctionDefinition
 
 
 class ToolError(StrEnum):

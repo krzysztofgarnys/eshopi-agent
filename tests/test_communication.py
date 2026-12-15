@@ -1,6 +1,6 @@
 import pytest
 
-from eshopi_agent.communication import is_authorized, reply_for
+from eshopi_agent.bot.communication import is_authorized, reply_for
 
 
 @pytest.mark.parametrize(

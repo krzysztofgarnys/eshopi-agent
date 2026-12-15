@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from eshopi_agent.tasks import Frequency, Schedule
+from eshopi_agent.shared.tasks import Frequency, Schedule
 
 LATE_WINDOW = timedelta(minutes=5)
 CALENDAR_PROBES = 8

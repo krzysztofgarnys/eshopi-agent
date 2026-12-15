@@ -12,16 +12,16 @@ carry `[US1]`, `[US2]`, or `[US3]`. Paths are relative to the repository root.
 
 ## Phase 2: Foundational (Blocking Prerequisites)
 
-- [X] T003 Add the async repository engine and session configuration with finite connect, lock and statement waits, redacted parameters and no SQL echo in `src/eshopi_agent/task_repository.py`; wire protected CLI configuration and migration metadata in `alembic.ini` and `alembic/env.py` (FR-003, FR-007, FR-009).
-- [X] T004 Implement the mapped task table and initial migration in `src/eshopi_agent/task_repository.py` and `alembic/versions/0001_task_management.py`. Follow [data-model.md](data-model.md#task) for `Task.id`, `Task.owner_id`, `Task.task_type`, `Task.name`, `Task.reminder_text`, `Task.frequency`, `Task.interval_minutes`, `Task.weekday`, `Task.local_time`, `Task.time_zone`, and `Task.state` (FR-003, FR-012, SC-001).
-- [X] T005 Extend the migration and mapping for `MutationReceipt.delivery_key` as specified in [data-model.md](data-model.md#mutationreceipt). Implement atomic receipt claim and mutation transaction, rollback, fresh-connection verification and a neutral replay outcome in `src/eshopi_agent/task_repository.py` (FR-006, FR-007, FR-011, SC-002, SC-004).
-- [X] T006 [P] Define task and outcome types, lifecycle and normalized schedule rules, and the narrow async storage interface in `src/eshopi_agent/tasks.py` (FR-001–FR-004, FR-007, FR-012).
-- [X] T007 [P] Define provider-neutral proposal types and map one bounded Responses request and function output with strict schemas, parallel calls disabled and no provider follow-up in `src/eshopi_agent/llm.py` and `src/eshopi_agent/openai_llm.py` (FR-008, FR-009).
+- [X] T003 Add the async repository engine and session configuration with finite connect, lock and statement waits, redacted parameters and no SQL echo in `src/eshopi_agent/bot/task_repository.py`; wire protected CLI configuration and migration metadata in `alembic.ini` and `alembic/env.py` (FR-003, FR-007, FR-009).
+- [X] T004 Implement the mapped task table and initial migration in `src/eshopi_agent/bot/task_repository.py` and `alembic/versions/0001_task_management.py`. Follow [data-model.md](data-model.md#task) for `Task.id`, `Task.owner_id`, `Task.task_type`, `Task.name`, `Task.reminder_text`, `Task.frequency`, `Task.interval_minutes`, `Task.weekday`, `Task.local_time`, `Task.time_zone`, and `Task.state` (FR-003, FR-012, SC-001).
+- [X] T005 Extend the migration and mapping for `MutationReceipt.delivery_key` as specified in [data-model.md](data-model.md#mutationreceipt). Implement atomic receipt claim and mutation transaction, rollback, fresh-connection verification and a neutral replay outcome in `src/eshopi_agent/bot/task_repository.py` (FR-006, FR-007, FR-011, SC-002, SC-004).
+- [X] T006 [P] Define task and outcome types, lifecycle and normalized schedule rules, and the narrow async storage interface in `src/eshopi_agent/shared/tasks.py` (FR-001–FR-004, FR-007, FR-012).
+- [X] T007 [P] Define provider-neutral proposal types and map one bounded Responses request and function output with strict schemas, parallel calls disabled and no provider follow-up in `src/eshopi_agent/bot/llm.py` and `src/eshopi_agent/bot/openai_llm.py` (FR-008, FR-009).
 - [X] T008 [P] Write executor contract tests in `tests/test_tools.py` for registry-owned effect metadata, unknown tools, invalid arguments, authorization denial, read execution without proof, and write denial without a matching app-verified proof. Use a disposable fake tool to check reuse without future integrations (FR-005, FR-008, FR-010, FR-011, FR-013, SC-003, SC-006).
-- [X] T009 Implement the provider-neutral registry and executor in `src/eshopi_agent/tools.py` using Pydantic validation, application authorization, read-only preparation, and matched confirmation proof for writes. Keep task, Telegram and provider code out of the executor (FR-005, FR-008, FR-011, FR-013, SC-003, SC-006).
+- [X] T009 Implement the provider-neutral registry and executor in `src/eshopi_agent/bot/tools.py` using Pydantic validation, application authorization, read-only preparation, and matched confirmation proof for writes. Keep task, Telegram and provider code out of the executor (FR-005, FR-008, FR-011, FR-013, SC-003, SC-006).
 - [X] T010 [P] Define confirmation regression cases in `tests/test_task_confirmation.py` for exact snapshot, verified origin, wrong actor/chat/bot/operation/target, malformed body, timestamp/expiry, copied or forwarded preview, tampering, process restart, and single use including failed execution (FR-005, FR-006, FR-009–FR-011, SC-002, SC-003, SC-005, SC-006).
-- [X] T011 Implement signed bounded previews and consumable verification in `src/eshopi_agent/task_confirmation.py`. Bind the exact canonical intent and metadata, validate before a write, and prune consumed identities only on the accepted confirmation path (FR-004–FR-006, FR-009, FR-011, SC-002, SC-003, SC-005, SC-006).
-- [X] T012 Wire guarded task-mode orchestration in `src/eshopi_agent/task_management.py`: a bounded proposal path can read or preview, and an exact confirmation path verifies before write dispatch and never calls the model. Render typed outcomes and emit correlated safe audit (FR-004–FR-009, FR-011, SC-003–SC-006).
+- [X] T011 Implement signed bounded previews and consumable verification in `src/eshopi_agent/bot/task_confirmation.py`. Bind the exact canonical intent and metadata, validate before a write, and prune consumed identities only on the accepted confirmation path (FR-004–FR-006, FR-009, FR-011, SC-002, SC-003, SC-005, SC-006).
+- [X] T012 Wire guarded task-mode orchestration in `src/eshopi_agent/bot/task_management.py`: a bounded proposal path can read or preview, and an exact confirmation path verifies before write dispatch and never calls the model. Render typed outcomes and emit correlated safe audit (FR-004–FR-009, FR-011, SC-003–SC-006).
 
 ## Phase 3: User Story 1 - Create and list recurring reminders (Priority: P1)
 
@@ -36,9 +36,9 @@ confirmed definitions survive restart.
 
 ### Implementation for User Story 1
 
-- [X] T015 [US1] Implement confirmed creation, owner-scoped listing and UUID cursor pagination in `src/eshopi_agent/task_repository.py`; enforce task design invariants in `src/eshopi_agent/tasks.py` and strict Pydantic schemas in `src/eshopi_agent/task_tools.py` for interval, daily and weekly schedules (FR-001, FR-003, FR-004, FR-006, FR-008, FR-011, FR-012, SC-001–SC-003, SC-006).
-- [X] T016 [US1] Register create as a write and list as a read in `src/eshopi_agent/task_tools.py`. Show the exact normalized definition in the preview and render list and committed creation outcomes in `src/eshopi_agent/task_management.py` (FR-001, FR-004, FR-007, FR-011, FR-012, SC-001, SC-004, SC-006).
-- [X] T017 [US1] Wire settings, trusted identity, canonical original delivery key, message timestamp, original same-chat bot reply, `/confirm` route and resource cleanup in `src/eshopi_agent/telegram_bot.py`; preserve `/start`, disabled and conversational modes, and same-chat send checks (FR-001, FR-005, FR-006, FR-009, FR-011, SC-001–SC-003, SC-006).
+- [X] T015 [US1] Implement confirmed creation, owner-scoped listing and UUID cursor pagination in `src/eshopi_agent/bot/task_repository.py`; enforce task design invariants in `src/eshopi_agent/shared/tasks.py` and strict Pydantic schemas in `src/eshopi_agent/bot/task_tools.py` for interval, daily and weekly schedules (FR-001, FR-003, FR-004, FR-006, FR-008, FR-011, FR-012, SC-001–SC-003, SC-006).
+- [X] T016 [US1] Register create as a write and list as a read in `src/eshopi_agent/bot/task_tools.py`. Show the exact normalized definition in the preview and render list and committed creation outcomes in `src/eshopi_agent/bot/task_management.py` (FR-001, FR-004, FR-007, FR-011, FR-012, SC-001, SC-004, SC-006).
+- [X] T017 [US1] Wire settings, trusted identity, canonical original delivery key, message timestamp, original same-chat bot reply, `/confirm` route and resource cleanup in `src/eshopi_agent/bot/runtime.py`; preserve `/start`, disabled and conversational modes, and same-chat send checks (FR-001, FR-005, FR-006, FR-009, FR-011, SC-001–SC-003, SC-006).
 
 ## Phase 4: User Story 2 - Pause, resume, and delete an existing reminder (Priority: P1)
 
@@ -52,8 +52,8 @@ target at a time, and verify state before confirmation and after restart.
 
 ### Implementation for User Story 2
 
-- [X] T020 [US2] Add owner-scoped preview resolution, confirmed UUID lookup and row locking, pause/resume state changes and physical deletion in `src/eshopi_agent/task_repository.py` and lifecycle validation in `src/eshopi_agent/tasks.py` (FR-002–FR-007, FR-011, SC-001–SC-004, SC-006).
-- [X] T021 [US2] Register pause, resume and delete as writes and enforce literal selectors for read-only preview preparation in `src/eshopi_agent/task_tools.py`. Render exact-target previews and committed or safe failure outcomes in `src/eshopi_agent/task_management.py` (FR-002, FR-004, FR-005, FR-007, FR-008, FR-011, SC-001, SC-003, SC-004, SC-006).
+- [X] T020 [US2] Add owner-scoped preview resolution, confirmed UUID lookup and row locking, pause/resume state changes and physical deletion in `src/eshopi_agent/bot/task_repository.py` and lifecycle validation in `src/eshopi_agent/shared/tasks.py` (FR-002–FR-007, FR-011, SC-001–SC-004, SC-006).
+- [X] T021 [US2] Register pause, resume and delete as writes and enforce literal selectors for read-only preview preparation in `src/eshopi_agent/bot/task_tools.py`. Render exact-target previews and committed or safe failure outcomes in `src/eshopi_agent/bot/task_management.py` (FR-002, FR-004, FR-005, FR-007, FR-008, FR-011, SC-001, SC-003, SC-004, SC-006).
 
 ## Phase 5: User Story 3 - Confirm changes safely (Priority: P1)
 
@@ -68,8 +68,8 @@ provider misclassification. Confirm a fresh preview and check that one exact wri
 
 ### Implementation for User Story 3
 
-- [X] T025 [US3] Complete fail-closed handling and safe fallback across `src/eshopi_agent/task_management.py`, `src/eshopi_agent/task_tools.py`, and `src/eshopi_agent/openai_llm.py`; protect credentials and confirmation data and verify only committed application results can report success. Keep question and negation handling on the read-only proposal path (FR-004, FR-005, FR-007–FR-009, FR-011, SC-003–SC-006).
-- [X] T026 [US3] Complete safe logging, feature-disabled behavior, and one checked Telegram send with link previews disabled for task replies in `src/eshopi_agent/telegram_bot.py`; leave uncertain sends for operator review (FR-005, FR-007, FR-009, FR-011, SC-003–SC-006).
+- [X] T025 [US3] Complete fail-closed handling and safe fallback across `src/eshopi_agent/bot/task_management.py`, `src/eshopi_agent/bot/task_tools.py`, and `src/eshopi_agent/bot/openai_llm.py`; protect credentials and confirmation data and verify only committed application results can report success. Keep question and negation handling on the read-only proposal path (FR-004, FR-005, FR-007–FR-009, FR-011, SC-003–SC-006).
+- [X] T026 [US3] Complete safe logging, feature-disabled behavior, and one checked Telegram send with link previews disabled for task replies in `src/eshopi_agent/bot/runtime.py`; leave uncertain sends for operator review (FR-005, FR-007, FR-009, FR-011, SC-003–SC-006).
 
 ## Phase 6: Polish & Cross-Cutting Concerns
 

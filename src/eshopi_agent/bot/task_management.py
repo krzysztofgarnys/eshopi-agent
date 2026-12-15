@@ -7,24 +7,24 @@ from asyncio import timeout
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from eshopi_agent.conversation import MAX_TEXT_LENGTH, TOO_LONG
-from eshopi_agent.llm import (
+from eshopi_agent.bot.conversation import MAX_TEXT_LENGTH, TOO_LONG
+from eshopi_agent.bot.llm import (
     FunctionProposer,
     GenerationFailure,
     GenerationRequest,
     TextMessage,
 )
-from eshopi_agent.task_confirmation import (
+from eshopi_agent.bot.task_confirmation import (
     PREVIEW_MARKER,
     Confirmation,
     Origin,
     PreviewReply,
 )
-from eshopi_agent.task_tools import TaskResult, registry
-from eshopi_agent.tasks import OutcomeKind, Page, StoreUnavailable, TaskStore
-from eshopi_agent.tools import Prepared, Scope, ToolError, ToolRejected
+from eshopi_agent.bot.task_tools import TaskResult, registry
+from eshopi_agent.bot.tools import Prepared, Scope, ToolError, ToolRejected
+from eshopi_agent.shared.tasks import OutcomeKind, Page, StoreUnavailable, TaskStore
 
-LOG = logging.getLogger(__name__)
+LOG = logging.getLogger("eshopi_agent.task_management")
 INSTRUCTIONS = (
     "Interpret one private reminder-management request. Never propose a mutation for questions,"
     " negations, quoted examples, ambiguous requests, or multiple intents. Only use the declared"

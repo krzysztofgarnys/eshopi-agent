@@ -17,23 +17,23 @@ Use sequential IDs. Story tasks have a story label. [P] marks work on independen
 ## Phase 2: Foundational (Blocking Prerequisites)
 
 - [X] T002 Write mocked configuration and log-safety tests in `tests/test_telegram_bot.py` for blank or malformed settings, no network on invalid configuration, and leaked-token and message-body sentinels in provider diagnostics (depends on T001, FR-005, FR-007, SC-003).
-- [X] T003 Add environment validation and configure allowlisted diagnostics before any provider activity in `src/eshopi_agent/telegram_bot.py`. Implement [BotSettings.token](data-model.md#configuration-and-event-model-telegram-communication) and [BotSettings.authorized_user_id](data-model.md#configuration-and-event-model-telegram-communication) as defined. Suppress raw Telegram, HTTPX and HTTPCore logging and tracebacks (depends on T002, FR-005, FR-007, SC-003).
+- [X] T003 Add environment validation and configure allowlisted diagnostics before any provider activity in `src/eshopi_agent/bot/runtime.py`. Implement [BotSettings.token](data-model.md#configuration-and-event-model-telegram-communication) and [BotSettings.authorized_user_id](data-model.md#configuration-and-event-model-telegram-communication) as defined. Suppress raw Telegram, HTTPX and HTTPCore logging and tracebacks (depends on T002, FR-005, FR-007, SC-003).
 
 ## Phase 3: User Story 1 - Confirm private communication (P1)
 
 **Independent test** ? A mocked authorized private session produces the three expected replies.
 
 - [X] T004 [P] [US1] Write pure-policy tests for positive identity and channel results and the fixed responses in `tests/test_communication.py`, including denied identity and scope (depends on T003, FR-002, FR-003, SC-001, SC-002).
-- [X] T005 [US1] Implement numeric authorization and deterministic responses in `src/eshopi_agent/communication.py` with no Telegram SDK imports. Enforce [IncomingUpdate.sender_id](data-model.md#configuration-and-event-model-telegram-communication) and [IncomingUpdate.is_private](data-model.md#configuration-and-event-model-telegram-communication) before evaluating the response (depends on T004, FR-002, FR-003, SC-001, SC-002).
+- [X] T005 [US1] Implement numeric authorization and deterministic responses in `src/eshopi_agent/bot/communication.py` with no Telegram SDK imports. Enforce [IncomingUpdate.sender_id](data-model.md#configuration-and-event-model-telegram-communication) and [IncomingUpdate.is_private](data-model.md#configuration-and-event-model-telegram-communication) before evaluating the response (depends on T004, FR-002, FR-003, SC-001, SC-002).
 - [X] T006 [P] [US1] In `tests/test_telegram_bot.py`, test the [interaction contract](contracts/telegram.md) with mocked SDK updates and replies. Cover authorized `/start` and ordinary text, no content echo, wrong sender, non-private chat, missing sender/chat/target, edited and non-text messages, empty text, and unknown commands (depends on T003, FR-001?FR-004, SC-001, SC-002).
-- [X] T007 [US1] Translate and dispatch new updates in `src/eshopi_agent/telegram_bot.py`. Implement [IncomingUpdate.sender_id](data-model.md#configuration-and-event-model-telegram-communication), [IncomingUpdate.is_private](data-model.md#configuration-and-event-model-telegram-communication), [IncomingUpdate.kind](data-model.md#configuration-and-event-model-telegram-communication) and [IncomingUpdate.reply_target](data-model.md#configuration-and-event-model-telegram-communication). Route sends through a final same-chat check, use the pure policy, and make the contract tests pass (depends on T005, T006, FR-001?FR-004, SC-001, SC-002).
+- [X] T007 [US1] Translate and dispatch new updates in `src/eshopi_agent/bot/runtime.py`. Implement [IncomingUpdate.sender_id](data-model.md#configuration-and-event-model-telegram-communication), [IncomingUpdate.is_private](data-model.md#configuration-and-event-model-telegram-communication), [IncomingUpdate.kind](data-model.md#configuration-and-event-model-telegram-communication) and [IncomingUpdate.reply_target](data-model.md#configuration-and-event-model-telegram-communication). Route sends through a final same-chat check, use the pure policy, and make the contract tests pass (depends on T005, T006, FR-001?FR-004, SC-001, SC-002).
 
 ## Phase 4: User Story 2 - Enforce the private access boundary (P1)
 
 **Independent test** ? Run the denied and unsupported update matrix with mocked transport and
 assert zero outbound calls.
 
-- [X] T008 [US2] Complete and run the denied-update checks in `tests/test_telegram_bot.py`. Verify denied or malformed updates never invoke the response policy, replies cannot be redirected, and safe decision and result logs share an identifier. Add the corresponding [IncomingUpdate.correlation_id](data-model.md#configuration-and-event-model-telegram-communication) handling in `src/eshopi_agent/telegram_bot.py` (depends on T007, FR-002, FR-004, FR-007, SC-002, SC-003).
+- [X] T008 [US2] Complete and run the denied-update checks in `tests/test_telegram_bot.py`. Verify denied or malformed updates never invoke the response policy, replies cannot be redirected, and safe decision and result logs share an identifier. Add the corresponding [IncomingUpdate.correlation_id](data-model.md#configuration-and-event-model-telegram-communication) handling in `src/eshopi_agent/bot/runtime.py` (depends on T007, FR-002, FR-004, FR-007, SC-002, SC-003).
 
 ## Phase 5: User Story 3 - Operate and diagnose the bot (P2)
 
@@ -41,7 +41,7 @@ assert zero outbound calls.
 network access.
 
 - [X] T009 [US3] Extend `tests/test_telegram_bot.py` to cover valid startup, rejected token, terminal polling failures, transient recovery, rate-limit delay, offset advancement, duplicate updates in a single session, uncertain reply without resend, cancellation and closed resources. Verify sanitized logs even when fake errors contain tokens or message bodies (depends on T008, FR-005?FR-008, SC-003, SC-004).
-- [X] T010 [US3] Implement the `Bot` context manager, message-only long polling, terminal exit, bounded local backoff and graceful Ctrl+C in `src/eshopi_agent/telegram_bot.py`. Implement [PollingState.next_offset](data-model.md#configuration-and-event-model-telegram-communication), ignore already handled IDs, and leave uncertain replies for operator review without replay (depends on T009, FR-001, FR-005?FR-007, SC-003).
+- [X] T010 [US3] Implement the `Bot` context manager, message-only long polling, terminal exit, bounded local backoff and graceful Ctrl+C in `src/eshopi_agent/bot/runtime.py`. Implement [PollingState.next_offset](data-model.md#configuration-and-event-model-telegram-communication), ignore already handled IDs, and leave uncertain replies for operator review without replay (depends on T009, FR-001, FR-005?FR-007, SC-003).
 
 ## Final Phase: Polish and Cross-Cutting Concerns
 

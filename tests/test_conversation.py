@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from eshopi_agent import conversation as conversation_module
-from eshopi_agent.conversation import FALLBACK, Conversation, LLMSettings
-from eshopi_agent.llm import (
+from eshopi_agent.bot import conversation as conversation_module
+from eshopi_agent.bot.conversation import FALLBACK, Conversation, LLMSettings
+from eshopi_agent.bot.llm import (
     GenerationFailure,
     GenerationRequest,
     TextGenerator,

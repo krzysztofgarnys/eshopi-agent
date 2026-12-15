@@ -17,9 +17,9 @@ from telegram.error import (
     TimedOut,
 )
 
-from eshopi_agent import telegram_bot
-from eshopi_agent.conversation import FALLBACK, TOO_LONG, Conversation, LLMSettings
-from eshopi_agent.llm import (
+from eshopi_agent.bot import runtime as telegram_bot
+from eshopi_agent.bot.conversation import FALLBACK, TOO_LONG, Conversation, LLMSettings
+from eshopi_agent.bot.llm import (
     FunctionProposal,
     FunctionProposer,
     GenerationFailure,
@@ -27,8 +27,8 @@ from eshopi_agent.llm import (
     TextGenerator,
     TextMessage,
 )
-from eshopi_agent.task_management import BAD_CONFIRMATION, TaskManagement
-from eshopi_agent.tasks import (
+from eshopi_agent.bot.task_management import BAD_CONFIRMATION, TaskManagement
+from eshopi_agent.shared.tasks import (
     Change,
     Definition,
     Frequency,

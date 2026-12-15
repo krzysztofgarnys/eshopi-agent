@@ -10,7 +10,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, Field, JsonValue, ValidationError
 
-from eshopi_agent.tools import Approval, Intent, Prepared, Scope
+from eshopi_agent.bot.tools import Approval, Intent, Prepared, Scope
 
 PREVIEW_MARKER = "eshopi-confirm-v1:"
 PREVIEW_HEADER = (

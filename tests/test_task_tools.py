@@ -3,8 +3,8 @@ from zoneinfo import ZoneInfo
 import pytest
 from pydantic import ValidationError
 
-from eshopi_agent.task_tools import CreateArgs
-from eshopi_agent.tasks import Frequency
+from eshopi_agent.bot.task_tools import CreateArgs
+from eshopi_agent.shared.tasks import Frequency
 
 FIELDS: dict[str, object] = {
     "name": "Stock check",

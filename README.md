@@ -62,7 +62,7 @@ mechanism. The ID is the numeric Telegram user ID for the one permitted account.
 `.env.example` for blank placeholders. The bot reads only the process environment.
 Keep real credentials out of Git, command history, logs, prompts, and Telegram messages.
 
-Run `uv run --locked python -m eshopi_agent.telegram_bot`. Use a private chat with the configured
+Run `uv run --locked python -m eshopi_agent.bot`. Use a private chat with the configured
 account. Send `/start` or ordinary text to receive a fixed reply. Stop the foreground process
 with Ctrl+C. The bot uses long polling and expects one running instance per bot credential.
 The [Telegram smoke test](specs/002-telegram-communication/quickstart.md#manual-smoke-test)
