@@ -10,6 +10,21 @@ Use [AGENTS.md](../../../AGENTS.md) for repository policy and the
 Confirm which feature the user wants to prepare and inspect the branch and existing
 artifacts before creating or replacing anything. Keep private local `.env` files unread.
 
+## Required feature branch
+
+Before any step generates or modifies a feature artifact, identify the dedicated branch
+for that feature. Create and check it out with `git switch -c <feature-branch>` if it
+does not exist. Switch to the existing branch when resuming the same feature.
+
+Run `git branch --show-current` and verify that the result exactly matches the intended
+feature branch before proceeding. Never prepare features directly on `main` or from a
+detached HEAD. If switching or verification fails, resolve the issue before writing
+any files. This applies to specifications, checklists, plans, contracts, task lists,
+and Spec Kit's active-feature configuration. Recheck the branch when resuming work
+and after any hook or command that changes the checkout.
+
+## Preparation workflow
+
 1. Run [$speckit-specify](../speckit-specify/SKILL.md) with the user's scope. Record testable
    acceptance criteria and explicit assumptions. Surface missing requirements or ambiguities
    that would change scope or behavior. Use [$speckit-clarify](../speckit-clarify/SKILL.md)
