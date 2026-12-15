@@ -11,7 +11,14 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
-from eshopi_agent.scheduled_execution import (
+from eshopi_agent.task_repository import (
+    PostgresTaskStore,
+    TaskRow,
+    database_now,
+    record_local_gap,
+)
+from eshopi_agent.tasks import ReminderScope, State, StoreUnavailable
+from eshopi_agent.worker.execution import (
     OWNERSHIP_SECONDS,
     RETRY_WINDOW,
     Claim,
@@ -22,15 +29,8 @@ from eshopi_agent.scheduled_execution import (
     WorkerIdentity,
     next_retry,
 )
-from eshopi_agent.scheduled_rows import AttemptRow, GrantRow, MissedRow, OccurrenceRow
-from eshopi_agent.scheduling import InvalidSchedule, due_slots
-from eshopi_agent.task_repository import (
-    PostgresTaskStore,
-    TaskRow,
-    database_now,
-    record_local_gap,
-)
-from eshopi_agent.tasks import ReminderScope, State, StoreUnavailable
+from eshopi_agent.worker.rows import AttemptRow, GrantRow, MissedRow, OccurrenceRow
+from eshopi_agent.worker.scheduling import InvalidSchedule, due_slots
 
 LOG = logging.getLogger(__name__)
 PAGE_LIMIT = 16

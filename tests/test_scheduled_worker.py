@@ -5,15 +5,15 @@ from uuid import uuid4
 
 import pytest
 
-from eshopi_agent.scheduled_execution import (
+from eshopi_agent.tasks import ReminderScope
+from eshopi_agent.worker.execution import (
     Claim,
     DeliveryResult,
     Dispatch,
     ResultKind,
     WorkerIdentity,
 )
-from eshopi_agent.scheduled_worker import WorkerSettings, WorkerStore, run_worker
-from eshopi_agent.tasks import ReminderScope
+from eshopi_agent.worker.runtime import WorkerSettings, WorkerStore, run_worker
 
 IDENTITY = WorkerIdentity(1, 2)
 

@@ -16,7 +16,7 @@ distinction is shown. A grant or configured state alone is not delivery evidence
 
 ## Worker lifecycle and configuration
 
-Run the independent worker with `uv run --locked python -m eshopi_agent.scheduled_worker`
+Run the independent worker with `uv run --locked python -m eshopi_agent.worker`
 against the same migrated PostgreSQL instance as polling. Inject `ESHOPI_DATABASE_URL`,
 `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_AUTHORIZED_USER_ID` through the protected environment.
 The application resolves the bot identity from the configured token. Workers in one

@@ -1,8 +1,8 @@
 from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from eshopi_agent.scheduling import due_slots, first_slot
 from eshopi_agent.tasks import Frequency, Schedule
+from eshopi_agent.worker.scheduling import due_slots, first_slot
 
 
 def test_interval_uses_elapsed_time_and_original_cursor() -> None:

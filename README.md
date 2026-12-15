@@ -147,7 +147,7 @@ through the protected process environment. Use the same database and Telegram id
 as the polling process, then run:
 
 ```powershell
-uv run --locked python -m eshopi_agent.scheduled_worker
+uv run --locked python -m eshopi_agent.worker
 ```
 
 The worker can run while polling is stopped and needs no OpenAI settings. Press **Ctrl+C**

@@ -38,7 +38,7 @@ needs the existing opt-in task-management and model configuration.
 2. Request a reminder named “Scheduler smoke” with text “Test reminder” every minute.
    Verify the preview explicitly authorizes recurring Telegram delivery, then reply directly
    with `/confirm`. Record the task ID and stop polling.
-3. Start `uv run --locked python -m eshopi_agent.scheduled_worker` using the same database and
+3. Start `uv run --locked python -m eshopi_agent.worker` using the same database and
    Telegram identity. Verify one reminder for the first due slot in the test chat and a durable
    delivered outcome. In the Compose setup, inspect safe history from the same PowerShell
    environment used to start the database:

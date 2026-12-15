@@ -11,7 +11,7 @@ from telegram.error import (
     TelegramError,
 )
 
-from eshopi_agent.scheduled_execution import DeliveryResult, Reason, ResultKind
+from eshopi_agent.worker.execution import DeliveryResult, Reason, ResultKind
 
 
 class TelegramDelivery:

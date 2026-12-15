@@ -27,8 +27,6 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Mapped, mapped_column
 
-from eshopi_agent.scheduled_rows import Base, GrantRow, MissedRow, OccurrenceRow
-from eshopi_agent.scheduling import InvalidSchedule, LocalGap, first_slot
 from eshopi_agent.tasks import (
     Change,
     Definition,
@@ -43,6 +41,8 @@ from eshopi_agent.tasks import (
     StoreUnavailable,
     Task,
 )
+from eshopi_agent.worker.rows import Base, GrantRow, MissedRow, OccurrenceRow
+from eshopi_agent.worker.scheduling import InvalidSchedule, LocalGap, first_slot
 
 CONNECT_ARGS = {
     "connect_timeout": 5,

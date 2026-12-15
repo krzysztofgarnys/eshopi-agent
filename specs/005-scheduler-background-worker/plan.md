@@ -46,9 +46,9 @@ and [quickstart](quickstart.md) accompany this plan.
 | Path | Responsibility |
 | --- | --- |
 | `src/eshopi_agent/tasks.py`, `src/eshopi_agent/task_tools.py`, `src/eshopi_agent/task_management.py`, `src/eshopi_agent/task_confirmation.py` | Preserve task lifecycle and signed confirmations. Add explicit recurring grant scope to create and resume previews, including explicit resume of enabled legacy or held definitions. Store the grant and cursor with the existing mutation receipt. |
-| `src/eshopi_agent/task_repository.py`, `src/eshopi_agent/scheduled_repository.py`, `alembic/versions/0002_scheduled_reminders.py` | Reuse existing database configuration and metadata. Apply task and grant changes together, coordinate claims and dispatch, and persist history. |
-| `src/eshopi_agent/scheduling.py`, `src/eshopi_agent/scheduled_execution.py` | Separate schedule and cursor calculations from execution. The execution module owns typed routing and the in-process registry, with reminder business logic behind the registered handler. |
-| `src/eshopi_agent/scheduled_worker.py`, `src/eshopi_agent/telegram_delivery.py` | Independent worker entry point, cooperative shutdown, protected config, and bounded send-only Telegram adapter. |
+| `src/eshopi_agent/task_repository.py`, `src/eshopi_agent/worker/repository.py`, `src/eshopi_agent/worker/rows.py`, `alembic/versions/0002_scheduled_reminders.py` | Reuse existing database configuration and metadata. Apply task and grant changes together, coordinate claims and dispatch, and persist history. |
+| `src/eshopi_agent/worker/scheduling.py`, `src/eshopi_agent/worker/execution.py` | Separate schedule and cursor calculations from execution. The execution module owns typed routing and the in-process registry, with reminder business logic behind the registered handler. |
+| `src/eshopi_agent/worker/__main__.py`, `src/eshopi_agent/worker/runtime.py`, `src/eshopi_agent/worker/telegram_delivery.py` | Independent worker entry point, cooperative shutdown, protected config, and bounded send-only Telegram adapter. |
 | `tests/test_scheduling.py`, `tests/test_scheduled_execution.py`, `tests/test_scheduled_worker.py`, `tests/test_scheduled_repository.py` | Clock and DST cases, authorization and delivery classification, shutdown, real PostgreSQL locking, persistence and recovery. Extend existing task and Telegram adapter tests as needed. |
 | `README.md`, `docs/architecture.md`, `specs/005-scheduler-background-worker/quickstart.md` | Deployment, operational limits, and acceptance evidence. |
 

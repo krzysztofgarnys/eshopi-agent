@@ -53,6 +53,10 @@ Handlers own business-specific inputs, side effects, and provider details. The h
 registry starts with reminders in Feature 005. Register another type when its business
 behavior and authorization are defined, without adding that domain's rules to the scheduler.
 
+The `eshopi_agent.worker` package contains schedule calculations, execution routing,
+scheduled persistence, and the send-only Telegram adapter. Task management shares the
+schedule calculations and persistence mappings without starting the worker runtime.
+
 Task types identify executable responsibilities, tools expose bounded application operations,
 and skills describe reusable ways to perform work. Keep their registration and authorization
 separate. Feature 005 uses an in-process handler registry and the existing tool infrastructure.
@@ -173,7 +177,8 @@ self-improvement engine.
 ## 9. Deployment architecture
 
 Run Telegram polling and the scheduled worker as separate Python processes from the same
-codebase. The repository's Compose service supplies persistent local PostgreSQL. PostgreSQL
+codebase. Start the worker with `uv run --locked python -m eshopi_agent.worker`. The
+repository's Compose service supplies persistent local PostgreSQL. PostgreSQL
 coordinates worker instances without a separate broker. Use uv for dependency management and
 apply Alembic migrations before starting the processes. Inject runtime credentials through
 protected settings.

@@ -10,7 +10,8 @@ def test_installed_package_imports_outside_checkout(tmp_path: Path) -> None:
             sys.executable,
             "-I",
             "-c",
-            "import eshopi_agent; from importlib.metadata import version; version('eshopi-agent')",
+            "from importlib.metadata import version; "
+            "from eshopi_agent.worker.runtime import main; version('eshopi-agent')",
         ],
         cwd=tmp_path,
         check=True,
