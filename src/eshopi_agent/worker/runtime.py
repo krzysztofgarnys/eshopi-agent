@@ -16,7 +16,11 @@ from telegram import Bot
 from eshopi_agent.shared.database import database_url
 from eshopi_agent.shared.tasks import EMAIL_MONITOR, REMINDER, StoreUnavailable
 from eshopi_agent.shared.telegram_identity import telegram_identity
-from eshopi_agent.worker.email_accounts import SECRET_PREFIX
+from eshopi_agent.worker.credential_crypto import (
+    KEY_ENV,
+    CredentialCipher,
+    CredentialError,
+)
 from eshopi_agent.worker.email_monitor import email_handler, email_preparation
 from eshopi_agent.worker.execution import (
     ExecutionStore,
@@ -39,7 +43,7 @@ class WorkerSettings:
     actor: int
     url: URL = field(repr=False)
     protected: tuple[str, ...] = field(repr=False)
-    email_secrets: Mapping[str, str] = field(default_factory=dict, repr=False)
+    credential_key: str = field(default="", repr=False)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Self:
@@ -52,7 +56,7 @@ class WorkerSettings:
             actor,
             url,
             (token, raw_url, password, quote(password, safe="")),
-            {key: value for key, value in env.items() if key.startswith(SECRET_PREFIX)},
+            env.get(KEY_ENV, ""),
         )
 
 
@@ -95,14 +99,20 @@ async def run(settings: WorkerSettings) -> None:
         for signum in (signal.SIGINT, signal.SIGTERM)
     }
     try:
+        cipher = None
+        if settings.credential_key:
+            try:
+                cipher = CredentialCipher(settings.credential_key)
+            except CredentialError:
+                LOG.warning("operation=credential_configuration result=invalid_key")
         # Bot initialization resolves the bot identity and never starts Telegram polling.
         async with (
             Bot(settings.token) as bot,
-            PostgresScheduledStore(settings.url) as store,
+            PostgresScheduledStore(settings.url, cipher) as store,
         ):
             identity = WorkerIdentity(settings.actor, bot.id)
             sender = TelegramDelivery(bot).send
-            protected = (*settings.protected, *settings.email_secrets.values())
+            protected = (*settings.protected, settings.credential_key)
             handler = reminder_handler(sender, protected)
             LOG.info("actor=%s operation=worker_start result=ready", identity.actor)
             await run_worker(
@@ -110,7 +120,7 @@ async def run(settings: WorkerSettings) -> None:
                 identity,
                 {REMINDER: handler, EMAIL_MONITOR: email_handler(sender, protected)},
                 stop,
-                {EMAIL_MONITOR: email_preparation(store, settings.email_secrets)},
+                {EMAIL_MONITOR: email_preparation(store)},
             )
     finally:
         for signum, callback in previous.items():

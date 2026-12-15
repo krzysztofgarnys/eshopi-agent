@@ -5,6 +5,7 @@ description = "Development foundation for eshopi-agent"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "alembic==1.17.2",
+    "cryptography==51.0.1",
     "openai==3.68.0",
     "psycopg[binary]==3.2.13",
     "pydantic==2.14.4",

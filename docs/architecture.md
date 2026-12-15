@@ -126,8 +126,19 @@ Feature 005 materializes at most one open occurrence per task and advances the d
 same PostgreSQL transaction. Workers claim eligible rows with `FOR UPDATE SKIP LOCKED` and
 short-lived tokens. A separate transaction rechecks the grant and records a fenced send intent.
 Expired pre-send claims can be recovered. An unresolved send intent goes to review after expiry.
-Provider calls run outside database transactions. Store credential references with integration
-configuration and keep actual secrets in protected deployment storage.
+Provider calls run outside database transactions. For IMAP, PostgreSQL keeps immutable
+normalized endpoints and protected exact usernames with a composite unique constraint.
+A separate credential table stores authenticated Fernet password envelopes bound to the
+integration, account, endpoint, and revision. The worker loads the corresponding password
+after checking the authorized read scope. Password replacement uses a conditional revision
+update and preserves authorization and mailbox progress.
+
+Only the worker and credential operator receive the single external deployment key.
+The bot uses a distinct database role and can lock and read only task-management account
+metadata. The narrow locking function runs with a restricted non-login owner and preserves
+the existing transaction ordering. The coordinated two-stage cutover preserves existing
+account and scheduler state. Back up the key separately from PostgreSQL and verify that
+the original key can decrypt an isolated restore. Encryption key rotation is deferred.
 
 ## 7. Authorization and security boundaries
 

@@ -1,11 +1,10 @@
 """Scheduled email handler orchestration, with no bot or model dependency."""
 
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from time import monotonic
 from typing import Protocol
 
-from eshopi_agent.worker.email_accounts import SECRET_PREFIX
 from eshopi_agent.worker.email_imap import (
     Endpoint,
     FailureKind,
@@ -45,15 +44,13 @@ class EmailReadStore(Protocol):
     ) -> None: ...
 
 
-def email_preparation(
-    store: EmailReadStore, secrets: Mapping[str, str], reader: MailReader = scan
-) -> Preparation:
+def email_preparation(store: EmailReadStore, reader: MailReader = scan) -> Preparation:
     async def prepare(claim: Claim, identity: WorkerIdentity) -> None:
         started = monotonic()
         permit = await store.prepare_email_read(claim, identity)
         if permit is None:
             return
-        password = secrets.get(SECRET_PREFIX + permit.endpoint.credential_ref)
+        password = permit.password
         result: MailboxSnapshot | FailureKind = FailureKind.CREDENTIALS
         if password:
             try:

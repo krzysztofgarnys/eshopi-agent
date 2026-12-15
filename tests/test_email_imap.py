@@ -85,7 +85,7 @@ def test_hanging_child_is_killed_by_subprocess_timeout_without_secret_in_argv() 
         child.side_effect = TimeoutExpired(["placeholder"], 1)
         with pytest.raises(ImapFailure) as failure:
             _subprocess_read(
-                Endpoint("shop.example.test", 993, "user", "SHOP"),
+                Endpoint("shop.example.test", 993, "user"),
                 "fixture-private",
                 ReadCursor(),
                 1,
@@ -111,7 +111,7 @@ def test_isolated_child_rejects_control_characters_without_connecting() -> None:
     with pytest.raises(ImapFailure) as failure:
         asyncio.run(
             scan(
-                Endpoint("shop.example.test", 993, "login", "SHOP"),
+                Endpoint("shop.example.test", 993, "login"),
                 "fixture\r\nunsafe",
                 ReadCursor(),
                 5,

@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.engine import URL
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
@@ -16,10 +17,12 @@ from eshopi_agent.shared.rows import (
     AttemptRow,
     EmailAccountRow,
     GrantRow,
+    LockedEmailAccount,
     MailBatchRow,
     MissedRow,
     OccurrenceRow,
     TaskRow,
+    lock_email_account,
     record_local_gap,
 )
 from eshopi_agent.shared.scheduling import InvalidSchedule, due_slots
@@ -30,6 +33,7 @@ from eshopi_agent.shared.tasks import (
     StoreUnavailable,
 )
 from eshopi_agent.worker import email_repository
+from eshopi_agent.worker.credential_crypto import CredentialCipher
 from eshopi_agent.worker.email_imap import FailureKind, MailboxSnapshot
 from eshopi_agent.worker.email_repository import ReadPermit
 from eshopi_agent.worker.execution import (
@@ -64,6 +68,10 @@ def _audit(row: OccurrenceRow, action: str, result: str) -> None:
 
 
 class PostgresScheduledStore(PostgresStore):
+    def __init__(self, url: URL, cipher: CredentialCipher | None = None) -> None:
+        super().__init__(url)
+        self._credential_cipher = cipher
+
     async def materialize(self, identity: WorkerIdentity) -> int:
         is_open = exists(
             select(OccurrenceRow.id)
@@ -239,7 +247,7 @@ class PostgresScheduledStore(PostgresStore):
                     return None
                 assert task is not None and grant is not None and account is not None
                 return await email_repository.prepare_read(
-                    session, task, account, grant, row, now
+                    session, task, account, grant, row, now, self._credential_cipher
                 )
         except SQLAlchemyError:
             raise StoreUnavailable from None
@@ -610,12 +618,10 @@ class PostgresScheduledStore(PostgresStore):
     @staticmethod
     async def _account(
         session: AsyncSession, task: TaskRow | None
-    ) -> EmailAccountRow | None:
+    ) -> LockedEmailAccount | None:
         if task is None or task.email_account_id is None:
             return None
-        return await session.get(
-            EmailAccountRow, task.email_account_id, with_for_update=True
-        )
+        return await lock_email_account(session, task.email_account_id)
 
     @staticmethod
     def _owns(

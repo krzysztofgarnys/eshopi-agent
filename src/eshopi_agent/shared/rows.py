@@ -1,5 +1,6 @@
 """Shared PostgreSQL schema for task definitions and execution history."""
 
+from dataclasses import dataclass
 from datetime import datetime, time
 from uuid import UUID, uuid4
 
@@ -10,6 +11,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     SmallInteger,
     String,
     Time,
@@ -42,8 +44,7 @@ class EmailAccountRow(Base):
     __table_args__ = (
         UniqueConstraint("host", "port", "login", name="uq_email_account_address"),
         CheckConstraint(
-            "port BETWEEN 1 AND 65535 AND authorization_generation > 0 "
-            "AND credential_ref ~ '^[A-Z0-9_]+$'",
+            "port BETWEEN 1 AND 65535 AND authorization_generation > 0",
             name="ck_email_account_identity",
         ),
     )
@@ -53,12 +54,56 @@ class EmailAccountRow(Base):
     host: Mapped[str] = mapped_column(String(253))
     port: Mapped[int] = mapped_column(Integer)
     login: Mapped[str] = mapped_column(String(254))
-    credential_ref: Mapped[str] = mapped_column(String(48), unique=True)
     enabled: Mapped[bool]
     authorization_generation: Mapped[int] = mapped_column(BigInteger)
 
     def target(self, reset: int | None = None) -> EmailTarget:
         return EmailTarget(self.id, self.alias, self.authorization_generation, reset)
+
+
+@dataclass(frozen=True)
+class LockedEmailAccount:
+    id: UUID
+    alias: str
+    enabled: bool
+    authorization_generation: int
+
+
+async def lock_email_account(
+    session: AsyncSession, account_id: UUID
+) -> LockedEmailAccount | None:
+    result = await session.execute(
+        text(
+            "SELECT alias, enabled, authorization_generation FROM lock_email_account(:id)"
+        ),
+        {"id": account_id},
+    )
+    row = result.one_or_none()
+    if row is None:
+        return None
+    return LockedEmailAccount(
+        account_id, str(row.alias), bool(row.enabled), int(row.authorization_generation)
+    )
+
+
+class CredentialRow(Base):
+    __tablename__ = "credential_records"
+
+    integration: Mapped[str] = mapped_column(String(32), primary_key=True)
+    account_id: Mapped[UUID] = mapped_column(
+        ForeignKey("email_accounts.id"), primary_key=True
+    )
+    envelope_version: Mapped[int]
+    ciphertext: Mapped[bytes] = mapped_column(LargeBinary)
+    revision: Mapped[int] = mapped_column(BigInteger)
+
+
+class CredentialKeyCheckRow(Base):
+    __tablename__ = "credential_key_checks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    encryption_key_check: Mapped[bytes] = mapped_column(LargeBinary)
+    deployment_challenge: Mapped[UUID]
 
 
 class TaskRow(Base):
