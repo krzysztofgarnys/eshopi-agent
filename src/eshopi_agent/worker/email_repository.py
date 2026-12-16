@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eshopi_agent.shared.rows import (
     AttemptRow,
     EmailAccountRow,
+    EmailClassificationRow,
     GrantRow,
     LockedEmailAccount,
     MailBatchRow,
@@ -21,6 +22,7 @@ from eshopi_agent.shared.rows import (
 )
 from eshopi_agent.shared.scheduling import InvalidSchedule, due_slots
 from eshopi_agent.shared.tasks import (
+    CLASSIFY_AND_NOTIFY,
     EMAIL_MONITOR,
     READ_AND_NOTIFY,
     ReminderScope,
@@ -33,6 +35,7 @@ from eshopi_agent.worker.credential_crypto import (
 )
 from eshopi_agent.worker.credential_store import read_password
 from eshopi_agent.worker.email_accounts import INTEGRATION
+from eshopi_agent.worker.email_classification import BATCH_SIZE, Category
 from eshopi_agent.worker.email_imap import (
     UID_MAX,
     WINDOW,
@@ -71,6 +74,7 @@ class ReadPermit:
 class EmailNotice:
     alias: str
     count: int
+    classification_text: str | None = field(default=None, repr=False)
 
 
 async def pending_batch(session: AsyncSession, task: UUID) -> MailBatchRow | None:
@@ -104,7 +108,7 @@ def authorized(
         and grant.held_at is None
         and grant.bot_id == identity.bot
         and grant.chat_id > 0
-        and grant.action == READ_AND_NOTIFY
+        and grant.action in (READ_AND_NOTIFY, CLASSIFY_AND_NOTIFY)
         and grant.email_account_id == task.email_account_id == account.id
         and account.enabled
         and grant.account_generation == account.authorization_generation
@@ -132,30 +136,7 @@ async def prepare_read(
     if due != row.due_at:
         transition(row, "missed", now, Reason.SUPERSEDED)
         return None
-    host, port, username = (
-        await session.execute(
-            select(
-                EmailAccountRow.host, EmailAccountRow.port, EmailAccountRow.login
-            ).where(EmailAccountRow.id == account.id)
-        )
-    ).one()
-    endpoint = Endpoint(host, port, username)
-    password = None
-    if cipher is not None:
-        try:
-            password = await read_password(
-                session,
-                cipher,
-                Binding(INTEGRATION, account.id, host, port),
-            )
-        except CredentialError as error:
-            LOG.warning(
-                "actor=%s task=%s occurrence=%s operation=credential_read result=%s",
-                row.actor_id,
-                row.task_id,
-                row.id,
-                error,
-            )
+    endpoint, password = await content_connection(session, account.id, row, cipher)
     assert row.claim_until is not None
     budget = (row.claim_until - now).total_seconds()
     if sync is None:
@@ -167,6 +148,39 @@ async def prepare_read(
         budget,
         password,
     )
+
+
+async def content_connection(
+    session: AsyncSession,
+    row_account: UUID,
+    row: OccurrenceRow,
+    cipher: CredentialCipher | None,
+) -> tuple[Endpoint, str | None]:
+    host, port, username = (
+        await session.execute(
+            select(
+                EmailAccountRow.host, EmailAccountRow.port, EmailAccountRow.login
+            ).where(EmailAccountRow.id == row_account)
+        )
+    ).one()
+    endpoint = Endpoint(host, port, username)
+    password = None
+    if cipher is not None:
+        try:
+            password = await read_password(
+                session,
+                cipher,
+                Binding(INTEGRATION, row_account, host, port),
+            )
+        except CredentialError as error:
+            LOG.warning(
+                "actor=%s task=%s occurrence=%s operation=credential_read result=%s",
+                row.actor_id,
+                row.task_id,
+                row.id,
+                error,
+            )
+    return endpoint, password
 
 
 async def record_read(
@@ -250,7 +264,12 @@ async def _record_snapshot(
         )
         session.add(sync)
     sync.uidvalidity = result.uidvalidity
-    sync.scanned_through = result.scanned_through
+    classify = grant.action == CLASSIFY_AND_NOTIFY
+    selected = result.uids[:BATCH_SIZE] if classify else result.uids
+    scanned_through = (
+        selected[-1] if len(selected) < len(result.uids) else result.scanned_through
+    )
+    sync.scanned_through = scanned_through
     sync.revision += 1
     sync.updated_at = now
     sync.observed_uidvalidity = None
@@ -260,22 +279,103 @@ async def _record_snapshot(
             row, "completed", now, "email_baseline" if baseline else "email_empty"
         )
         return
+    batch_id = uuid4()
     session.add(
         MailBatchRow(
-            id=uuid4(),
+            id=batch_id,
+            classification_grant_id=grant.id if classify else None,
             task_id=task.id,
             account_id=task.email_account_id,
             originating_occurrence_id=row.id,
             uidvalidity=result.uidvalidity,
             scan_from=low,
-            scan_through=result.scanned_through,
-            message_count=len(result.uids),
-            pending_uids=list(result.uids),
+            scan_through=scanned_through,
+            message_count=len(selected),
+            pending_uids=list(selected),
             status="pending",
             attempt_count=0,
             updated_at=now,
         )
     )
+
+    if classify:
+        await session.flush()
+        session.add_all(
+            EmailClassificationRow(
+                task_id=task.id,
+                account_id=task.email_account_id,
+                batch_id=batch_id,
+                uidvalidity=result.uidvalidity,
+                uid=uid,
+                status="pending",
+                attempt_count=0,
+            )
+            for uid in selected
+        )
+
+
+async def _classification_notice(
+    session: AsyncSession,
+    batch: MailBatchRow,
+    row: OccurrenceRow,
+    alias: str,
+    now: datetime,
+) -> EmailNotice | None:
+    outcomes = (
+        await session.scalars(
+            select(EmailClassificationRow)
+            .where(EmailClassificationRow.batch_id == batch.id)
+            .order_by(EmailClassificationRow.uid)
+        )
+    ).all()
+    if len(outcomes) != batch.message_count:
+        settle_batch(batch, "failed", now, "classification_state_invalid")
+        transition(row, "failed", now, "classification_state_invalid")
+        return None
+    unsettled = [item for item in outcomes if item.status in {"pending", "submitting"}]
+    if unsettled:
+        ready = min(item.ready_at or now for item in unsettled)
+        transition(
+            row, "retry_wait", now, ready_at=max(ready, now + timedelta(seconds=2))
+        )
+        return None
+    labels = {
+        Category.IMPORTANT: "Important",
+        Category.RESPONSE: "Requires response",
+        Category.INFORMATIONAL: "Informational",
+        Category.SPAM: "Spam",
+        Category.UNCLASSIFIED: "Unclassified",
+    }
+    counts = dict.fromkeys(labels, 0)
+    summaries = []
+    withheld = 0
+    for item in outcomes:
+        category = (
+            Category(item.category)
+            if item.category is not None
+            else Category.UNCLASSIFIED
+        )
+        counts[category] += 1
+        if category.eligible:
+            if (
+                item.summary is not None
+                and item.summary_expires_at is not None
+                and item.summary_expires_at > now
+            ):
+                summaries.append(f"{labels[category]} (AI summary): {item.summary}")
+            else:
+                withheld += 1
+    text = "\n".join(
+        [
+            f"{alias}: email classification",
+            " | ".join(
+                f"{label} {counts[category]}" for category, label in labels.items()
+            ),
+            *summaries,
+            *([f"Summaries unavailable: {withheld}"] if withheld else []),
+        ]
+    )
+    return EmailNotice(alias, batch.message_count, text)
 
 
 async def permit_send(
@@ -290,6 +390,24 @@ async def permit_send(
     batch = await pending_batch(session, task.id)
     if batch is None or batch.status != "pending" or batch.account_id != account.id:
         return None
+    notice = EmailNotice(account.alias, batch.message_count)
+    if batch.classification_grant_id is not None:
+        if (
+            grant.action != CLASSIFY_AND_NOTIFY
+            or batch.classification_grant_id != grant.id
+        ):
+            settle_batch(batch, "canceled", now, Reason.GRANT_REVOKED)
+            transition(row, "canceled", now, Reason.GRANT_REVOKED)
+            return None
+        classified = await _classification_notice(
+            session, batch, row, account.alias, now
+        )
+        if classified is None:
+            return None
+        notice = classified
+    elif grant.action == CLASSIFY_AND_NOTIFY:
+        transition(row, "canceled", now, Reason.GRANT_REVOKED)
+        return None
     budget = float(OWNERSHIP_SECONDS)
     if batch.first_dispatch_at is None:
         try:
@@ -298,7 +416,7 @@ async def permit_send(
             hold(task, grant, now, Reason.SCHEDULE_INVALID)
             transition(row, "failed", now, Reason.SCHEDULE_INVALID)
             return None
-        if due != row.due_at:
+        if due != row.due_at and batch.classification_grant_id is None:
             transition(row, "missed", now, Reason.SUPERSEDED)
             return None
     else:
@@ -342,7 +460,7 @@ async def permit_send(
     return Dispatch(
         claim,
         ReminderScope(grant.actor_id, grant.bot_id, grant.chat_id),
-        EmailNotice(account.alias, batch.message_count),
+        notice,
         number,
         budget,
         batch.id,

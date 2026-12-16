@@ -121,6 +121,7 @@ def test_restricted_roles_preserve_bot_confirmation_and_deny_private_fields() ->
                 "SELECT ciphertext FROM credential_records",
                 "UPDATE credential_records SET ciphertext = ciphertext",
                 "SELECT encryption_key_check FROM credential_key_checks",
+                "SELECT summary FROM email_classifications",
             ):
                 with pytest.raises(ProgrammingError), connection.begin_nested():
                     connection.exec_driver_sql(f"SET LOCAL ROLE {roles['bot']}")
@@ -130,6 +131,11 @@ def test_restricted_roles_preserve_bot_confirmation_and_deny_private_fields() ->
                     f"SET LOCAL ROLE {roles['credential_operator']}"
                 )
                 connection.exec_driver_sql("SELECT * FROM lock_email_account(NULL)")
+            with pytest.raises(ProgrammingError), connection.begin_nested():
+                connection.exec_driver_sql(
+                    f"SET LOCAL ROLE {roles['credential_operator']}"
+                )
+                connection.exec_driver_sql("SELECT summary FROM email_classifications")
             with pytest.raises(ProgrammingError), connection.begin_nested():
                 connection.exec_driver_sql(f"SET LOCAL ROLE {roles['worker']}")
                 connection.exec_driver_sql("UPDATE email_accounts SET id = id")

@@ -72,12 +72,14 @@ def _render(result: TaskResult) -> str:
             definition = task.definition
             detail = f"Reminder: {definition.reminder_text}"
             if definition.email is not None:
-                detail = f"Email monitor: {definition.email.alias} (INBOX, count-only)"
+                mode = "AI classification" if task.classification else "count-only"
+                detail = f"Email monitor: {definition.email.alias} (INBOX, {mode})"
                 hold = {
                     "email_account_revoked": "Account authorization changed.",
                     "email_credentials": "Check the worker credential for this account.",
                     "email_tls": "Check the IMAP certificate and endpoint.",
                     "email_protocol": "Check the mailbox and supported IMAP responses.",
+                    "classification_unavailable": "Check the worker classification configuration.",
                     "email_namespace": "Confirm an inbox baseline reset to resume.",
                     "delivery_unknown": "Review the unresolved Telegram send.",
                     "dispatch_expired": "Review the unresolved Telegram send.",
@@ -137,12 +139,13 @@ class TaskManagement:
         store: TaskStore,
         secrets: tuple[str, ...],
         clock: Callable[[], float] | None = None,
+        classification_enabled: bool = False,
     ) -> None:
         self._authorized_user = authorized_user
         self._bot_id = bot_id
         self._proposer = proposer
         self._store = store
-        self._tools = registry(store, self._allowed)
+        self._tools = registry(store, self._allowed, classification_enabled)
         self._secrets = tuple(secret for secret in secrets if secret)
         self._confirmation = Confirmation() if clock is None else Confirmation(clock)
 

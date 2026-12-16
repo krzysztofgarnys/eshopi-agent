@@ -196,7 +196,7 @@ class GrantRow(Base):
         CheckConstraint(
             "actor_id > 0 AND bot_id > 0 AND chat_id > 0 AND "
             "((action = 'send_reminder' AND email_account_id IS NULL AND account_generation IS NULL) OR "
-            "(action = 'email_read_notify' AND email_account_id IS NOT NULL "
+            "(action IN ('email_read_notify', 'email_classify_notify') AND email_account_id IS NOT NULL "
             "AND account_generation IS NOT NULL AND account_generation > 0))",
             name="ck_reminder_delivery_grants_scope",
         ),
@@ -388,6 +388,7 @@ class MailBatchRow(Base):
     originating_occurrence_id: Mapped[UUID] = mapped_column(
         ForeignKey("scheduled_occurrences.id"), unique=True
     )
+    classification_grant_id: Mapped[UUID | None] = mapped_column(Uuid)
     uidvalidity: Mapped[int] = mapped_column(BigInteger)
     scan_from: Mapped[int] = mapped_column(BigInteger)
     scan_through: Mapped[int] = mapped_column(BigInteger)
@@ -399,6 +400,35 @@ class MailBatchRow(Base):
     attempt_count: Mapped[int] = mapped_column(SmallInteger)
     reason: Mapped[str | None] = mapped_column(String(40))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class EmailClassificationRow(Base):
+    __tablename__ = "email_classifications"
+    __table_args__ = (
+        Index("ix_email_classifications_batch", "batch_id"),
+        Index(
+            "ix_email_classifications_expiry",
+            "summary_expires_at",
+            postgresql_where=text("summary IS NOT NULL"),
+        ),
+    )
+    task_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
+    account_id: Mapped[UUID] = mapped_column(
+        ForeignKey("email_accounts.id"), primary_key=True
+    )
+    uidvalidity: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    uid: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    batch_id: Mapped[UUID] = mapped_column(ForeignKey("mail_notification_batches.id"))
+    status: Mapped[str] = mapped_column(String(16))
+    category: Mapped[str | None] = mapped_column(String(20))
+    reason: Mapped[str | None] = mapped_column(String(40))
+    summary: Mapped[str | None] = mapped_column(String(240))
+    summary_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempt_count: Mapped[int] = mapped_column(Integer)
+    first_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ready_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempt_token: Mapped[UUID | None] = mapped_column(Uuid)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class MissedRow(Base):

@@ -188,6 +188,76 @@ configured private chat. Check the preview and reply directly with `/confirm`. T
 establishes an INBOX baseline and sends account aliases and counts for new mail. It uses
 read-only IMAP over verified implicit TLS. OAuth-only accounts require a future integration.
 
+### Classify email with AI
+
+Follow the [classification quickstart](specs/008-ai-email-classification/quickstart.md)
+to upgrade PostgreSQL and apply the worker-only grants. Review provider data controls
+before enabling the feature. Set `ESHOPI_EMAIL_CLASSIFICATION_ENABLED=true` in the
+bot and worker, then inject `ESHOPI_EMAIL_CLASSIFICATION_API_KEY` and
+`ESHOPI_EMAIL_CLASSIFICATION_MODEL` through protected worker settings.
+
+In the authorized private chat, send `Enable AI classification for shop` for an
+existing monitor. Review the content scope and alert details, then reply to the
+preview with `/confirm`. Use `Disable AI classification for shop` and confirm to
+return to count-only alerts. Important and Requires response can include validated
+AI summaries. The application stores no raw email content and expires summary text
+after 30 days. The provider, database backups and Telegram history have their own
+retention.
+
+### Start Feature 008 on Windows
+
+After starting PostgreSQL, apply the migrations and role grants in the
+[classification quickstart](specs/008-ai-email-classification/quickstart.md).
+
+Run setup from the repository root in Windows PowerShell or PowerShell 7:
+
+```powershell
+.\scripts\setup.ps1
+```
+
+Setup collects the authorized Telegram user ID, feature flags, and model names.
+For missing database URLs, enter the database host, port, and name once. The
+defaults are `127.0.0.1:5433` and `eshopi_agent`. Setup prompts separately for the
+`eshopi_bot` and `eshopi_worker` role passwords and saves the completed URLs as
+protected secrets. Use the same test Telegram bot token for both components.
+
+Setup reuses the existing protected files in
+`%LOCALAPPDATA%\eshopi-agent\launch\bot` and `%LOCALAPPDATA%\eshopi-agent\launch\worker`.
+It saves nonsecret settings in each component's `settings.json`. The worker
+imports the original Feature 007 Fernet key when it finds
+`%LOCALAPPDATA%\eshopi-agent\feature-007-test-key.xml`. For another protected
+CLIXML file, pass `-FernetKeyPath <path>`. If the default file is absent, enter
+the original key from your protected backup at the masked prompt.
+
+For OS-level separation, run `setup.ps1 -Component bot` and
+`setup.ps1 -Component worker` under separate Windows accounts. Use the same
+Telegram user ID and classification setting in both. CLIXML protection is bound
+to the Windows account and machine that exported the file.
+[PowerShell CLIXML documentation](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/export-clixml#example-3-encrypt-an-exported-credential-object)
+
+Then start each process in its own terminal:
+
+```powershell
+.\scripts\start-bot.ps1
+```
+
+```powershell
+.\scripts\start-worker.ps1
+```
+
+Either launcher accepts optional `-ValidateOnly` to check configuration without
+starting the process. Use `setup.ps1 -UpdateSettings` to change the user ID, model
+names, or feature flags. Setup keeps existing protected files, including database
+URLs, and only prompts for newly required secrets. Classification still requires
+provider review and a confirmed grant per monitor.
+
+If preflight fails, the bracketed step identifies the connection, schema,
+privilege, or credential check that failed. The diagnostics omit connection URLs,
+secret values and raw driver errors.
+
+Each launcher passes only its component's application settings to the child
+process and disables dotenv loading. Press **Ctrl+C** to stop either process.
+
 ### Run PostgreSQL integration tests
 
 With the development Compose service running, use a fresh, separate test database, then run

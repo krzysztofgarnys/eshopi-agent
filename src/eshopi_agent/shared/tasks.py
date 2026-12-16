@@ -9,6 +9,8 @@ from uuid import UUID
 REMINDER = "reminder"
 EMAIL_MONITOR = "email_monitor"
 READ_AND_NOTIFY = "email_read_notify"
+CLASSIFY_AND_NOTIFY = "email_classify_notify"
+CLASSIFICATION_ENABLED = "ESHOPI_EMAIL_CLASSIFICATION_ENABLED"
 
 
 class Frequency(StrEnum):
@@ -84,6 +86,8 @@ class Task:
     state: State
     delivery: DeliveryState = DeliveryState.UNAUTHORIZED
     hold_reason: str | None = None
+    grant_id: UUID | None = None
+    classification: bool = False
 
 
 class Change(StrEnum):
@@ -151,4 +155,17 @@ class TaskStore(Protocol):
         change: Change,
         *,
         scope: ReminderScope | None = None,
+    ) -> Outcome: ...
+
+
+@runtime_checkable
+class EmailClassificationControl(Protocol):
+    async def set_classification(
+        self,
+        owner: int,
+        key: str,
+        target: UUID,
+        grant_id: UUID,
+        enabled: bool,
+        scope: ReminderScope,
     ) -> Outcome: ...

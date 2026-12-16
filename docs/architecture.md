@@ -111,8 +111,17 @@ The same dispatch boundary can register future integration handlers.
    then commits a send intent for the exact batch. Acknowledgment settles the batch, attempt,
    and occurrence together. An unresolved send requires review before future alerts resume.
 4. The bot manages aliases, schedules, confirmations and task status. It has no mailbox
-   credentials. The worker sends count-only notifications and uses no model. Future AI
-   classification requires separate authorization before retrieving message content.
+   credentials or classification outcome access. Count-only monitors keep the original
+   UID-only path. An explicitly confirmed classification grant permits bounded INBOX
+   content reads and a stateless, no-tool model call.
+5. In classification mode, commit selected message IDs with the cursor, then check the
+   original grant and claim before each content read, model submission and Telegram send.
+   The worker retains pending IDs across workload limits and restarts. An uncertain
+   submission is held from replay. The model supplies a label and, when eligible, a
+   validated paraphrase. The application supplies the fixed destination and alert format.
+6. Preserve categories and deduplication records when summary text expires after 30 days.
+   Worker maintenance clears expired text from the active database. Raw mail and raw
+   provider responses remain outside application persistence.
 
 ## 6. Persistence strategy
 

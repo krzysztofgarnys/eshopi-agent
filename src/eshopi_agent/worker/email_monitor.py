@@ -78,7 +78,11 @@ def email_handler(sender: ReminderSender, protected: tuple[str, ...] = ()) -> Ha
         ):
             return DeliveryResult(ResultKind.PERMANENT, Reason.PROTECTED_CONTENT)
         noun = "email" if notice.count == 1 else "emails"
-        body = f"{notice.alias}: {notice.count} new {noun}"
+        body = (
+            notice.classification_text or f"{notice.alias}: {notice.count} new {noun}"
+        )
+        if len(body.encode("utf-16-le")) // 2 > 2000:
+            return DeliveryResult(ResultKind.PERMANENT, Reason.PROTECTED_CONTENT)
         if any(secret and secret in body for secret in protected):
             return DeliveryResult(ResultKind.PERMANENT, Reason.PROTECTED_CONTENT)
         return await sender(dispatch.scope.chat, body)
