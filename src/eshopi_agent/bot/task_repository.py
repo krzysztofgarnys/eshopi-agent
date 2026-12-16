@@ -1,6 +1,7 @@
 """Atomic, owner-scoped task changes in PostgreSQL."""
 
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from uuid import UUID, uuid4
 
 from sqlalchemy import delete, exists, func, select, update
@@ -23,6 +24,7 @@ from eshopi_agent.shared.rows import (
 )
 from eshopi_agent.shared.scheduling import InvalidSchedule, first_slot
 from eshopi_agent.shared.tasks import (
+    CLASSIFY_AND_NOTIFY,
     EMAIL_MONITOR,
     READ_AND_NOTIFY,
     REMINDER,
@@ -73,7 +75,11 @@ def _task_view(
         ):
             delivery = DeliveryState.HELD
             reason = "email_account_revoked"
-    return task.definition(delivery, email, reason)
+    return replace(
+        task.definition(delivery, email, reason),
+        grant_id=grant.id if grant is not None and email is not None else None,
+        classification=grant is not None and grant.action == CLASSIFY_AND_NOTIFY,
+    )
 
 
 class PostgresTaskStore(PostgresStore):
@@ -271,10 +277,15 @@ class PostgresTaskStore(PostgresStore):
                 != (scope.actor, scope.bot, scope.chat)
                 or (
                     scope.email is not None
-                    and grant.account_generation != scope.email.generation
+                    and (
+                        grant.account_generation != scope.email.generation
+                        or grant.action == CLASSIFY_AND_NOTIFY
+                    )
                 )
             ):
                 await _cancel_pending(session, row)
+                if grant is not None and grant.action == CLASSIFY_AND_NOTIFY:
+                    await _cancel_email_batch(session, row.id)
                 await _enable_delivery(session, row, scope, grant)
                 row.state = state
                 return Outcome(
@@ -291,6 +302,84 @@ class PostgresTaskStore(PostgresStore):
             return Outcome(OutcomeKind.UPDATED, target, state, delivery)
 
         return await self._write(key, apply)
+
+    async def set_classification(
+        self,
+        owner: int,
+        key: str,
+        target: UUID,
+        grant_id: UUID,
+        enabled: bool,
+        scope: ReminderScope,
+    ) -> Outcome:
+        email = scope.email
+        if email is None or not _scope_allowed(scope, owner):
+            return Outcome(OutcomeKind.SCOPE_CHANGED)
+
+        async def change(session: AsyncSession) -> Outcome:
+            task = await session.scalar(
+                select(TaskRow)
+                .where(TaskRow.owner_id == owner, TaskRow.id == target)
+                .with_for_update()
+            )
+            if task is None:
+                return Outcome(OutcomeKind.MISSING)
+            grant = await session.get(GrantRow, target, with_for_update=True)
+            if (
+                task.email_account_id != email.id
+                or task.state != State.ENABLED
+                or grant is None
+                or grant.id != grant_id
+                or (grant.actor_id, grant.bot_id, grant.chat_id)
+                != (scope.actor, scope.bot, scope.chat)
+                or grant.account_generation != email.generation
+                or grant.action not in (READ_AND_NOTIFY, CLASSIFY_AND_NOTIFY)
+                or (enabled and grant.held_at is not None)
+            ):
+                return Outcome(OutcomeKind.SCOPE_CHANGED)
+            account = await lock_email_account(session, email.id)
+            if (
+                account is None
+                or not account.enabled
+                or (account.alias, account.authorization_generation)
+                != (email.alias, email.generation)
+            ):
+                return Outcome(OutcomeKind.SCOPE_CHANGED)
+            if enabled == (grant.action == CLASSIFY_AND_NOTIFY):
+                return Outcome(
+                    OutcomeKind.ALREADY_IN_STATE,
+                    target,
+                    State.ENABLED,
+                    _delivery(grant),
+                )
+            outstanding = await session.scalar(
+                select(
+                    exists().where(
+                        MailBatchRow.task_id == target,
+                        MailBatchRow.status.in_(("pending", "dispatching")),
+                    )
+                )
+            )
+            if enabled and outstanding:
+                return Outcome(OutcomeKind.CONFLICT)
+            await _cancel_pending(session, task)
+            if not enabled:
+                await _cancel_email_batch(session, target)
+            if grant.held_at is not None:
+                # A scope reduction cannot clear an unresolved delivery or inbox hold.
+                grant.id = uuid4()
+                grant.action = READ_AND_NOTIFY
+                return Outcome(
+                    OutcomeKind.UPDATED, target, State.ENABLED, DeliveryState.HELD
+                )
+            await _enable_delivery(session, task, scope, grant)
+            if enabled:
+                grant.action = CLASSIFY_AND_NOTIFY
+            return Outcome(
+                OutcomeKind.UPDATED, target, State.ENABLED, DeliveryState.AUTHORIZED
+            )
+
+        return await self._write(key, change)
 
     async def _write(
         self, key: str, change: Callable[[AsyncSession], Awaitable[Outcome]]

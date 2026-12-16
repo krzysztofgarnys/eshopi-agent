@@ -37,6 +37,7 @@ from eshopi_agent.bot.task_management import UNAVAILABLE, TaskManagement
 from eshopi_agent.bot.task_repository import PostgresTaskStore
 from eshopi_agent.bot.tools import Scope
 from eshopi_agent.shared.database import database_url
+from eshopi_agent.shared.tasks import CLASSIFICATION_ENABLED
 from eshopi_agent.shared.telegram_identity import telegram_identity
 
 LOG = logging.getLogger("eshopi_agent.telegram_bot")
@@ -49,6 +50,7 @@ class BotSettings:
     llm: LLMSettings = field(default_factory=LLMSettings, repr=False)
     tasks_enabled: bool = False
     tasks_database: str = field(default="", repr=False)
+    classification_enabled: bool = False
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Self:
@@ -59,6 +61,7 @@ class BotSettings:
             LLMSettings.from_env(env),
             env.get("ESHOPI_TASKS_ENABLED", "").strip().lower() == "true",
             env.get("ESHOPI_DATABASE_URL", ""),
+            env.get(CLASSIFICATION_ENABLED, "").strip().lower() == "true",
         )
 
 
@@ -319,6 +322,7 @@ async def run(settings: BotSettings) -> int:
                                     url.password or "",
                                     quote(url.password or "", safe=""),
                                 ),
+                                classification_enabled=settings.classification_enabled,
                             ),
                         )
             LOG.info("operation=startup result=ready")

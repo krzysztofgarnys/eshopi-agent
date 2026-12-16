@@ -188,6 +188,38 @@ configured private chat. Check the preview and reply directly with `/confirm`. T
 establishes an INBOX baseline and sends account aliases and counts for new mail. It uses
 read-only IMAP over verified implicit TLS. OAuth-only accounts require a future integration.
 
+### Classify email with AI
+
+Follow the [classification quickstart](specs/008-ai-email-classification/quickstart.md)
+to upgrade PostgreSQL and apply the worker-only grants. Review provider data controls
+before enabling the feature. Set `ESHOPI_EMAIL_CLASSIFICATION_ENABLED=true` in the
+bot and worker, then inject `ESHOPI_EMAIL_CLASSIFICATION_API_KEY` and
+`ESHOPI_EMAIL_CLASSIFICATION_MODEL` through protected worker settings.
+
+In the authorized private chat, send `Enable AI classification for shop` for an
+existing monitor. Review the content scope and alert details, then reply to the
+preview with `/confirm`. Use `Disable AI classification for shop` and confirm to
+return to count-only alerts. Important and Requires response can include validated
+AI summaries. The application stores no raw email content and expires summary text
+after 30 days. The provider, database backups and Telegram history have their own
+retention.
+
+### Classify email with AI
+
+Follow the [classification quickstart](specs/008-ai-email-classification/quickstart.md)
+to upgrade PostgreSQL and apply the worker-only grants. Review provider data controls
+before enabling the feature. Set `ESHOPI_EMAIL_CLASSIFICATION_ENABLED=true` in the
+bot and worker, then inject `ESHOPI_EMAIL_CLASSIFICATION_API_KEY` and
+`ESHOPI_EMAIL_CLASSIFICATION_MODEL` through protected worker settings.
+
+In the authorized private chat, send `Enable AI classification for shop` for an
+existing monitor. Review the content scope and alert details, then reply to the
+preview with `/confirm`. Use `Disable AI classification for shop` and confirm to
+return to count-only alerts. Important and Requires response can include validated
+AI summaries. The application stores no raw email content and expires summary text
+after 30 days. The provider, database backups and Telegram history have their own
+retention.
+
 ### Run PostgreSQL integration tests
 
 With the development Compose service running, use a fresh, separate test database, then run

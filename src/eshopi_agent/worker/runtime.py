@@ -5,8 +5,10 @@ import logging
 import os
 import signal
 import sys
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
+from time import monotonic
 from typing import Protocol, Self
 from urllib.parse import quote
 
@@ -14,13 +16,19 @@ from sqlalchemy.engine import URL
 from telegram import Bot
 
 from eshopi_agent.shared.database import database_url
-from eshopi_agent.shared.tasks import EMAIL_MONITOR, REMINDER, StoreUnavailable
+from eshopi_agent.shared.tasks import (
+    CLASSIFICATION_ENABLED,
+    EMAIL_MONITOR,
+    REMINDER,
+    StoreUnavailable,
+)
 from eshopi_agent.shared.telegram_identity import telegram_identity
 from eshopi_agent.worker.credential_crypto import (
     KEY_ENV,
     CredentialCipher,
     CredentialError,
 )
+from eshopi_agent.worker.email_classification import classification_preparation
 from eshopi_agent.worker.email_monitor import email_handler, email_preparation
 from eshopi_agent.worker.execution import (
     ExecutionStore,
@@ -30,6 +38,7 @@ from eshopi_agent.worker.execution import (
     execute_one,
     reminder_handler,
 )
+from eshopi_agent.worker.openai_email_classification import OpenAIEmailClassifier
 from eshopi_agent.worker.repository import PostgresScheduledStore
 from eshopi_agent.worker.telegram_delivery import TelegramDelivery
 
@@ -44,6 +53,9 @@ class WorkerSettings:
     url: URL = field(repr=False)
     protected: tuple[str, ...] = field(repr=False)
     credential_key: str = field(default="", repr=False)
+    classification_enabled: bool = False
+    classification_key: str = field(default="", repr=False)
+    classification_model: str = field(default="", repr=False)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Self:
@@ -57,6 +69,9 @@ class WorkerSettings:
             url,
             (token, raw_url, password, quote(password, safe="")),
             env.get(KEY_ENV, ""),
+            env.get(CLASSIFICATION_ENABLED, "").strip().lower() == "true",
+            env.get("ESHOPI_EMAIL_CLASSIFICATION_API_KEY", "").strip(),
+            env.get("ESHOPI_EMAIL_CLASSIFICATION_MODEL", "").strip(),
         )
 
 
@@ -71,9 +86,14 @@ async def run_worker(
     handlers: Mapping[str, Handler],
     stop: asyncio.Event,
     preparations: Mapping[str, Preparation] | None = None,
+    maintenance: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
+    maintenance_at = 0.0
     while not stop.is_set():
         try:
+            if maintenance is not None and monotonic() >= maintenance_at:
+                maintenance_at = monotonic() + 60
+                await maintenance()
             recovered = await store.recover(identity)
             if stop.is_set():
                 break
@@ -105,22 +125,52 @@ async def run(settings: WorkerSettings) -> None:
                 cipher = CredentialCipher(settings.credential_key)
             except CredentialError:
                 LOG.warning("operation=credential_configuration result=invalid_key")
-        # Bot initialization resolves the bot identity and never starts Telegram polling.
-        async with (
-            Bot(settings.token) as bot,
-            PostgresScheduledStore(settings.url, cipher) as store,
-        ):
+        async with AsyncExitStack() as stack:
+            classifier = None
+            if settings.classification_enabled:
+                if settings.classification_key and settings.classification_model:
+                    classifier = await stack.enter_async_context(
+                        OpenAIEmailClassifier(
+                            settings.classification_key, settings.classification_model
+                        )
+                    )
+                else:
+                    LOG.warning(
+                        "operation=classification_configuration result=unavailable"
+                    )
+            # Bot initialization resolves the bot identity and never starts Telegram polling.
+            bot = await stack.enter_async_context(Bot(settings.token))
+            store = await stack.enter_async_context(
+                PostgresScheduledStore(
+                    settings.url, cipher, classification_enabled=classifier is not None
+                )
+            )
             identity = WorkerIdentity(settings.actor, bot.id)
             sender = TelegramDelivery(bot).send
-            protected = (*settings.protected, settings.credential_key)
-            handler = reminder_handler(sender, protected)
+            protected = (
+                *settings.protected,
+                settings.credential_key,
+                settings.classification_key,
+            )
+            discovery = email_preparation(store)
+            prepare = (
+                classification_preparation(
+                    store, discovery, classifier.classify, protected
+                )
+                if classifier is not None
+                else discovery
+            )
             LOG.info("actor=%s operation=worker_start result=ready", identity.actor)
             await run_worker(
                 store,
                 identity,
-                {REMINDER: handler, EMAIL_MONITOR: email_handler(sender, protected)},
+                {
+                    REMINDER: reminder_handler(sender, protected),
+                    EMAIL_MONITOR: email_handler(sender, protected),
+                },
                 stop,
-                {EMAIL_MONITOR: email_preparation(store)},
+                {EMAIL_MONITOR: prepare},
+                store.maintain_classifications,
             )
     finally:
         for signum, callback in previous.items():

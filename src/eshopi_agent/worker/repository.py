@@ -2,6 +2,8 @@
 
 import logging
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -27,13 +29,15 @@ from eshopi_agent.shared.rows import (
 )
 from eshopi_agent.shared.scheduling import InvalidSchedule, due_slots
 from eshopi_agent.shared.tasks import (
+    CLASSIFY_AND_NOTIFY,
     EMAIL_MONITOR,
     ReminderScope,
     State,
     StoreUnavailable,
 )
-from eshopi_agent.worker import email_repository
+from eshopi_agent.worker import email_repository, email_work_repository
 from eshopi_agent.worker.credential_crypto import CredentialCipher
+from eshopi_agent.worker.email_classification import Result, Work
 from eshopi_agent.worker.email_imap import FailureKind, MailboxSnapshot
 from eshopi_agent.worker.email_repository import ReadPermit
 from eshopi_agent.worker.execution import (
@@ -68,9 +72,16 @@ def _audit(row: OccurrenceRow, action: str, result: str) -> None:
 
 
 class PostgresScheduledStore(PostgresStore):
-    def __init__(self, url: URL, cipher: CredentialCipher | None = None) -> None:
+    def __init__(
+        self,
+        url: URL,
+        cipher: CredentialCipher | None = None,
+        *,
+        classification_enabled: bool = False,
+    ) -> None:
         super().__init__(url)
         self._credential_cipher = cipher
+        self._classification_enabled = classification_enabled
 
     async def materialize(self, identity: WorkerIdentity) -> int:
         is_open = exists(
@@ -246,6 +257,13 @@ class PostgresScheduledStore(PostgresStore):
                     _audit(row, "email_authorize", Reason.SCOPE_DENIED)
                     return None
                 assert task is not None and grant is not None and account is not None
+                if (
+                    grant.action == CLASSIFY_AND_NOTIFY
+                    and not self._classification_enabled
+                ):
+                    _hold(task, grant, now, "classification_unavailable")
+                    _transition(row, "failed", now, "classification_unavailable")
+                    return None
                 return await email_repository.prepare_read(
                     session, task, account, grant, row, now, self._credential_cipher
                 )
@@ -278,6 +296,127 @@ class PostgresScheduledStore(PostgresStore):
         except SQLAlchemyError:
             # Never grant a send based on the in-memory result of an unknown commit.
             # The next permit or recovered claim consults only durable batches.
+            raise StoreUnavailable from None
+
+    @asynccontextmanager
+    async def _classification_scope(
+        self,
+        claim: Claim,
+        identity: WorkerIdentity,
+    ) -> AsyncIterator[tuple[AsyncSession, email_work_repository.WorkScope] | None]:
+        if not self._classification_enabled:
+            yield None
+            return
+        try:
+            async with self._session.begin() as session:
+                task, grant, row = await self._lock_run(
+                    session, claim.task_id, claim.occurrence_id
+                )
+                now = await database_now(session)
+                if (
+                    row is None
+                    or task is None
+                    or grant is None
+                    or grant.action != CLASSIFY_AND_NOTIFY
+                    or not self._owns(row, claim, now, "claimed")
+                ):
+                    yield None
+                    return
+                account = await self._account(session, task)
+                if not email_repository.authorized(task, grant, account, row, identity):
+                    yield None
+                    return
+                batch = await email_repository.pending_batch(session, task.id)
+                if (
+                    batch is None
+                    or batch.status != "pending"
+                    or batch.classification_grant_id != grant.id
+                    or batch.account_id != task.email_account_id
+                ):
+                    yield None
+                    return
+                yield (
+                    session,
+                    email_work_repository.WorkScope(task, grant, row, batch, now),
+                )
+        except SQLAlchemyError:
+            raise StoreUnavailable from None
+
+    async def classification_work(
+        self, claim: Claim, identity: WorkerIdentity
+    ) -> Work | None:
+        async with self._classification_scope(claim, identity) as context:
+            if context is None:
+                return None
+            session, scope = context
+            items = await email_work_repository.work_rows(session, scope.batch)
+            item = email_work_repository.find_work(items, claim, scope.now)
+            if item is None:
+                return None
+            endpoint, password = await email_repository.content_connection(
+                session,
+                scope.batch.account_id,
+                scope.occurrence,
+                self._credential_cipher,
+            )
+            assert scope.occurrence.claim_until is not None
+            budget = (scope.occurrence.claim_until - scope.now).total_seconds()
+            return Work(
+                scope.batch.id, item.uidvalidity, item.uid, endpoint, password, budget
+            )
+
+    async def begin_classification(
+        self,
+        claim: Claim,
+        identity: WorkerIdentity,
+        work: Work,
+    ) -> bool:
+        async with self._classification_scope(claim, identity) as context:
+            if context is None:
+                return False
+            session, scope = context
+            item = await email_work_repository.work_row(session, scope, work)
+            if item is None or not email_work_repository.begin(item, claim, scope.now):
+                return False
+            _audit(scope.occurrence, "classification_submit", "permitted")
+            return True
+
+    async def finish_classification(
+        self,
+        claim: Claim,
+        identity: WorkerIdentity,
+        work: Work,
+        result: Result,
+        *,
+        submitted: bool = False,
+        namespace: int | None = None,
+    ) -> None:
+        async with self._classification_scope(claim, identity) as context:
+            if context is None:
+                return
+            session, scope = context
+            item = await email_work_repository.work_row(session, scope, work)
+            if item is None or (
+                (item.status, item.attempt_token)
+                != (("submitting", claim.token) if submitted else ("pending", None))
+            ):
+                return
+            if namespace is not None:
+                await email_work_repository.namespace_changed(session, scope, namespace)
+                _audit(scope.occurrence, "classification_read", "email_namespace")
+                return
+            email_work_repository.finish(item, result, scope.now, submitted)
+            _audit(
+                scope.occurrence, "classification_result", item.reason or item.status
+            )
+
+    async def maintain_classifications(self) -> None:
+        try:
+            async with self._session.begin() as session:
+                await email_work_repository.maintain(
+                    session, await database_now(session)
+                )
+        except SQLAlchemyError:
             raise StoreUnavailable from None
 
     async def permit(
@@ -326,6 +465,10 @@ class PostgresScheduledStore(PostgresStore):
                 _audit(row, "email_authorize", Reason.SCOPE_DENIED)
                 return None
             assert task is not None and grant is not None and account is not None
+            if grant.action == CLASSIFY_AND_NOTIFY and not self._classification_enabled:
+                _hold(task, grant, now, "classification_unavailable")
+                _transition(row, "failed", now, "classification_unavailable")
+                return None
             dispatch = await email_repository.permit_send(
                 session, task, grant, account, row, claim, now
             )

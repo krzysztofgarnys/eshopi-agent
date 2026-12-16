@@ -36,4 +36,11 @@ ALTER FUNCTION public.lock_email_account(uuid) SECURITY DEFINER;
 REVOKE ALL ON FUNCTION public.lock_email_account(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.lock_email_account(uuid) TO eshopi_bot, eshopi_worker;
 
+DO $$ BEGIN
+    IF to_regclass('public.email_classifications') IS NOT NULL THEN
+        REVOKE ALL ON public.email_classifications FROM PUBLIC, eshopi_bot, eshopi_credential_operator;
+        GRANT SELECT, INSERT, UPDATE ON public.email_classifications TO eshopi_worker;
+    END IF;
+END $$;
+
 COMMIT;

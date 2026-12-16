@@ -24,6 +24,7 @@ from eshopi_agent.shared.tasks import (
     Change,
     Definition,
     EmailAccountLookup,
+    EmailClassificationControl,
     EmailTarget,
     Frequency,
     Outcome,
@@ -405,8 +406,72 @@ async def _change(
     return await store.change(scope.actor, key, args.task_id, change)
 
 
+class ClassificationArgs(BaseModel, strict=True, extra="forbid", frozen=True):
+    task_id: UUID
+    grant_id: UUID
+    email: StoredEmailTarget
+
+
+async def _prepare_classification(
+    store: TaskStore,
+    enabled: bool,
+    scope: Scope,
+    args: BaseModel,
+    text: str,
+) -> Prepared:
+    assert isinstance(args, SelectArgs)
+    alias = (args.selector or "").strip().lower()
+    verb = "enable" if enabled else "disable"
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", alias) or not re.fullmatch(
+        rf"(?:please\s+)?{verb}\s+ai\s+classification\s+for\s+{re.escape(alias)}[.!]?",
+        text.strip(),
+        re.IGNORECASE,
+    ):
+        raise ToolRejected(ToolError.CLARIFY)
+    task = await store.resolve(scope.actor, alias)
+    if isinstance(task, Outcome) or task.grant_id is None:
+        raise ToolRejected(ToolError.ACCOUNT)
+    email = task.definition.email
+    if email is None or email.alias != alias:
+        raise ToolRejected(ToolError.ACCOUNT)
+    note = (
+        "Authorize bounded INBOX subject and plain-text body for external AI processing. "
+        "Send category counts and AI summaries for Important and Requires response to this private chat."
+        if enabled
+        else "Stop AI classification. Keep read-only INBOX monitoring and count-only alerts in this private chat."
+    )
+    target = ClassificationArgs(
+        task_id=task.id,
+        grant_id=task.grant_id,
+        email=StoredEmailTarget.from_target(email),
+    )
+    return Prepared(
+        Intent(f"{verb}_email_classification", target.model_dump_json()), alias, note
+    )
+
+
+async def _set_classification(
+    store: EmailClassificationControl,
+    enabled: bool,
+    scope: Scope,
+    args: BaseModel,
+    key: str,
+) -> TaskResult:
+    assert isinstance(args, ClassificationArgs)
+    return await store.set_classification(
+        scope.actor,
+        key,
+        args.task_id,
+        args.grant_id,
+        enabled,
+        ReminderScope(scope.actor, scope.bot, scope.chat, args.email.target()),
+    )
+
+
 def registry(
-    store: TaskStore, authorize: Callable[[Scope, str], bool]
+    store: TaskStore,
+    authorize: Callable[[Scope, str], bool],
+    classification_enabled: bool = False,
 ) -> ToolExecutor[TaskResult]:
     entries: list[Tool[TaskResult]] = [
         Tool(
@@ -442,6 +507,20 @@ def registry(
                 partial(_prepare_email, store),
             )
         )
+    if isinstance(store, EmailClassificationControl):
+        for enabled, verb in ((True, "enable"), (False, "disable")):
+            if enabled and not classification_enabled:
+                continue
+            entries.append(
+                Tool(
+                    f"{verb}_email_classification",
+                    f"Propose an explicit '{verb} AI classification for <alias>' request. Pass the exact alias as selector.",
+                    SelectArgs,
+                    partial(_set_classification, store, enabled),
+                    ClassificationArgs,
+                    partial(_prepare_classification, store, enabled),
+                )
+            )
     for change in Change:
         entries.append(
             Tool(

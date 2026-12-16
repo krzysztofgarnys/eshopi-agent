@@ -31,7 +31,8 @@ already uses Telegram. The MVP serves one authorized user.
    before changing it.
 3. **Monitor email.** The application checks authorized inboxes on schedule without an active
    conversation. It preserves mailbox progress and sends count-only notices for new arrivals.
-   Future AI triage can classify mail and propose replies under separately approved policies.
+   The user can separately authorize AI classification and short summaries of important mail
+   or mail requiring a response. Reply suggestions remain a future capability.
 4. **Review and recover.** The user can see basic execution history and errors. The application
    retains task configuration and execution state across restarts. It retries transient failures
    without duplicating effects and surfaces unresolved errors. If an external action has an
@@ -44,7 +45,7 @@ already uses Telegram. The MVP serves one authorized user.
 |---|---|
 | Conversation | One authorized Telegram user. Natural-language interpretation of task instructions. |
 | Recurring tasks | Create, list, pause, resume, and delete. Persist configuration and execution state. Run on schedule across restarts. |
-| Email | Read-only monitoring of multiple securely connected inboxes and count-only alerts. AI classification and reply suggestions are future capabilities. |
+| Email | Read-only monitoring of multiple securely connected inboxes, count-only alerts, and separately authorized AI classification with limited summaries. |
 | Oversight | Explicit authorization for external actions, secure credential onboarding, and basic execution history and error reporting. |
 
 The **LLM** interprets instructions. The **application**
