@@ -13,7 +13,7 @@ GRANT SELECT, UPDATE ON public.scheduled_occurrences, public.mail_notification_b
     TO eshopi_bot;
 GRANT SELECT ON public.missed_occurrence_summaries TO eshopi_bot;
 GRANT INSERT ON public.missed_occurrence_summaries TO eshopi_bot;
-GRANT SELECT (id, alias, enabled, authorization_generation) ON public.email_accounts TO eshopi_bot;
+GRANT SELECT (id, alias, host, port, enabled, authorization_generation) ON public.email_accounts TO eshopi_bot;
 
 GRANT SELECT, INSERT, UPDATE ON public.tasks, public.reminder_delivery_grants,
     public.scheduled_occurrences, public.execution_attempts, public.missed_occurrence_summaries,

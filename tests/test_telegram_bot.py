@@ -28,10 +28,14 @@ from eshopi_agent.bot.llm import (
     TextMessage,
 )
 from eshopi_agent.bot.task_management import BAD_CONFIRMATION, TaskManagement
+from eshopi_agent.bot.task_repository import PostgresTaskStore
 from eshopi_agent.shared.tasks import (
     Change,
     Definition,
     DeliveryState,
+    EmailAccountListing,
+    EmailAccountView,
+    EmailMonitorView,
     EmailTarget,
     Frequency,
     Outcome,
@@ -341,6 +345,73 @@ def test_list_tasks_sends_all_groups_and_complete_entries(
     assert "Email monitors\n\nName: Shop watch" in listing
     assert "Delivery: held for review" in listing
     assert "List tasks after" not in listing
+
+
+@pytest.mark.parametrize("request_text", ["List email accounts", "Pokaż konta e-mail"])
+def test_email_account_inventory_is_read_only_and_splits_replies(
+    monkeypatch: pytest.MonkeyPatch, request_text: str
+) -> None:
+    bot = mock_bot(monkeypatch)
+    provider = AsyncMock(spec=FunctionProposer)
+    provider.propose.return_value = FunctionProposal("list_email_accounts", "{}")
+    store = AsyncMock(spec=PostgresTaskStore)
+    monitor = EmailMonitorView(
+        "Shop monitor",
+        Schedule(Frequency.INTERVAL, 15),
+        State.ENABLED,
+        True,
+        DeliveryState.UNAUTHORIZED,
+        True,
+    )
+    filler = tuple(
+        EmailAccountView(f"extra-{number}", "a" * 200 + ".test", 993, True, ())
+        for number in range(25)
+    )
+    store.list_email_accounts.return_value = EmailAccountListing(
+        (
+            EmailAccountView("shop", "imap.example.test", 1993, True, (monitor,)),
+            *filler,
+            EmailAccountView("unused", "disabled.example.test", 993, False, ()),
+        )
+    )
+    mode = telegram_bot.TaskMode(
+        123,
+        TaskManagement(
+            ACTOR, 123, cast(FunctionProposer, provider), cast(TaskStore, store), ()
+        ),
+    )
+
+    async def scenario() -> None:
+        await telegram_bot.handle_update(
+            bot, update(1, request_text, sender_id=9), ACTOR, task_mode=mode
+        )
+        bot.send_message.assert_not_awaited()
+        provider.propose.assert_not_awaited()
+        await telegram_bot.handle_update(
+            bot, update(2, request_text), ACTOR, task_mode=mode
+        )
+
+    asyncio.run(scenario())
+    store.list_email_accounts.assert_awaited_once_with(ReminderScope(ACTOR, 123, ACTOR))
+    for call in bot.send_message.await_args_list:
+        assert call.kwargs["chat_id"] == ACTOR
+        assert len(call.kwargs["text"].encode("utf-16-le")) // 2 <= 4096
+    assert bot.send_message.await_count > 1
+    listing = "\n".join(
+        call.kwargs["text"] for call in bot.send_message.await_args_list
+    )
+    assert "shop · imap.example.test:1993 · enabled" in listing
+    assert "Shop monitor · Every 15 min · enabled" in listing
+    assert "AI classification: on · Delivery: Reauthorization required" in listing
+    assert (
+        "unused · disabled.example.test:993 · disabled\nNo monitoring tasks." in listing
+    )
+    assert all(f"{account.alias} ·" in listing for account in filler)
+    assert "/confirm" not in listing
+    store.has_receipt.assert_not_awaited()
+    store.create.assert_not_awaited()
+    store.change.assert_not_awaited()
+    store.set_classification.assert_not_awaited()
 
 
 def test_authorized_private_replies(monkeypatch: pytest.MonkeyPatch) -> None:

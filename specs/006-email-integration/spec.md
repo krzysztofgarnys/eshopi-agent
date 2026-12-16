@@ -12,6 +12,17 @@ provisioned email accounts. Persist progress, detect duplicates, and notify thro
 
 ## User Scenarios & Testing *(mandatory)*
 
+### Account inventory
+
+The authorized user can ask to list email accounts in English or Polish. The read-only
+`list_email_accounts` tool needs no confirmation. It lists every registered alias,
+host, port, and enabled or disabled status, including accounts with no monitors. It
+lists only the requesting owner's associated monitors, with their schedules, status,
+saved AI classification mode, and effective delivery authorization. A stale grant
+generation is reported as **Reauthorization required**. Long lists are split into
+Telegram messages. The bot reads only account metadata and never selects or displays
+IMAP usernames, passwords, ciphertext, or encryption keys.
+
 ### User Story 1 - Authorize monitoring for a connected account (Priority: P1)
 
 The operator connects email accounts outside Telegram. The authorized user can then ask

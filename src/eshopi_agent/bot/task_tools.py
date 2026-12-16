@@ -23,6 +23,8 @@ from eshopi_agent.bot.tools import (
 from eshopi_agent.shared.tasks import (
     Change,
     Definition,
+    EmailAccountInventory,
+    EmailAccountListing,
     EmailAccountLookup,
     EmailClassificationControl,
     EmailTarget,
@@ -37,7 +39,7 @@ from eshopi_agent.shared.tasks import (
 
 type FrequencyValue = Literal["interval", "daily", "weekly"]
 type IntervalUnit = Literal["minute", "minutes", "hour", "hours"]
-type TaskResult = Outcome | tuple[Task, ...]
+type TaskResult = Outcome | tuple[Task, ...] | EmailAccountListing
 MAX_INT = 2**31 - 1
 INTERVAL_INSTRUCTIONS = (
     "For an interval, set frequency to interval and use a positive whole number. "
@@ -242,6 +244,13 @@ class SelectArgs(BaseModel, strict=True, extra="forbid"):
     selector: str | None
 
 
+class AmbiguousTaskChange(Exception):
+    def __init__(self, change: Change, tasks: tuple[Task, ...]) -> None:
+        super().__init__("Task name matches multiple tasks")
+        self.change = change
+        self.tasks = tasks
+
+
 class TargetArgs(BaseModel, strict=True, extra="forbid", frozen=True):
     task_id: UUID
     email: StoredEmailTarget | None = None
@@ -312,6 +321,8 @@ async def _prepare_change(
     except ValueError:
         target = selector
     task = await store.resolve(scope.actor, target)
+    if isinstance(task, tuple):
+        raise AmbiguousTaskChange(change, task)
     if isinstance(task, Outcome):
         error = (
             ToolError.MISSING if task.kind == OutcomeKind.MISSING else ToolError.CLARIFY
@@ -399,6 +410,14 @@ async def _change(
     return await store.change(scope.actor, key, args.task_id, change)
 
 
+async def _list_email_accounts(
+    store: EmailAccountInventory, scope: Scope, args: BaseModel, key: str
+) -> EmailAccountListing:
+    return await store.list_email_accounts(
+        ReminderScope(scope.actor, scope.bot, scope.chat)
+    )
+
+
 class ClassificationArgs(BaseModel, strict=True, extra="forbid", frozen=True):
     task_id: UUID
     grant_id: UUID
@@ -422,7 +441,7 @@ async def _prepare_classification(
     ):
         raise ToolRejected(ToolError.CLARIFY)
     task = await store.resolve(scope.actor, alias)
-    if isinstance(task, Outcome) or task.grant_id is None:
+    if not isinstance(task, Task) or task.grant_id is None:
         raise ToolRejected(ToolError.ACCOUNT)
     email = task.definition.email
     if email is None or email.alias != alias:
@@ -485,6 +504,17 @@ def registry(
             partial(_list, store),
         ),
     ]
+    if isinstance(store, EmailAccountInventory):
+        entries.append(
+            Tool(
+                "list_email_accounts",
+                "List all registered email accounts, including disabled accounts and those without monitors. "
+                "Use for requests such as 'List email accounts' or 'Pokaż konta e-mail'. "
+                "Takes no arguments and requires no confirmation. Never request credentials.",
+                ListArgs,
+                partial(_list_email_accounts, store),
+            )
+        )
     if isinstance(store, EmailAccountLookup):
         entries.append(
             Tool(

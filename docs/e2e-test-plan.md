@@ -120,6 +120,8 @@ SELECT p.prosecdef, pg_get_userbyid(p.proowner) AS function_owner
 FROM pg_proc AS p WHERE p.oid = 'public.lock_email_account(uuid)'::regprocedure;
 SELECT
     has_column_privilege('eshopi_bot','email_accounts','alias','SELECT') AS bot_alias,
+    has_column_privilege('eshopi_bot','email_accounts','host','SELECT') AS bot_host,
+    has_column_privilege('eshopi_bot','email_accounts','port','SELECT') AS bot_port,
     has_column_privilege('eshopi_bot','email_accounts','login','SELECT') AS bot_login,
     has_column_privilege('eshopi_bot','credential_records','ciphertext','SELECT') AS bot_ciphertext,
     has_table_privilege('eshopi_bot','credential_key_checks','SELECT') AS bot_verifier,
@@ -134,7 +136,7 @@ SELECT (SELECT count(*) FROM tasks) AS tasks,
 \q
 ```
 
-Expect `eshopi_e2e`, `eshopi_e2e_admin`, `0006_email_classification`, 13 public tables including `alembic_version`, and the security-definer function owned by `eshopi_account_lock`. Only `bot_alias`, `worker_classification`, and `operator_updates_password` are true in the privilege query. All three initial counts are zero. [Schema mappings](../src/eshopi_agent/shared/rows.py)
+Expect `eshopi_e2e`, `eshopi_e2e_admin`, `0006_email_classification`, 13 public tables including `alembic_version`, and the security-definer function owned by `eshopi_account_lock`. Only `bot_alias`, `bot_host`, `bot_port`, `worker_classification`, and `operator_updates_password` are true in the privilege query. All three initial counts are zero. [Schema mappings](../src/eshopi_agent/shared/rows.py)
 
 ## 3. Provision two accounts and check isolation
 
@@ -179,7 +181,7 @@ docker exec -it eshopi-e2e-pg18 psql -X -W -h 127.0.0.1 -U eshopi_bot -d eshopi_
 
 ```sql
 SELECT current_database(), current_user;
-SELECT alias, enabled FROM email_accounts ORDER BY alias;
+SELECT alias, host, port, enabled FROM email_accounts ORDER BY alias;
 SELECT count(*) FROM tasks;
 SELECT login FROM email_accounts WHERE FALSE;
 SELECT ciphertext FROM credential_records WHERE FALSE;
@@ -289,11 +291,41 @@ Use **Q1** from the admin SQL section before and after each mutation. Compare ta
 | `Create a reminder named E2E daily with text E2E daily reminder daily at 09:00 UTC` | Confirm. Q1 shows `daily`, `09:00`, `UTC`, and a next due time. |
 | `Create a reminder named E2E weekly with text E2E weekly reminder every Monday at 09:00 UTC` | Confirm. Q1 shows `weekly`, ISO weekday 1, `09:00`, `UTC`, and a next due time. |
 | `List tasks` after confirming the fourth task | Expect every saved task in the automatic reply or replies, with no new receipt. Verify each name, UUID, schedule, status and delivery authorization against Q1. |
-| After the email monitors exist, create another reminder named `E2E daily` with a different schedule. Include a paused task and send `List tasks`. | Expect a separate Reminders and Email monitors group, both same-name reminders with distinct UUIDs, and the paused task with its delivery state shown. Use a UUID for a later mutation. If the list spans multiple messages, all entries should appear once without a follow-up command. |
+| After the email monitors exist, create another reminder named `E2E daily` with a different schedule. Include a paused task and send `List tasks`. | Expect a separate Reminders and Email monitors group, both same-name reminders with distinct UUIDs, and the paused task with its delivery state shown. If the list spans multiple messages, all entries should appear once without a follow-up command. |
+| Send `Pause E2E daily`. Reply with the number for one schedule within five minutes, then reply directly to its preview with `/confirm`. | Check that the numbered choices contain both names, schedules, statuses, and UUIDs. Q1 stays unchanged through selection. Only the chosen UUID is paused after confirmation. Repeat and wait five minutes before selecting to verify no preview and no mutation. |
 | `Could you tell me what happens if I delete E2E interval?`, `Do not delete E2E interval`, `Pause a reminder`, and `Create a reminder named E2E invalid with text Invalid cadence every 0 minutes` | Expect no committed change and no receipt. If clarification is requested, resend the full intended instruction. |
 | Request a valid delete preview for `E2E hourly`, wait more than five minutes, and reply directly with `/confirm` | Expired approval is rejected. Q1 still shows the hourly task and no new receipt. |
 | From the second Telegram account send `Delete E2E interval` and `/confirm` | No response or task change. Q1 is unchanged. |
 | Request a fresh delete preview for `E2E hourly`, restart polling before five minutes, and try to confirm that old preview. Then send `List tasks`. | The pre-restart preview is invalid, and the same task UUIDs and definitions are still present. Q1 shows no new receipt. Previously committed proposals cannot be applied again. |
+
+### Account inventory
+
+Before creating monitors, send `List email accounts` and `Pokaż konta e-mail` from the
+authorized private chat. Expect `shop` and `support` with their hosts, ports, enabled
+status, and `No monitoring tasks.` Temporarily disable `support` with the credential
+operator command from step 10, repeat the list, and verify it still appears as disabled.
+Enable it again before creating monitors. From the second Telegram account, expect
+silence. Neither authorized list asks for confirmation or changes Q1's receipt count.
+
+After step 8, repeat the list and compare the monitor names, schedules, and status
+with Q1. After step 9 enables classification, only the classified monitor shows AI on.
+In step 10, list accounts after disabling and again after re-enabling support, before
+confirming resume. Expect **Reauthorization required** while the old grant generation
+differs from the account generation. After confirmed resume, the new matching generation
+should show authorized. Use this admin query on `eshopi_e2e` to compare the values:
+
+```sql
+SELECT a.alias, a.host, a.port, a.enabled, a.authorization_generation,
+       t.name, t.frequency, t.interval_minutes, t.state, g.action,
+       g.account_generation, g.hold_reason
+FROM email_accounts a
+LEFT JOIN tasks t ON t.email_account_id = a.id AND t.task_type = 'email_monitor'
+LEFT JOIN reminder_delivery_grants g ON g.task_id = t.id
+ORDER BY a.alias, t.name;
+```
+
+The account response must omit usernames, passwords, ciphertext, and keys. Long-list
+splitting is checked by the Telegram regression test without creating extra live accounts.
 
 ## 7. Start the Worker and verify the scheduler
 

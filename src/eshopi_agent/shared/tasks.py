@@ -90,6 +90,37 @@ class Task:
     classification: bool = False
 
 
+@dataclass(frozen=True)
+class EmailMonitorView:
+    name: str
+    schedule: Schedule
+    state: State
+    classification: bool
+    delivery: DeliveryState
+    reauthorization_required: bool
+
+
+@dataclass(frozen=True)
+class EmailAccountView:
+    alias: str
+    host: str
+    port: int
+    enabled: bool
+    monitors: tuple[EmailMonitorView, ...]
+
+
+@dataclass(frozen=True)
+class EmailAccountListing:
+    accounts: tuple[EmailAccountView, ...]
+
+
+@runtime_checkable
+class EmailAccountInventory(Protocol):
+    async def list_email_accounts(
+        self, scope: ReminderScope
+    ) -> EmailAccountListing: ...
+
+
 class Change(StrEnum):
     PAUSE = "pause_task"
     RESUME = "resume_task"
@@ -132,7 +163,9 @@ class StoreUnavailable(Exception):
 class TaskStore(Protocol):
     async def has_receipt(self, key: str) -> bool: ...
     async def list(self, owner: int) -> tuple[Task, ...]: ...
-    async def resolve(self, owner: int, selector: UUID | str) -> Task | Outcome: ...
+    async def resolve(
+        self, owner: int, selector: UUID | str
+    ) -> Task | tuple[Task, ...] | Outcome: ...
     async def create(
         self,
         owner: int,

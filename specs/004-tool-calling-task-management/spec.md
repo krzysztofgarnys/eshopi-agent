@@ -30,6 +30,10 @@ weekly reminder. Restart and list again.
 ### User Story 2 - Pause, resume, and delete an existing reminder (Priority: P1)
 
 The authorized user can review and explicitly confirm a change to an individual reminder.
+For duplicate names, the bot shows numbered matching tasks with names, schedules, and
+statuses. A number in the next task message selects one for the original operation
+within five minutes. The context is bound to the same user and chat. The selected
+task still requires the normal confirmation preview and direct `/confirm` reply.
 
 **Independent Test**: Seed two identically named reminders and one uniquely named reminder.
 Select by name or ID, inspect the preview, and verify state before and after each confirmation.
@@ -39,8 +43,9 @@ Select by name or ID, inspect the preview, and verify state before and after eac
 2. Confirming pause or resume sets the selected definition to paused or enabled,
    respectively. An already satisfied change reports the current state after confirmation.
    Confirmed deletion removes the selected definition from subsequent lists.
-3. An unknown target produces a missing-target response. An ambiguous reference prompts for
-   an exact name or ID. A target that disappears before confirmation is reported missing.
+3. An unknown target produces a missing-target response. An exact name shared by multiple
+   tasks offers numbered choices. An unclear name prompts for an exact name or ID. A task
+   that disappears before selection or confirmation is reported missing.
 
 ### User Story 3 - Confirm changes safely (Priority: P1)
 

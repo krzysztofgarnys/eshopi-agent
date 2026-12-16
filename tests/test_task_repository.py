@@ -161,8 +161,8 @@ def test_schedule_constraints_and_complete_owner_listing(
                 await store.change(owner, f"test:{uuid4()}", paused_id, Change.PAUSE)
             ).kind == OutcomeKind.UPDATED
             ambiguous = await store.resolve(owner, "STOCK")
-            assert not isinstance(ambiguous, Task)
-            assert ambiguous.kind == OutcomeKind.AMBIGUOUS
+            assert isinstance(ambiguous, tuple)
+            assert [task.id for task in ambiguous] == sorted(task_ids[:2])
             tasks = await store.list(owner)
             assert [task.id for task in tasks] == sorted(task_ids)
             assert sum(task.definition.name == "Stock" for task in tasks) == 2

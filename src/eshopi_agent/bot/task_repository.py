@@ -4,7 +4,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from uuid import UUID, uuid4
 
-from sqlalchemy import delete, exists, func, select, update
+from sqlalchemy import and_, delete, exists, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,6 +31,9 @@ from eshopi_agent.shared.tasks import (
     Change,
     Definition,
     DeliveryState,
+    EmailAccountListing,
+    EmailAccountView,
+    EmailMonitorView,
     EmailTarget,
     Outcome,
     OutcomeKind,
@@ -81,6 +84,36 @@ def _task_view(
     )
 
 
+def _monitor_view(
+    task: TaskRow,
+    grant: GrantRow | None,
+    enabled: bool,
+    generation: int,
+    scope: ReminderScope,
+) -> EmailMonitorView:
+    stale = grant is not None and grant.account_generation != generation
+    valid = (
+        grant is not None
+        and (grant.actor_id, grant.bot_id, grant.chat_id)
+        == (scope.actor, scope.bot, scope.chat)
+        and grant.email_account_id == task.email_account_id
+        and grant.action in (READ_AND_NOTIFY, CLASSIFY_AND_NOTIFY)
+    )
+    delivery = (
+        _delivery(grant)
+        if valid and enabled and not stale and task.state == State.ENABLED
+        else DeliveryState.UNAUTHORIZED
+    )
+    return EmailMonitorView(
+        task.name,
+        task.schedule(),
+        State(task.state),
+        valid and grant is not None and grant.action == CLASSIFY_AND_NOTIFY,
+        delivery,
+        stale,
+    )
+
+
 class PostgresTaskStore(PostgresStore):
     async def email_account(self, alias: str) -> EmailTarget | None:
         try:
@@ -103,6 +136,61 @@ class PostgresTaskStore(PostgresStore):
                 return await session.get(ReceiptRow, key) is not None
         except SQLAlchemyError:
             raise StoreUnavailable from None
+
+    async def list_email_accounts(self, scope: ReminderScope) -> EmailAccountListing:
+        statement = (
+            select(
+                EmailAccountRow.alias,
+                EmailAccountRow.host,
+                EmailAccountRow.port,
+                EmailAccountRow.enabled,
+                EmailAccountRow.authorization_generation,
+                TaskRow,
+                GrantRow,
+            )
+            .outerjoin(
+                TaskRow,
+                and_(
+                    TaskRow.email_account_id == EmailAccountRow.id,
+                    TaskRow.owner_id == scope.actor,
+                    TaskRow.task_type == EMAIL_MONITOR,
+                ),
+            )
+            .outerjoin(GrantRow, GrantRow.task_id == TaskRow.id)
+            .order_by(EmailAccountRow.alias, TaskRow.name, TaskRow.id)
+            .execution_options(yield_per=LIST_BATCH_SIZE)
+        )
+        accounts: dict[str, tuple[str, int, bool, list[EmailMonitorView]]] = {}
+        try:
+            async with self._session() as session:
+                rows = await session.stream(statement)
+                try:
+                    async for (
+                        alias,
+                        host,
+                        port,
+                        enabled,
+                        generation,
+                        task,
+                        grant,
+                    ) in rows:
+                        _, _, _, monitors = accounts.setdefault(
+                            alias, (host, port, enabled, [])
+                        )
+                        if task is not None:
+                            monitors.append(
+                                _monitor_view(task, grant, enabled, generation, scope)
+                            )
+                finally:
+                    await rows.close()
+        except SQLAlchemyError:
+            raise StoreUnavailable from None
+        return EmailAccountListing(
+            tuple(
+                EmailAccountView(alias, host, port, enabled, tuple(monitors))
+                for alias, (host, port, enabled, monitors) in accounts.items()
+            )
+        )
 
     async def list(self, owner: int) -> tuple[Task, ...]:
         statement = (
@@ -128,7 +216,9 @@ class PostgresTaskStore(PostgresStore):
         except SQLAlchemyError:
             raise StoreUnavailable from None
 
-    async def resolve(self, owner: int, selector: UUID | str) -> Task | Outcome:
+    async def resolve(
+        self, owner: int, selector: UUID | str
+    ) -> Task | tuple[Task, ...] | Outcome:
         statement = (
             select(TaskRow, GrantRow, EmailAccountRow, MailboxSyncRow)
             .options(ACCOUNT_METADATA)
@@ -148,14 +238,22 @@ class PostgresTaskStore(PostgresStore):
                         if row is not None
                         else Outcome(OutcomeKind.MISSING)
                     )
-                match = None
-                rows = await session.stream(statement.execution_options(yield_per=100))
-                async for row, grant, account, sync in rows:
-                    if row.name.casefold() == selector.casefold():
-                        if match is not None:
-                            return Outcome(OutcomeKind.AMBIGUOUS)
-                        match = _task_view(row, grant, account, sync)
-                return match if match is not None else Outcome(OutcomeKind.MISSING)
+                matches: list[Task] = []
+                name = selector.casefold()
+                rows = await session.stream(
+                    statement.order_by(TaskRow.id).execution_options(
+                        yield_per=LIST_BATCH_SIZE
+                    )
+                )
+                try:
+                    async for row, grant, account, sync in rows:
+                        if row.name.casefold() == name:
+                            matches.append(_task_view(row, grant, account, sync))
+                finally:
+                    await rows.close()
+                if len(matches) > 1:
+                    return tuple(matches)
+                return matches[0] if matches else Outcome(OutcomeKind.MISSING)
         except SQLAlchemyError:
             raise StoreUnavailable from None
 

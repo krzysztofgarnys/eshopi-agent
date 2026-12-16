@@ -141,6 +141,8 @@ def validate_database(
             actual = connection.exec_driver_sql(
                 """
                 SELECT has_column_privilege('public.email_accounts', 'alias', 'SELECT'),
+                       has_column_privilege('public.email_accounts', 'host', 'SELECT'),
+                       has_column_privilege('public.email_accounts', 'port', 'SELECT'),
                        has_table_privilege('public.mutation_receipts', 'SELECT'),
                        has_column_privilege('public.email_accounts', 'login', 'SELECT'),
                        has_any_column_privilege('public.credential_records', 'SELECT'),
@@ -150,6 +152,8 @@ def validate_database(
             ).one()
         expectations = (
             (True, "SELECT on public.email_accounts.alias"),
+            (True, "SELECT on public.email_accounts.host"),
+            (True, "SELECT on public.email_accounts.port"),
             (True, "SELECT on public.mutation_receipts"),
             (False, "SELECT on public.email_accounts.login"),
             (False, "SELECT on public.credential_records"),

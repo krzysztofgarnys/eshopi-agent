@@ -34,6 +34,14 @@ application distinguish missing information from complete requests. The limits a
 | `resume_task` | Same selector contract. | Show a preview; after explicit confirmation and commit, report enabled or already enabled. Otherwise clarify, report missing, or report failure. |
 | `delete_task` | Same selector contract. | Show a preview; after explicit confirmation and commit, report the removed ID. Otherwise clarify, report missing, or report failure. |
 
+If an exact name matches several owned tasks, pause, resume, and delete present
+numbered choices with each name, schedule, status, and ID. A standalone number in the next
+task message selects one task for the original operation. The application binds the
+choices to the actor, chat, bot, and original request. Choices expire five minutes after
+the request or on restart. Selection is handled locally and produces the normal
+confirmation preview for the selected task. The original request remains the idempotency
+key. The selected preview has its own five-minute confirmation window.
+
 The model receives no trusted IDs, confirmation material, prior task results, or credentials.
 A confirmation never enters the model path, and ordinary input bearing the app's reserved
 preview marker is rejected before inference.

@@ -116,8 +116,10 @@ Supply `ESHOPI_TASKS_ENABLED=true`, `ESHOPI_LLM_ENABLED=true`, `ESHOPI_DATABASE_
 through protected operator settings. Select a Responses model that supports function calling.
 Task mode sends the current ordinary request with task schemas and uses application-authored
 replies. Send `List tasks` to see all your reminders and email monitors, including paused and
-held tasks. Long lists arrive in multiple messages automatically. Use the displayed UUID
-when tasks share a name. To change one definition, review the bot's
+held tasks. Long lists arrive in multiple messages automatically. If a pause, resume,
+or delete request matches several tasks, send the number of the intended task as your
+next task message within five minutes. You can also use its displayed UUID. To change
+one definition, review the bot's
 preview and reply directly to it with `/confirm` within five minutes. Intervals use whole minutes
 or hours. Daily and weekly schedules need a local time and an explicit zone such as
 `Europe/Warsaw`. A confirmed create or resume preview explicitly authorizes scheduled
@@ -125,7 +127,9 @@ delivery to the indicated private chat. Definitions saved before scheduler suppo
 confirmed resume to enable delivery. Pause and delete revoke future delivery.
 
 If creation asks for clarification, resend the full request with the task name, reminder text,
-and schedule in one message. Task mode interprets each request independently.
+and schedule in one message. The short-lived numbered selection is available only in the
+same private chat and clears on restart. Selecting a number opens the confirmation
+preview for the original operation and exact task. Reply to that preview with `/confirm`.
 
 ### Run Feature 004 in Visual Studio Code
 
@@ -158,6 +162,19 @@ to stop it gracefully. Stop polling and all workers before changing the authoriz
 An unresolved Telegram send holds future delivery for that reminder. Review the outcome,
 then confirm resume to authorize future slots. The worker does not resend the uncertain slot.
 See the [Feature 005 smoke test](specs/005-scheduler-background-worker/quickstart.md#optional-live-smoke-test).
+
+### List registered email accounts
+
+Ask `List email accounts` or `Pokaż konta e-mail` in the authorized private Telegram chat.
+The reply includes aliases, IMAP hosts and ports, account status, and any of your monitors
+with their schedules, AI mode, and delivery status. Disabled and unmonitored accounts
+are included. A stale grant shows **Reauthorization required**. The list needs no
+confirmation and uses multiple messages when needed.
+
+For an existing deployment, have the database administrator reapply
+[`docs/credential-store-grants.sql`](docs/credential-store-grants.sql) before using the
+tool. The bot role gains column-level read access to host and port. Its access to
+usernames, credential ciphertext, and the key verifier remains denied.
 
 ### Monitor an email account
 

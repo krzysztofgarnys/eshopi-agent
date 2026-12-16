@@ -7,9 +7,12 @@ from asyncio import timeout
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from itertools import groupby
+from time import time
+from uuid import UUID
 
 from eshopi_agent.bot.conversation import MAX_TEXT_LENGTH, TOO_LONG
 from eshopi_agent.bot.llm import (
+    FunctionProposal,
     FunctionProposer,
     GenerationFailure,
     GenerationRequest,
@@ -17,13 +20,21 @@ from eshopi_agent.bot.llm import (
 )
 from eshopi_agent.bot.task_confirmation import (
     PREVIEW_MARKER,
+    TTL_SECONDS,
     Confirmation,
     Origin,
     PreviewReply,
 )
-from eshopi_agent.bot.task_tools import INTERVAL_INSTRUCTIONS, registry
+from eshopi_agent.bot.task_tools import (
+    INTERVAL_INSTRUCTIONS,
+    AmbiguousTaskChange,
+    SelectArgs,
+    registry,
+)
 from eshopi_agent.bot.tools import Prepared, Scope, ToolError, ToolRejected
 from eshopi_agent.shared.tasks import (
+    Change,
+    EmailAccountListing,
     Outcome,
     OutcomeKind,
     StoreUnavailable,
@@ -37,7 +48,9 @@ INSTRUCTIONS = (
     " negations, quoted examples, ambiguous requests, or multiple intents. Only use the declared"
     " functions. Preserve user-supplied reminder text and names. Do not invent missing fields,"
     " time zones or targets. Use null for missing or inapplicable arguments."
+    " For a clear pause, resume, or delete request, use the exact supplied name; the application checks for duplicate names."
     " Use only a user-supplied provisioned email account alias. Never request credentials."
+    " Use list_email_accounts for account inventory requests in English or Polish."
     " For unsupported schedules or requests, return no function call. "
     + INTERVAL_INSTRUCTIONS
 )
@@ -59,12 +72,24 @@ BAD_CONFIRMATION = (
 )
 STATE_NOTE = "Configuration and delivery authorization describe saved state."
 LIST_MESSAGE_LIMIT = 4096
+NO_SELECTION = "No active task selection. Send the original task request again."
 
 
 @dataclass(frozen=True)
 class TaskReply:
     text: str = field(repr=False)
     followups: tuple[str, ...] = field(default=(), repr=False)
+
+
+@dataclass(frozen=True)
+class TaskSelection:
+    origin: Origin
+    change: Change
+    task_ids: tuple[UUID, ...]
+
+    @property
+    def expires_at(self) -> int:
+        return self.origin.received_at + TTL_SECONDS
 
 
 def _wire_length(text: str) -> int:
@@ -154,6 +179,39 @@ def _render(result: Outcome) -> str:
     }[result.kind]
 
 
+def _render_email_accounts(listing: EmailAccountListing) -> tuple[str, ...]:
+    if not listing.accounts:
+        return ("No email accounts are registered.",)
+    messages: list[str] = []
+    current = "Email accounts"
+    for account in listing.accounts:
+        status = "enabled" if account.enabled else "disabled"
+        heading = f"{account.alias} · {account.host}:{account.port} · {status}"
+        entries = []
+        for monitor in account.monitors:
+            mode = "on" if monitor.classification else "off (count-only)"
+            delivery = (
+                "Reauthorization required"
+                if monitor.reauthorization_required
+                else monitor.delivery.value
+            )
+            entries.append(
+                f"Monitor: {monitor.name} · {monitor.schedule.label()} · {monitor.state.value}\n"
+                f"AI classification: {mode} · Delivery: {delivery}"
+            )
+        prefix = f"\n\n{heading}"
+        for entry in entries or ["No monitoring tasks."]:
+            candidate = f"{current}{prefix}\n{entry}"
+            if _wire_length(candidate) > LIST_MESSAGE_LIMIT:
+                messages.append(current)
+                current = f"Email accounts\n\n{heading}\n{entry}"
+            else:
+                current = candidate
+            prefix = ""
+    messages.append(current)
+    return tuple(messages)
+
+
 class TaskManagement:
     def __init__(
         self,
@@ -171,7 +229,9 @@ class TaskManagement:
         self._store = store
         self._tools = registry(store, self._allowed, classification_enabled)
         self._secrets = tuple(secret for secret in secrets if secret)
-        self._confirmation = Confirmation() if clock is None else Confirmation(clock)
+        self._clock = time if clock is None else clock
+        self._confirmation = Confirmation(self._clock)
+        self._selections: dict[Scope, TaskSelection] = {}
 
     def _allowed(self, scope: Scope, operation: str) -> bool:
         return (
@@ -202,6 +262,34 @@ class TaskManagement:
         if any(self._protected(message) for message in (text, *followups)):
             return TaskReply(UNAVAILABLE)
         return TaskReply(text, followups)
+
+    def _offer_selection(
+        self, origin: Origin, ambiguity: AmbiguousTaskChange
+    ) -> TaskReply:
+        selection = TaskSelection(
+            origin, ambiguity.change, tuple(task.id for task in ambiguity.tasks)
+        )
+        if not origin.received_at <= self._clock() < selection.expires_at:
+            return TaskReply(NO_SELECTION)
+        heading = (
+            f"Which task do you want to {selection.change.name.lower()}? "
+            "Send its number as your next message within five minutes."
+        )
+        messages: list[str] = []
+        current = heading
+        for number, task in enumerate(ambiguity.tasks, start=1):
+            entry = (
+                f"{number}. {task.definition.name} · {task.definition.schedule.label()} · "
+                f"{task.state.value} · delivery {task.delivery.value} · ID {task.id}"
+            )
+            if _wire_length(f"{current}\n{entry}") > LIST_MESSAGE_LIMIT:
+                messages.append(current)
+                current = heading
+            current += f"\n{entry}"
+        reply = self._reply(*messages, current)
+        if reply.text != UNAVAILABLE:
+            self._selections[origin.scope] = selection
+        return reply
 
     @staticmethod
     def _audit(
@@ -242,14 +330,45 @@ class TaskManagement:
         if not text.strip() or self._protected(text):
             self._audit(scope, update, "interpret", "invalid_input", key)
             return TaskReply(UNAVAILABLE)
-        request = GenerationRequest(INSTRUCTIONS, (TextMessage("user", text),))
-        try:
-            async with timeout(request.deadline_seconds):
-                proposal = await self._proposer.propose(
-                    request, self._tools.definitions()
+        now = self._clock()
+        self._selections = {
+            scope: selection
+            for scope, selection in self._selections.items()
+            if selection.expires_at > now
+        }
+        selection = self._selections.get(scope)
+        if selection is not None:
+            original_message = int(selection.origin.delivery_key.rsplit(":", 1)[-1])
+            if int(key.rsplit(":", 1)[-1]) <= original_message:
+                return TaskReply(NO_SELECTION)
+            self._selections.pop(scope)
+        if re.fullmatch(r"[0-9]+", text.strip()):
+            if (
+                selection is None
+                or not selection.origin.received_at <= origin.received_at <= now
+            ):
+                return TaskReply(NO_SELECTION)
+            number = int(text)
+            if not 1 <= number <= len(selection.task_ids):
+                return TaskReply(
+                    "That number is out of range. Send the original task request again."
                 )
-        except TimeoutError:
-            proposal = GenerationFailure.TIMEOUT
+            # Reuse the normal owner-scoped UUID preparation, with no second model call.
+            text = str(selection.task_ids[number - 1])
+            key = selection.origin.delivery_key
+            origin = Origin(scope, key, origin.received_at)
+            proposal: FunctionProposal | GenerationFailure | None = FunctionProposal(
+                selection.change.value, SelectArgs(selector=text).model_dump_json()
+            )
+        else:
+            request = GenerationRequest(INSTRUCTIONS, (TextMessage("user", text),))
+            try:
+                async with timeout(request.deadline_seconds):
+                    proposal = await self._proposer.propose(
+                        request, self._tools.definitions()
+                    )
+            except TimeoutError:
+                proposal = GenerationFailure.TIMEOUT
         if proposal is None:
             self._audit(scope, update, "interpret", "clarification_needed", key)
             return TaskReply(GUIDANCE)
@@ -287,7 +406,9 @@ class TaskManagement:
                     preview
                     or "Request a fresh preview with a shorter, complete instruction."
                 )
-            self._audit(scope, update, "list_tasks", "read", key)
+            self._audit(scope, update, proposal.name, "read", key)
+            if isinstance(result, EmailAccountListing):
+                return self._reply(*_render_email_accounts(result))
             assert isinstance(result, tuple)
             tasks = tuple(
                 sorted(
@@ -300,6 +421,11 @@ class TaskManagement:
                 )
             )
             return self._reply(*_render_listing(tasks))
+        except AmbiguousTaskChange as ambiguity:
+            self._audit(
+                scope, update, ambiguity.change.value, "selection_required", key
+            )
+            return self._offer_selection(origin, ambiguity)
         except ToolRejected as error:
             self._audit(scope, update, "interpret", error.error.value, key)
             answers = {
@@ -325,6 +451,7 @@ class TaskManagement:
         if not self._allowed(scope, "confirm"):
             self._audit(scope, update, "confirm", "denied")
             return TaskReply(BAD_CONFIRMATION)
+        self._selections.pop(scope, None)
         approval = (
             self._confirmation.verify(scope, reply) if reply is not None else None
         )

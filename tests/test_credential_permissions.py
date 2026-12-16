@@ -11,10 +11,12 @@ from eshopi_agent.shared.rows import TaskRow
 from eshopi_agent.shared.tasks import (
     Change,
     Definition,
+    DeliveryState,
     Frequency,
     OutcomeKind,
     ReminderScope,
     Schedule,
+    Task,
 )
 from eshopi_agent.worker.credential_crypto import CredentialCipher
 from eshopi_agent.worker.email_accounts import AccountConfig, PostgresEmailAccounts
@@ -66,6 +68,30 @@ def test_restricted_roles_preserve_bot_confirmation_and_deny_private_fields() ->
                     )
                     assert await accounts.set_enabled("shop", False)
                     assert await accounts.set_enabled("shop", True)
+                    for alias in ("unused", "disabled", "other-owner"):
+                        assert await accounts.provision(
+                            AccountConfig.parse(
+                                alias, f"{alias}.example.test", 1993, "sensitive-login"
+                            ),
+                            "sensitive-password",
+                            CredentialCipher(TEST_KEY),
+                        )
+                    assert await accounts.set_enabled("disabled", False)
+                    other = await bot.email_account("other-owner")
+                    assert other is not None
+                    assert (
+                        await bot.create(
+                            3,
+                            "permission-other-owner",
+                            Definition(
+                                "Other owner's monitor",
+                                "",
+                                Schedule(Frequency.INTERVAL, 1),
+                                other,
+                            ),
+                            scope=ReminderScope(3, 2, 3, other),
+                        )
+                    ).kind == OutcomeKind.CREATED
                     account = await bot.email_account("shop")
                     assert account is not None
                     scope = ReminderScope(1, 2, 1, account)
@@ -82,6 +108,25 @@ def test_restricted_roles_preserve_bot_confirmation_and_deny_private_fields() ->
                         and outcome.task_id is not None
                     )
                     assert len(await bot.list(1)) == 1
+                    listing = (await bot.list_email_accounts(scope)).accounts
+                    assert [item.alias for item in listing] == [
+                        "disabled",
+                        "other-owner",
+                        "shop",
+                        "unused",
+                    ]
+                    disabled, other_owner, shop, unused = listing
+                    assert not disabled.enabled and not disabled.monitors
+                    assert unused.enabled and not unused.monitors
+                    assert not other_owner.monitors
+                    assert (shop.host, shop.port) == ("shop.example.test", 993)
+                    (monitor,) = shop.monitors
+                    assert monitor.delivery == DeliveryState.AUTHORIZED
+                    assert not monitor.classification
+                    scoped = (
+                        await bot.list_email_accounts(ReminderScope(1, 2, 9))
+                    ).accounts
+                    assert scoped[2].monitors[0].delivery == DeliveryState.UNAUTHORIZED
                     async with scoped_store(
                         PostgresScheduledStore(url, CredentialCipher(TEST_KEY)),
                         url,
@@ -107,6 +152,30 @@ def test_restricted_roles_preserve_bot_confirmation_and_deny_private_fields() ->
                         await worker.finish_email_read(
                             claim, identity, permit, MailboxSnapshot(7, 42)
                         )
+                    current = await bot.resolve(1, outcome.task_id)
+                    assert isinstance(current, Task) and current.grant_id is not None
+                    assert (
+                        await bot.set_classification(
+                            1,
+                            "permission-enable-ai",
+                            outcome.task_id,
+                            current.grant_id,
+                            True,
+                            scope,
+                        )
+                    ).kind == OutcomeKind.UPDATED
+                    active = (
+                        (await bot.list_email_accounts(scope)).accounts[2].monitors[0]
+                    )
+                    assert active.classification
+                    assert active.delivery == DeliveryState.AUTHORIZED
+                    assert await accounts.set_enabled("shop", False)
+                    assert await accounts.set_enabled("shop", True)
+                    stale = (
+                        (await bot.list_email_accounts(scope)).accounts[2].monitors[0]
+                    )
+                    assert stale.reauthorization_required
+                    assert stale.delivery == DeliveryState.UNAUTHORIZED
                     assert (
                         await bot.change(
                             1, "permission-pause", outcome.task_id, Change.PAUSE
@@ -118,6 +187,7 @@ def test_restricted_roles_preserve_bot_confirmation_and_deny_private_fields() ->
             for query in (
                 "SELECT login FROM email_accounts",
                 "UPDATE email_accounts SET login = 'changed'",
+                "UPDATE email_accounts SET host = host, port = port",
                 "SELECT ciphertext FROM credential_records",
                 "UPDATE credential_records SET ciphertext = ciphertext",
                 "SELECT encryption_key_check FROM credential_key_checks",

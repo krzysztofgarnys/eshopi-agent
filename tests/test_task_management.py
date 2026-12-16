@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 from typing import cast
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -11,7 +12,17 @@ from eshopi_agent.bot.llm import FunctionProposal, FunctionProposer
 from eshopi_agent.bot.task_confirmation import PREVIEW_MARKER, Origin, PreviewReply
 from eshopi_agent.bot.task_management import BAD_CONFIRMATION, TaskManagement
 from eshopi_agent.bot.tools import Scope
-from eshopi_agent.shared.tasks import Outcome, OutcomeKind, State, TaskStore
+from eshopi_agent.shared.tasks import (
+    Change,
+    Definition,
+    Frequency,
+    Outcome,
+    OutcomeKind,
+    Schedule,
+    State,
+    Task,
+    TaskStore,
+)
 
 SCOPE = Scope(42, 42, 99)
 ORIGIN = Origin(SCOPE, "telegram:99:42:15", 100)
@@ -28,7 +39,9 @@ CREATION = {
 }
 
 
-def service() -> tuple[TaskManagement, AsyncMock, AsyncMock]:
+def service(
+    clock: Callable[[], float] = lambda: 120,
+) -> tuple[TaskManagement, AsyncMock, AsyncMock]:
     provider = AsyncMock(spec=FunctionProposer)
     store = AsyncMock(spec=TaskStore)
     store.has_receipt.return_value = False
@@ -39,9 +52,105 @@ def service() -> tuple[TaskManagement, AsyncMock, AsyncMock]:
         cast(FunctionProposer, provider),
         cast(TaskStore, store),
         (SECRET,),
-        clock=lambda: 120,
+        clock=clock,
     )
     return app, provider, store
+
+
+def ambiguous_tasks() -> tuple[Task, Task]:
+    return (
+        Task(
+            uuid4(),
+            Definition("Stock", "First reminder", Schedule(Frequency.INTERVAL, 5)),
+            State.ENABLED,
+        ),
+        Task(
+            uuid4(),
+            Definition("Stock", "Second reminder", Schedule(Frequency.INTERVAL, 60)),
+            State.PAUSED,
+        ),
+    )
+
+
+@pytest.mark.parametrize("change", list(Change))
+def test_numbered_selection_requires_confirmation_and_preserves_original_operation(
+    change: Change,
+) -> None:
+    app, provider, store = service()
+    tasks = ambiguous_tasks()
+    provider.propose.return_value = FunctionProposal(
+        change.value, '{"selector":"Stock"}'
+    )
+    store.resolve.side_effect = [tasks, tasks[1]]
+    store.change.return_value = Outcome(OutcomeKind.DELETED, tasks[1].id)
+
+    async def scenario() -> None:
+        choices = await app.propose(ORIGIN, f"{change.name.lower()} Stock", 1)
+        assert f"Which task do you want to {change.name.lower()}?" in choices.text
+        assert "1. Stock · Every 5 min · enabled" in choices.text
+        assert "2. Stock · Every 60 min · paused" in choices.text
+        assert PREVIEW_MARKER not in choices.text
+        for scope in (Scope(43, 42, 99), Scope(42, 43, 99), Scope(42, 42, 100)):
+            other = Origin(scope, f"telegram:{scope.bot}:{scope.chat}:16", 110)
+            assert PREVIEW_MARKER not in (await app.propose(other, "2", 2)).text
+        earlier = Origin(SCOPE, "telegram:99:42:14", 101)
+        assert PREVIEW_MARKER not in (await app.propose(earlier, "2", 3)).text
+        selection = Origin(SCOPE, "telegram:99:42:16", 110)
+        preview = await app.propose(selection, "2", 4)
+        assert PREVIEW_MARKER in preview.text
+        assert str(tasks[1].id) in preview.text
+        assert change.value in preview.text
+        assert str(tasks[0].id) not in preview.text
+        assert PREVIEW_MARKER not in (await app.propose(selection, "2", 5)).text
+        store.change.assert_not_awaited()
+        await app.confirm(SCOPE, PreviewReply(preview.text, 99, 42), 6)
+        assert store.change.await_args.args == (
+            SCOPE.actor,
+            ORIGIN.delivery_key,
+            tasks[1].id,
+            change,
+        )
+        assert store.resolve.await_args.args == (SCOPE.actor, tasks[1].id)
+
+    asyncio.run(scenario())
+    provider.propose.assert_awaited_once()
+    store.change.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "scenario", ["expired", "invalid_number", "superseded", "missing_task"]
+)
+def test_selection_rejects_stale_or_invalid_choices(scenario: str) -> None:
+    now = 120
+    app, provider, store = service(lambda: now)
+    tasks = ambiguous_tasks()
+    provider.propose.return_value = FunctionProposal(
+        "pause_task", '{"selector":"Stock"}'
+    )
+    store.resolve.side_effect = [tasks, Outcome(OutcomeKind.MISSING)]
+
+    async def exercise() -> None:
+        nonlocal now
+        await app.propose(ORIGIN, "Pause Stock", 1)
+        if scenario == "expired":
+            now = 400
+        if scenario == "superseded":
+            provider.propose.return_value = FunctionProposal("list_tasks", "{}")
+            store.list.return_value = ()
+            await app.propose(Origin(SCOPE, "telegram:99:42:16", now), "List tasks", 2)
+        selection = Origin(SCOPE, "telegram:99:42:17", now)
+        reply = await app.propose(
+            selection, "9" if scenario == "invalid_number" else "2", 3
+        )
+        assert PREVIEW_MARKER not in reply.text
+        if scenario == "missing_task":
+            assert "No reminder matched" in reply.text
+            assert store.resolve.await_args.args == (SCOPE.actor, tasks[1].id)
+        else:
+            store.resolve.assert_awaited_once()
+        store.change.assert_not_awaited()
+
+    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize(
