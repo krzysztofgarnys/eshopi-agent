@@ -12,11 +12,13 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from alembic import command
+from eshopi_agent.bot import task_repository
 from eshopi_agent.bot.task_repository import PostgresTaskStore
 from eshopi_agent.shared.database import database_url
 from eshopi_agent.shared.tasks import (
     Change,
     Definition,
+    DeliveryState,
     Frequency,
     OutcomeKind,
     Schedule,
@@ -74,8 +76,8 @@ def test_atomic_receipt_concurrent_replay_restart_and_delete(url: URL) -> None:
             )
             assert task_id is not None
         async with PostgresTaskStore(url) as store:
-            assert len((await store.list(owner, None)).tasks) == 1
-            assert not (await store.list(owner + 1, None)).tasks
+            assert len(await store.list(owner)) == 1
+            assert not await store.list(owner + 1)
             assert (
                 await store.create(owner, key, interval)
             ).kind == OutcomeKind.ALREADY_PROCESSED
@@ -111,12 +113,16 @@ def test_atomic_receipt_concurrent_replay_restart_and_delete(url: URL) -> None:
             assert (
                 await store.create(owner, key, interval)
             ).kind == OutcomeKind.ALREADY_PROCESSED
-            assert not (await store.list(owner, None)).tasks
+            assert not await store.list(owner)
 
     run(scenario())
 
 
-def test_schedule_constraints_rollback_and_pagination(url: URL) -> None:
+def test_schedule_constraints_and_complete_owner_listing(
+    url: URL, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(task_repository, "LIST_BATCH_SIZE", 2)
+
     async def scenario() -> None:
         owner = uuid4().int % (2**62) + 1
         key = f"test:{uuid4()}"
@@ -136,26 +142,37 @@ def test_schedule_constraints_rollback_and_pagination(url: URL) -> None:
                 await store.create(owner, key, invalid)
             ).kind == OutcomeKind.UNAVAILABLE
             assert not await store.has_receipt(key)
+            task_ids = []
             for identity, task in [
                 (key, daily),
                 (f"test:{uuid4()}", daily),
                 (f"test:{uuid4()}", weekly),
                 (f"test:{uuid4()}", weekly),
             ]:
-                assert (
-                    await store.create(owner, identity, task)
-                ).kind == OutcomeKind.CREATED
+                created = await store.create(owner, identity, task)
+                assert created.kind == OutcomeKind.CREATED
+                assert created.task_id is not None
+                task_ids.append(created.task_id)
+            assert (
+                await store.create(owner + 1, f"test:{uuid4()}", daily)
+            ).kind == OutcomeKind.CREATED
+            paused_id = task_ids[0]
+            assert (
+                await store.change(owner, f"test:{uuid4()}", paused_id, Change.PAUSE)
+            ).kind == OutcomeKind.UPDATED
             ambiguous = await store.resolve(owner, "STOCK")
             assert not isinstance(ambiguous, Task)
             assert ambiguous.kind == OutcomeKind.AMBIGUOUS
-            first = await store.list(owner, None)
-            assert len(first.tasks) == 3 and first.more
-            second = await store.list(owner, first.tasks[-1].id)
-            assert len(second.tasks) == 1 and not second.more
-            assert {
-                task.definition.schedule.frequency
-                for task in (*first.tasks, *second.tasks)
-            } == {Frequency.DAILY, Frequency.WEEKLY}
+            tasks = await store.list(owner)
+            assert [task.id for task in tasks] == sorted(task_ids)
+            assert sum(task.definition.name == "Stock" for task in tasks) == 2
+            paused = next(task for task in tasks if task.id == paused_id)
+            assert paused.state == State.PAUSED
+            assert paused.delivery == DeliveryState.UNAUTHORIZED
+            assert {task.definition.schedule.frequency for task in tasks} == {
+                Frequency.DAILY,
+                Frequency.WEEKLY,
+            }
 
     run(scenario())
 
@@ -183,6 +200,6 @@ def test_interrupted_commit_uses_receipt_without_claiming_unverified_success(
                 OutcomeKind.ALREADY_PROCESSED if recorded else OutcomeKind.UNCERTAIN
             )
             assert await store.has_receipt(key) is recorded
-            assert len((await store.list(owner, None)).tasks) == int(recorded)
+            assert len(await store.list(owner)) == int(recorded)
 
     run(scenario())

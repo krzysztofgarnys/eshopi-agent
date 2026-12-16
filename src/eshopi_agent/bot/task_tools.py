@@ -29,15 +29,15 @@ from eshopi_agent.shared.tasks import (
     Frequency,
     Outcome,
     OutcomeKind,
-    Page,
     ReminderScope,
     Schedule,
+    Task,
     TaskStore,
 )
 
 type FrequencyValue = Literal["interval", "daily", "weekly"]
 type IntervalUnit = Literal["minute", "minutes", "hour", "hours"]
-type TaskResult = Outcome | Page
+type TaskResult = Outcome | tuple[Task, ...]
 MAX_INT = 2**31 - 1
 INTERVAL_INSTRUCTIONS = (
     "For an interval, set frequency to interval and use a positive whole number. "
@@ -235,7 +235,7 @@ class StoredEmailMonitor(StoredSchedule, frozen=True):
 
 
 class ListArgs(BaseModel, strict=True, extra="forbid"):
-    after_id: UUID | None
+    pass
 
 
 class SelectArgs(BaseModel, strict=True, extra="forbid"):
@@ -252,12 +252,6 @@ def _literal(value: str, text: str) -> bool:
         re.search(rf"(?<!\w){re.escape(value.casefold())}(?!\w)", text.casefold())
         is not None
     )
-
-
-def _check_cursor(args: BaseModel, text: str) -> None:
-    assert isinstance(args, ListArgs)
-    if args.after_id is not None and not _literal(str(args.after_id), text):
-        raise ToolRejected(ToolError.CLARIFY)
 
 
 async def _prepare_create(scope: Scope, args: BaseModel, text: str) -> Prepared:
@@ -382,8 +376,7 @@ async def _create(
 async def _list(
     store: TaskStore, scope: Scope, args: BaseModel, key: str
 ) -> TaskResult:
-    assert isinstance(args, ListArgs)
-    return await store.list(scope.actor, args.after_id)
+    return await store.list(scope.actor)
 
 
 async def _change(
@@ -487,10 +480,9 @@ def registry(
         ),
         Tool(
             "list_tasks",
-            "List reminders and email monitors. Use null unless the message specifies a cursor UUID.",
+            "List all saved reminders and email monitors, including paused and held tasks. Takes no arguments.",
             ListArgs,
             partial(_list, store),
-            check_source=_check_cursor,
         ),
     ]
     if isinstance(store, EmailAccountLookup):

@@ -81,7 +81,7 @@ def test_restricted_roles_preserve_bot_confirmation_and_deny_private_fields() ->
                         outcome.kind == OutcomeKind.CREATED
                         and outcome.task_id is not None
                     )
-                    assert len((await bot.list(1, None)).tasks) == 1
+                    assert len(await bot.list(1)) == 1
                     async with scoped_store(
                         PostgresScheduledStore(url, CredentialCipher(TEST_KEY)),
                         url,

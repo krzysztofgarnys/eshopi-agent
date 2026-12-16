@@ -125,19 +125,13 @@ class Outcome:
     delivery: DeliveryState | None = None
 
 
-@dataclass(frozen=True)
-class Page:
-    tasks: tuple[Task, ...]
-    more: bool
-
-
 class StoreUnavailable(Exception):
     """Storage could not complete a read."""
 
 
 class TaskStore(Protocol):
     async def has_receipt(self, key: str) -> bool: ...
-    async def list(self, owner: int, after: UUID | None) -> Page: ...
+    async def list(self, owner: int) -> tuple[Task, ...]: ...
     async def resolve(self, owner: int, selector: UUID | str) -> Task | Outcome: ...
     async def create(
         self,

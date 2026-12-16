@@ -35,7 +35,7 @@ Send these examples from the configured private account. The natural-language ex
 | `Create a reminder named Stock check with text Count red mugs every 2 hours` | Preview an interval reminder. |
 | `Create a reminder named Closing with text Close the shop daily at 17:00 Europe/Warsaw` | Preview a daily reminder in the specified zone. |
 | `Create a reminder named Weekly stock with text Review stock every Monday at 09:00 Europe/Warsaw` | Preview a weekly reminder. |
-| `List tasks` | Read saved state without confirmation. If the reply includes a cursor, send `List tasks after <UUID>`. |
+| `List tasks` | Read every saved task, including paused and held tasks, without confirmation. The bot groups tasks by type and sends extra messages automatically when needed. Use the displayed UUID when names coincide. |
 | `Pause Stock check`, `Resume Stock check`, or `Delete Stock check` | Preview the requested change for one uniquely identified task. An exact UUID can resolve a name collision. |
 | `Monitor shop every minute` | Preview recurring read-only INBOX access and count-only alerts for the enabled, provisioned `shop` account. |
 | `Enable AI classification for shop` | Preview expanded access for classification and eligible summaries. Requires the bot's classification flag. |
@@ -49,7 +49,7 @@ Intervals use positive whole minutes or hours. Daily and weekly schedules requir
 | Tool | Responsibility | Confirmation |
 |---|---|---|
 | `create_task` | Save a reminder name, reminder text, and validated recurrence. | Required |
-| `list_tasks` | Read the caller's saved reminders and monitors, with an optional UUID cursor. The repository reads up to three tasks per page; the response may shorten the page to fit Telegram. | None |
+| `list_tasks` | Read all of the caller's saved reminders and monitors in bounded database batches. The bot includes the schedule, status, delivery authorization and full UUID for each task. | None |
 | `pause_task` | Pause one saved task and revoke its future delivery authorization. | Required |
 | `resume_task` | Resume a paused, held, or ungranted task under fresh authorization where needed. A paused email monitor resumes count-only. | Required |
 | `delete_task` | Delete the saved definition and revoke future execution. Durable scheduler history remains available to operators. | Required |

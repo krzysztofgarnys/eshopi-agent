@@ -6,6 +6,7 @@ import re
 from asyncio import timeout
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from itertools import groupby
 
 from eshopi_agent.bot.conversation import MAX_TEXT_LENGTH, TOO_LONG
 from eshopi_agent.bot.llm import (
@@ -20,16 +21,22 @@ from eshopi_agent.bot.task_confirmation import (
     Origin,
     PreviewReply,
 )
-from eshopi_agent.bot.task_tools import INTERVAL_INSTRUCTIONS, TaskResult, registry
+from eshopi_agent.bot.task_tools import INTERVAL_INSTRUCTIONS, registry
 from eshopi_agent.bot.tools import Prepared, Scope, ToolError, ToolRejected
-from eshopi_agent.shared.tasks import OutcomeKind, Page, StoreUnavailable, TaskStore
+from eshopi_agent.shared.tasks import (
+    Outcome,
+    OutcomeKind,
+    StoreUnavailable,
+    Task,
+    TaskStore,
+)
 
 LOG = logging.getLogger("eshopi_agent.task_management")
 INSTRUCTIONS = (
     "Interpret one private request to manage reminders or email monitors. Never propose a mutation for questions,"
     " negations, quoted examples, ambiguous requests, or multiple intents. Only use the declared"
     " functions. Preserve user-supplied reminder text and names. Do not invent missing fields,"
-    " time zones, cursors, or targets. Use null for missing or inapplicable arguments."
+    " time zones or targets. Use null for missing or inapplicable arguments."
     " Use only a user-supplied provisioned email account alias. Never request credentials."
     " For unsupported schedules or requests, return no function call. "
     + INTERVAL_INSTRUCTIONS
@@ -51,55 +58,72 @@ BAD_CONFIRMATION = (
     "That confirmation is invalid, expired, or already used. Request a fresh preview."
 )
 STATE_NOTE = "Configuration and delivery authorization describe saved state."
+LIST_MESSAGE_LIMIT = 4096
 
 
 @dataclass(frozen=True)
 class TaskReply:
     text: str = field(repr=False)
+    followups: tuple[str, ...] = field(default=(), repr=False)
 
 
 def _wire_length(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
-def _render(result: TaskResult) -> str:
-    if isinstance(result, Page):
-        if not result.tasks:
-            return f"No reminders or email monitors on this page.\n\n{STATE_NOTE}"
-        lines: list[str] = []
-        last_id = None
-        for task in result.tasks:
-            definition = task.definition
-            detail = f"Reminder: {definition.reminder_text}"
-            if definition.email is not None:
-                mode = "AI classification" if task.classification else "count-only"
-                detail = f"Email monitor: {definition.email.alias} (INBOX, {mode})"
-                hold = {
-                    "email_account_revoked": "Account authorization changed.",
-                    "email_credentials": "Check the worker credential for this account.",
-                    "email_tls": "Check the IMAP certificate and endpoint.",
-                    "email_protocol": "Check the mailbox and supported IMAP responses.",
-                    "classification_unavailable": "Check the worker classification configuration.",
-                    "email_namespace": "Confirm an inbox baseline reset to resume.",
-                    "delivery_unknown": "Review the unresolved Telegram send.",
-                    "dispatch_expired": "Review the unresolved Telegram send.",
-                    "rejected": "Review the Telegram rejection.",
-                    "retry_exhausted": "Review the Telegram retry failure.",
-                }.get(task.hold_reason or "")
-                if hold:
-                    detail += f"\nAttention: {hold}"
-            line = (
-                f"{task.id} · {task.state.value} · {definition.schedule.label()}\n"
-                f"Delivery: {task.delivery.value}\n"
-                f"Name: {definition.name}\n{detail}"
-            )
-            if _wire_length("\n\n".join([*lines, line])) > MAX_TEXT_LENGTH - 180:
-                break
-            lines.append(line)
-            last_id = task.id
-        if last_id is not None and (result.more or len(lines) < len(result.tasks)):
-            lines.append(f"To continue, send: List tasks after {last_id}")
-        return "\n\n".join([*lines, STATE_NOTE])
+def _task_entry(task: Task) -> str:
+    definition = task.definition
+    detail = f"Reminder: {definition.reminder_text}"
+    if definition.email is not None:
+        mode = "AI classification" if task.classification else "count-only"
+        detail = f"Email monitor: {definition.email.alias} (INBOX, {mode})"
+        hold = {
+            "email_account_revoked": "Account authorization changed.",
+            "email_credentials": "Check the worker credential for this account.",
+            "email_tls": "Check the IMAP certificate and endpoint.",
+            "email_protocol": "Check the mailbox and supported IMAP responses.",
+            "classification_unavailable": "Check the worker classification configuration.",
+            "email_namespace": "Confirm an inbox baseline reset to resume.",
+            "delivery_unknown": "Review the unresolved Telegram send.",
+            "dispatch_expired": "Review the unresolved Telegram send.",
+            "rejected": "Review the Telegram rejection.",
+            "retry_exhausted": "Review the Telegram retry failure.",
+        }.get(task.hold_reason or "")
+        if hold:
+            detail += f"\nAttention: {hold}"
+    return (
+        f"Name: {definition.name}\nID: {task.id}\n"
+        f"Schedule: {definition.schedule.label()}\nStatus: {task.state.value}\n"
+        f"Delivery: {task.delivery.value}\n{detail}"
+    )
+
+
+def _render_listing(tasks: tuple[Task, ...]) -> tuple[str, ...]:
+    if not tasks:
+        return (f"No reminders or email monitors.\n\n{STATE_NOTE}",)
+
+    messages: list[str] = []
+    current = ""
+    footer = f"\n\n{STATE_NOTE}"
+    for email, group in groupby(
+        tasks, key=lambda task: task.definition.email is not None
+    ):
+        heading = "Email monitors" if email else "Reminders"
+        prefix = f"{heading}\n\n"
+        for task in group:
+            entry = _task_entry(task)
+            candidate = f"{current}\n\n{prefix}{entry}" if current else prefix + entry
+            if _wire_length(candidate + footer) > LIST_MESSAGE_LIMIT:
+                messages.append(current + footer)
+                current = f"{heading}\n\n{entry}"
+            else:
+                current = candidate
+            prefix = ""
+    messages.append(current + footer)
+    return tuple(messages)
+
+
+def _render(result: Outcome) -> str:
     if result.kind in (
         OutcomeKind.CREATED,
         OutcomeKind.UPDATED,
@@ -174,8 +198,10 @@ class TaskManagement:
         except (ValueError, RecursionError):
             return True
 
-    def _reply(self, text: str) -> TaskReply:
-        return TaskReply(UNAVAILABLE if self._protected(text) else text)
+    def _reply(self, text: str, *followups: str) -> TaskReply:
+        if any(self._protected(message) for message in (text, *followups)):
+            return TaskReply(UNAVAILABLE)
+        return TaskReply(text, followups)
 
     @staticmethod
     def _audit(
@@ -262,7 +288,18 @@ class TaskManagement:
                     or "Request a fresh preview with a shorter, complete instruction."
                 )
             self._audit(scope, update, "list_tasks", "read", key)
-            return self._reply(_render(result))
+            assert isinstance(result, tuple)
+            tasks = tuple(
+                sorted(
+                    result,
+                    key=lambda task: (
+                        task.definition.email is not None,
+                        task.definition.name.casefold(),
+                        task.id,
+                    ),
+                )
+            )
+            return self._reply(*_render_listing(tasks))
         except ToolRejected as error:
             self._audit(scope, update, "interpret", error.error.value, key)
             answers = {
@@ -301,11 +338,6 @@ class TaskManagement:
         except ToolRejected as error:
             self._audit(scope, update, "execute", error.error.value, key)
             return TaskReply(BAD_CONFIRMATION)
-        self._audit(
-            scope,
-            update,
-            approval.intent.operation,
-            "read" if isinstance(result, Page) else result.kind.value,
-            key,
-        )
+        assert isinstance(result, Outcome)
+        self._audit(scope, update, approval.intent.operation, result.kind.value, key)
         return self._reply(_render(result))

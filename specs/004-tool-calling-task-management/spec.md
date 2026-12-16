@@ -20,7 +20,10 @@ weekly reminder. Restart and list again.
 1. An empty list is reported plainly. Listing needs no confirmation.
 2. A complete create request shows the exact proposed definition and asks for confirmation.
    An intervening list shows no new definition. Successful confirmation returns the stable ID
-   after saving. Subsequent lists show the ID, name, reminder text, schedule, and configured state.
+   after saving. Subsequent lists show each owned task's ID, name, reminder text or monitor
+   details, schedule, configured state, and delivery authorization. Lists include paused
+   and held tasks, group by type, and automatically use multiple Telegram messages when
+   needed. The full task ID distinguishes tasks with the same name.
 3. Restarting preserves confirmed definitions and states. Missing, invalid, ambiguous, or
    unsupported schedule details result in clarification or corrective guidance without writes.
 

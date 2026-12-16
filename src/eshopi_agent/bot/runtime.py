@@ -33,7 +33,7 @@ from eshopi_agent.bot.conversation import Conversation, LLMSettings
 from eshopi_agent.bot.openai_llm import OpenAITextGenerator
 from eshopi_agent.bot.task_confirmation import Origin, PreviewReply
 from eshopi_agent.bot.task_management import LOG as TASK_LOG
-from eshopi_agent.bot.task_management import UNAVAILABLE, TaskManagement
+from eshopi_agent.bot.task_management import UNAVAILABLE, TaskManagement, TaskReply
 from eshopi_agent.bot.task_repository import PostgresTaskStore
 from eshopi_agent.bot.tools import Scope
 from eshopi_agent.shared.database import database_url
@@ -139,7 +139,7 @@ async def _task_reply(
     actor: int,
     raw_text: str,
     correlation_id: int | str,
-) -> str:
+) -> TaskReply:
     if (
         mode.service is None
         or message.forward_origin is not None
@@ -149,17 +149,15 @@ async def _task_reply(
         or message.date.tzinfo is None
     ):
         _update_log(correlation_id, actor, "tasks", "unavailable")
-        return UNAVAILABLE
+        return TaskReply(UNAVAILABLE)
     scope = Scope(actor, message.chat.id, mode.bot_id)
     if raw_text.strip() == "/confirm":
-        return (
-            await mode.service.confirm(
-                scope, _preview_reply(message, scope), correlation_id
-            )
-        ).text
+        return await mode.service.confirm(
+            scope, _preview_reply(message, scope), correlation_id
+        )
     key = f"telegram:{mode.bot_id}:{scope.chat}:{message.message_id}"
     origin = Origin(scope, key, int(message.date.timestamp()))
-    return (await mode.service.propose(origin, raw_text, correlation_id)).text
+    return await mode.service.propose(origin, raw_text, correlation_id)
 
 
 async def handle_update(
@@ -200,34 +198,36 @@ async def handle_update(
         return
     kind: MessageKind = "start" if text == "/start" else "text"
     target = chat.id
-    reply = reply_for(kind)
+    replies: tuple[str, ...] = (reply_for(kind),)
     prepared = None
     task_reply = kind == "text" and task_mode is not None
     if kind == "text" and task_mode is not None:
         assert sender_id is not None
-        reply = await _task_reply(
+        task_result = await _task_reply(
             task_mode, message, sender_id, raw_text, correlation_id
         )
+        replies = (task_result.text, *task_result.followups)
     elif kind == "text" and conversation is not None and conversation.enabled:
         if not _same_private_target(message, target, authorized_user_id):
             _update_log(correlation_id, sender_id, "generate", "denied")
             return
         prepared = await conversation.prepare(target, raw_text)
-        reply = prepared.text
+        replies = (prepared.text,)
         _update_log(correlation_id, sender_id, "generate", prepared.outcome)
 
-    if not _same_private_target(message, target, authorized_user_id):
-        _update_log(correlation_id, sender_id, "reply", "denied")
-        return
     try:
-        if task_reply or (prepared is not None and prepared.turn is not None):
-            await bot.send_message(
-                chat_id=target,
-                text=reply,
-                link_preview_options=LinkPreviewOptions(is_disabled=True),
-            )
-        else:
-            await bot.send_message(chat_id=target, text=reply)
+        for reply in replies:
+            if not _same_private_target(message, target, authorized_user_id):
+                _update_log(correlation_id, sender_id, "reply", "denied")
+                return
+            if task_reply or (prepared is not None and prepared.turn is not None):
+                await bot.send_message(
+                    chat_id=target,
+                    text=reply,
+                    link_preview_options=LinkPreviewOptions(is_disabled=True),
+                )
+            else:
+                await bot.send_message(chat_id=target, text=reply)
     except (InvalidToken, Conflict):
         _update_log(correlation_id, sender_id, "reply", "terminal", level=logging.ERROR)
         raise

@@ -25,6 +25,7 @@ from eshopi_agent.shared.tasks import (
     EMAIL_MONITOR,
     Change,
     Definition,
+    DeliveryState,
     Frequency,
     OutcomeKind,
     ReminderScope,
@@ -231,8 +232,9 @@ def test_stale_scan_and_namespace_reset_need_current_authority(url: URL) -> None
                     changed, who, read, MailboxSnapshot(9, 60)
                 )
                 assert await worker.permit(changed, who, True) is None
-                view = await tasks.list(who.actor, None)
-                target = view.tasks[0].definition.email
+                view = await tasks.list(who.actor)
+                assert view[0].delivery == DeliveryState.HELD
+                target = view[0].definition.email
                 assert target is not None and target.reset_uidvalidity == 9
                 ordinary = await tasks.email_account(target.alias)
                 assert ordinary is not None
@@ -300,8 +302,8 @@ def test_email_retry_keeps_batch_and_uncertain_send_is_never_replayed(url: URL) 
                 assert (
                     await tasks.change(who.actor, key(), task, Change.PAUSE)
                 ).kind == OutcomeKind.UPDATED
-                view = await tasks.list(who.actor, None)
-                target = view.tasks[0].definition.email
+                view = await tasks.list(who.actor)
+                target = view[0].definition.email
                 assert target is not None
                 scope = ReminderScope(who.actor, who.bot, who.actor, target)
                 assert (

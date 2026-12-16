@@ -31,10 +31,11 @@ from eshopi_agent.bot.task_management import BAD_CONFIRMATION, TaskManagement
 from eshopi_agent.shared.tasks import (
     Change,
     Definition,
+    DeliveryState,
+    EmailTarget,
     Frequency,
     Outcome,
     OutcomeKind,
-    Page,
     ReminderScope,
     Schedule,
     State,
@@ -164,7 +165,7 @@ def test_task_mode_exact_confirmation_and_all_operations(
     )
     store.has_receipt.return_value = False
     store.create.return_value = Outcome(OutcomeKind.CREATED, task.id, task.state)
-    store.list.return_value = Page((task,), False)
+    store.list.return_value = (task,)
     store.resolve.return_value = task
     store.change.side_effect = [
         Outcome(OutcomeKind.UPDATED, task.id, State.PAUSED),
@@ -241,11 +242,9 @@ def test_task_mode_exact_confirmation_and_all_operations(
         assert store.create.await_args.kwargs["scope"] == ReminderScope(
             ACTOR, bot_id, ACTOR
         )
-        provider.propose.return_value = FunctionProposal(
-            "list_tasks", '{"after_id":null}'
-        )
+        provider.propose.return_value = FunctionProposal("list_tasks", "{}")
         assert "Stock" in await send(update(9, "List tasks"))
-        store.list.assert_awaited_once_with(ACTOR, None)
+        store.list.assert_awaited_once_with(ACTOR)
         for n, change in enumerate(Change, start=10):
             provider.propose.return_value = FunctionProposal(
                 change.value, '{"selector":"Stock"}'
@@ -273,9 +272,7 @@ def test_task_mode_exact_confirmation_and_all_operations(
             store.resolve.return_value = task
         assert provider.propose.await_count == 5
         assert store.change.await_count == 3
-        provider.propose.return_value = FunctionProposal(
-            "list_tasks", '{"after_id":null}'
-        )
+        provider.propose.return_value = FunctionProposal("list_tasks", "{}")
         sends = bot.send_message.await_count
         bot.send_message.side_effect = TimedOut
         await telegram_bot.handle_update(
@@ -284,6 +281,66 @@ def test_task_mode_exact_confirmation_and_all_operations(
         assert bot.send_message.await_count == sends + 1
 
     asyncio.run(scenario())
+
+
+def test_list_tasks_sends_all_groups_and_complete_entries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bot = mock_bot(monkeypatch)
+    provider = AsyncMock(spec=FunctionProposer)
+    provider.propose.return_value = FunctionProposal("list_tasks", "{}")
+    store = AsyncMock(spec=TaskStore)
+    schedule = Schedule(Frequency.INTERVAL, 5)
+    reminders = tuple(
+        Task(
+            uuid4(),
+            Definition("Stock", "📦" * 400, schedule),
+            State.PAUSED if index == 0 else State.ENABLED,
+            DeliveryState.UNAUTHORIZED if index == 0 else DeliveryState.AUTHORIZED,
+        )
+        for index in range(10)
+    )
+    monitor = Task(
+        uuid4(),
+        Definition("Shop watch", "", schedule, EmailTarget(uuid4(), "shop", 1)),
+        State.ENABLED,
+        DeliveryState.HELD,
+        hold_reason="email_credentials",
+    )
+    store.list.return_value = (monitor, *reminders)
+    mode = telegram_bot.TaskMode(
+        123,
+        TaskManagement(
+            ACTOR, 123, cast(FunctionProposer, provider), cast(TaskStore, store), ()
+        ),
+    )
+
+    asyncio.run(
+        telegram_bot.handle_update(bot, update(1, "List tasks"), ACTOR, task_mode=mode)
+    )
+
+    store.list.assert_awaited_once_with(ACTOR)
+    store.has_receipt.assert_not_awaited()
+    chunks = [call.kwargs["text"] for call in bot.send_message.await_args_list]
+    assert len(chunks) > 1
+    for call in bot.send_message.await_args_list:
+        assert call.kwargs["chat_id"] == ACTOR
+        assert len(call.kwargs["text"].encode("utf-16-le")) // 2 <= 4096
+    listing = "\n".join(chunks)
+    assert listing.count("Name: Stock\n") == len(reminders)
+    for task in reminders:
+        entry = f"Name: Stock\nID: {task.id}\nSchedule: Every 5 min\n"
+        assert sum(entry in chunk for chunk in chunks) == 1
+    assert (
+        f"ID: {reminders[0].id}\nSchedule: Every 5 min\nStatus: paused\nDelivery: unauthorized"
+        in listing
+    )
+    assert listing.index(f"ID: {monitor.id}") > max(
+        listing.index(f"ID: {task.id}") for task in reminders
+    )
+    assert "Email monitors\n\nName: Shop watch" in listing
+    assert "Delivery: held for review" in listing
+    assert "List tasks after" not in listing
 
 
 def test_authorized_private_replies(monkeypatch: pytest.MonkeyPatch) -> None:

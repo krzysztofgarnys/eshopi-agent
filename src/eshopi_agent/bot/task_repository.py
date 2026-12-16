@@ -34,14 +34,13 @@ from eshopi_agent.shared.tasks import (
     EmailTarget,
     Outcome,
     OutcomeKind,
-    Page,
     ReminderScope,
     State,
     StoreUnavailable,
     Task,
 )
 
-PAGE_SIZE = 3
+LIST_BATCH_SIZE = 50
 ACCOUNT_METADATA = load_only(
     EmailAccountRow.id,
     EmailAccountRow.alias,
@@ -105,7 +104,7 @@ class PostgresTaskStore(PostgresStore):
         except SQLAlchemyError:
             raise StoreUnavailable from None
 
-    async def list(self, owner: int, after: UUID | None) -> Page:
+    async def list(self, owner: int) -> tuple[Task, ...]:
         statement = (
             select(TaskRow, GrantRow, EmailAccountRow, MailboxSyncRow)
             .options(ACCOUNT_METADATA)
@@ -114,19 +113,18 @@ class PostgresTaskStore(PostgresStore):
             .outerjoin(MailboxSyncRow, MailboxSyncRow.task_id == TaskRow.id)
             .where(TaskRow.owner_id == owner)
             .order_by(TaskRow.id)
+            .execution_options(yield_per=LIST_BATCH_SIZE)
         )
-        if after is not None:
-            statement = statement.where(TaskRow.id > after)
         try:
+            tasks: list[Task] = []
             async with self._session() as session:
-                rows = (await session.execute(statement.limit(PAGE_SIZE + 1))).all()
-                return Page(
-                    tuple(
-                        _task_view(task, grant, account, sync)
-                        for task, grant, account, sync in rows[:PAGE_SIZE]
-                    ),
-                    len(rows) > PAGE_SIZE,
-                )
+                rows = await session.stream(statement)
+                try:
+                    async for task, grant, account, sync in rows:
+                        tasks.append(_task_view(task, grant, account, sync))
+                finally:
+                    await rows.close()
+            return tuple(tasks)
         except SQLAlchemyError:
             raise StoreUnavailable from None
 

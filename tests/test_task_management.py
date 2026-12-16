@@ -11,7 +11,7 @@ from eshopi_agent.bot.llm import FunctionProposal, FunctionProposer
 from eshopi_agent.bot.task_confirmation import PREVIEW_MARKER, Origin, PreviewReply
 from eshopi_agent.bot.task_management import BAD_CONFIRMATION, TaskManagement
 from eshopi_agent.bot.tools import Scope
-from eshopi_agent.shared.tasks import Outcome, OutcomeKind, Page, State, TaskStore
+from eshopi_agent.shared.tasks import Outcome, OutcomeKind, State, TaskStore
 
 SCOPE = Scope(42, 42, 99)
 ORIGIN = Origin(SCOPE, "telegram:99:42:15", 100)
@@ -125,13 +125,11 @@ def test_denial_secrets_invalid_arguments_and_read_only_list() -> None:
             provider.propose.return_value = proposal
             reply = await app.propose(ORIGIN, "Create reminder", 4)
             assert PREVIEW_MARKER not in reply.text
-        provider.propose.return_value = FunctionProposal(
-            "list_tasks", '{"after_id":null}'
-        )
-        store.list.return_value = Page((), False)
+        provider.propose.return_value = FunctionProposal("list_tasks", "{}")
+        store.list.return_value = ()
         result = await app.propose(ORIGIN, "List tasks", 5)
         assert "No reminders" in result.text
-        store.list.assert_awaited_once_with(SCOPE.actor, None)
+        store.list.assert_awaited_once_with(SCOPE.actor)
         store.create.assert_not_awaited()
         store.change.assert_not_awaited()
         store.has_receipt.assert_not_awaited()

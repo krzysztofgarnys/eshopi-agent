@@ -115,7 +115,9 @@ Supply `ESHOPI_TASKS_ENABLED=true`, `ESHOPI_LLM_ENABLED=true`, `ESHOPI_DATABASE_
 `OPENAI_API_KEY`, `OPENAI_MODEL`, `TELEGRAM_BOT_TOKEN`, and `TELEGRAM_AUTHORIZED_USER_ID`
 through protected operator settings. Select a Responses model that supports function calling.
 Task mode sends the current ordinary request with task schemas and uses application-authored
-replies. List tasks by asking in ordinary language. To change one definition, review the bot's
+replies. Send `List tasks` to see all your reminders and email monitors, including paused and
+held tasks. Long lists arrive in multiple messages automatically. Use the displayed UUID
+when tasks share a name. To change one definition, review the bot's
 preview and reply directly to it with `/confirm` within five minutes. Intervals use whole minutes
 or hours. Daily and weekly schedules need a local time and an explicit zone such as
 `Europe/Warsaw`. A confirmed create or resume preview explicitly authorizes scheduled
