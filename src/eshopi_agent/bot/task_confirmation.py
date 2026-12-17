@@ -8,9 +8,11 @@ from secrets import token_bytes
 from time import time
 from typing import Annotated
 
-from pydantic import BaseModel, Field, JsonValue, ValidationError
+from pydantic import BaseModel, Field, JsonValue
 
+from eshopi_agent.bot.smtp_email_tools import SEND
 from eshopi_agent.bot.tools import Approval, Intent, Prepared, Scope
+from eshopi_agent.shared.outbound_email import ApprovedEmail
 
 PREVIEW_MARKER = "eshopi-confirm-v1:"
 PREVIEW_HEADER = (
@@ -21,6 +23,10 @@ EMAIL_DELIVERY = "Authorize recurring read-only INBOX access and count-only aler
 DELIVERY_OPERATIONS = frozenset({"create_task", "resume_task"})
 TTL_SECONDS = 300
 MAX_PREVIEW_LENGTH = 2000
+OUTBOUND_HEADER = (
+    "Proposed email. Reply directly with /confirm within five minutes of your request."
+)
+OUTBOUND_META = "\nApproval details\n"
 type TrustedID = Annotated[int, Field(gt=0, le=2**63 - 1)]
 
 
@@ -59,6 +65,18 @@ def _delivery_text(operation: str, arguments: dict[str, JsonValue]) -> str | Non
     return RECURRING_DELIVERY if operation in DELIVERY_OPERATIONS else None
 
 
+def _render_outbound(body: PreviewBody) -> str:
+    approved = ApprovedEmail.model_validate_json(json.dumps(body.arguments))
+    sender, message = approved.sender, approved.content
+    envelope = (
+        f"{OUTBOUND_HEADER}\nFrom: {sender.alias} <{sender.from_address}>"
+        f"\nTo: {', '.join(message.recipients)}\nSubject: {message.subject}\nBody:\n"
+    )
+    metadata = body.model_dump()
+    del metadata["arguments"]["content"]["body"]
+    return f"{envelope}{message.body}{OUTBOUND_META}{json.dumps(metadata, ensure_ascii=False, separators=(',', ':'))}"
+
+
 class Confirmation:
     def __init__(self, clock: Callable[[], float] = time) -> None:
         self._clock = clock
@@ -87,7 +105,10 @@ class Confirmation:
                 original_request=origin.delivery_key,
                 expires_at=expiry,
             )
-            signed = f"{PREVIEW_HEADER}\n{body.model_dump_json(indent=2, ensure_ascii=False)}"
+            if body.operation == SEND:
+                signed = _render_outbound(body)
+            else:
+                signed = f"{PREVIEW_HEADER}\n{body.model_dump_json(indent=2, ensure_ascii=False)}"
             preview = f"{signed}\n{PREVIEW_MARKER}{self._tag(signed)}"
             if len(preview.encode("utf-16-le")) // 2 <= MAX_PREVIEW_LENGTH:
                 return preview
@@ -104,12 +125,27 @@ class Confirmation:
         try:
             if not hmac.compare_digest(self._tag(signed), tag):
                 return None
-            if not signed.startswith(f"{PREVIEW_HEADER}\n"):
+            if signed.startswith(f"{PREVIEW_HEADER}\n"):
+                body = PreviewBody.model_validate_json(
+                    signed.removeprefix(f"{PREVIEW_HEADER}\n")
+                )
+                if body.operation == SEND:
+                    return None
+            elif signed.startswith(f"{OUTBOUND_HEADER}\n"):
+                display, marker, metadata = signed.rpartition(OUTBOUND_META)
+                if not marker:
+                    return None
+                _, delimiter, message = display.partition("\nBody:\n")
+                if not delimiter:
+                    return None
+                data = json.loads(metadata)
+                data["arguments"]["content"]["body"] = message
+                body = PreviewBody.model_validate(data)
+                if body.operation != SEND or _render_outbound(body) != signed:
+                    return None
+            else:
                 return None
-            body = PreviewBody.model_validate_json(
-                signed.removeprefix(f"{PREVIEW_HEADER}\n")
-            )
-        except (ValidationError, TypeError, UnicodeError):
+        except (ValueError, KeyError, TypeError, UnicodeError):
             return None
         now = self._clock()
         expected = Scope(body.actor, body.chat, body.bot)

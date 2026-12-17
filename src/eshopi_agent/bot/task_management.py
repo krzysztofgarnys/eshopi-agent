@@ -18,6 +18,17 @@ from eshopi_agent.bot.llm import (
     GenerationRequest,
     TextMessage,
 )
+from eshopi_agent.bot.outbound_email_repository import QueueResult, StatusResult
+from eshopi_agent.bot.smtp_email_tools import GUIDANCE as SMTP_GUIDANCE
+from eshopi_agent.bot.smtp_email_tools import (
+    SEND,
+    STATUS,
+    OutboundQueue,
+    StatusArgs,
+    parse_send,
+    split_body,
+    status_reference,
+)
 from eshopi_agent.bot.task_confirmation import (
     PREVIEW_MARKER,
     TTL_SECONDS,
@@ -32,6 +43,7 @@ from eshopi_agent.bot.task_tools import (
     registry,
 )
 from eshopi_agent.bot.tools import Prepared, Scope, ToolError, ToolRejected
+from eshopi_agent.shared.outbound_email import LABELS, SAFE_REASONS
 from eshopi_agent.shared.tasks import (
     Change,
     EmailAccountListing,
@@ -217,17 +229,19 @@ class TaskManagement:
         self,
         authorized_user: int,
         bot_id: int,
-        proposer: FunctionProposer,
+        proposer: FunctionProposer | None,
         store: TaskStore,
         secrets: tuple[str, ...],
         clock: Callable[[], float] | None = None,
         classification_enabled: bool = False,
+        outbound: OutboundQueue | None = None,
     ) -> None:
         self._authorized_user = authorized_user
         self._bot_id = bot_id
         self._proposer = proposer
         self._store = store
-        self._tools = registry(store, self._allowed, classification_enabled)
+        self._tools = registry(store, self._allowed, classification_enabled, outbound)
+        self._outbound = outbound
         self._secrets = tuple(secret for secret in secrets if secret)
         self._clock = time if clock is None else clock
         self._confirmation = Confirmation(self._clock)
@@ -318,6 +332,20 @@ class TaskManagement:
             and origin.received_at > 0
         )
 
+    def _email_status(self, result: StatusResult) -> TaskReply:
+        status = result.status
+        if status is None:
+            return self._reply("No email delivery matched that reference.")
+        text = f"Email {status.id}\n{LABELS[status.state]}"
+        text += f"\nQueued at {status.created_at.isoformat()}"
+        text += f"\nUpdated at {status.updated_at.isoformat()}"
+        if status.settled_at is not None:
+            text += f"\nSettled at {status.settled_at.isoformat()}"
+        reason = SAFE_REASONS.get(status.safe_reason or "")
+        if reason:
+            text += f"\n{reason}"
+        return self._reply(text)
+
     async def propose(self, origin: Origin, text: str, update: int | str) -> TaskReply:
         scope = origin.scope
         if not self._allowed(scope, "interpret") or not self._valid_origin(origin):
@@ -342,7 +370,22 @@ class TaskManagement:
             if int(key.rsplit(":", 1)[-1]) <= original_message:
                 return TaskReply(NO_SELECTION)
             self._selections.pop(scope)
-        if re.fullmatch(r"[0-9]+", text.strip()):
+        preamble, body = split_body(text) if self._outbound else (text, None)
+        if body is not None:
+            try:
+                parse_send(text)
+            except ValueError:
+                return TaskReply(SMTP_GUIDANCE)
+        elif self._outbound and re.match(
+            r"(?i)^\s*(?:please\s+)?send\s+(?:an\s+)?email\b", text
+        ):
+            return TaskReply(SMTP_GUIDANCE)
+        reference = status_reference(text) if self._outbound else None
+        if reference is not None:
+            proposal: FunctionProposal | GenerationFailure | None = FunctionProposal(
+                STATUS, StatusArgs(job_id=reference).model_dump_json()
+            )
+        elif re.fullmatch(r"[0-9]+", text.strip()):
             if (
                 selection is None
                 or not selection.origin.received_at <= origin.received_at <= now
@@ -357,11 +400,16 @@ class TaskManagement:
             text = str(selection.task_ids[number - 1])
             key = selection.origin.delivery_key
             origin = Origin(scope, key, origin.received_at)
-            proposal: FunctionProposal | GenerationFailure | None = FunctionProposal(
+            proposal = FunctionProposal(
                 selection.change.value, SelectArgs(selector=text).model_dump_json()
             )
         else:
-            request = GenerationRequest(INSTRUCTIONS, (TextMessage("user", text),))
+            if self._proposer is None:
+                return TaskReply(UNAVAILABLE)
+            instructions = INSTRUCTIONS
+            if body is not None:
+                instructions = "Interpret one email send preamble. Use only send_email and copy its literal fields."
+            request = GenerationRequest(instructions, (TextMessage("user", preamble),))
             try:
                 async with timeout(request.deadline_seconds):
                     proposal = await self._proposer.propose(
@@ -371,10 +419,12 @@ class TaskManagement:
                 proposal = GenerationFailure.TIMEOUT
         if proposal is None:
             self._audit(scope, update, "interpret", "clarification_needed", key)
-            return TaskReply(GUIDANCE)
+            return TaskReply(SMTP_GUIDANCE if body is not None else GUIDANCE)
         if isinstance(proposal, GenerationFailure):
             self._audit(scope, update, "interpret", proposal.value, key)
             return TaskReply(UNAVAILABLE)
+        if body is not None and proposal.name != SEND:
+            return TaskReply(SMTP_GUIDANCE)
         if self._arguments_protected(proposal.arguments):
             self._audit(scope, update, "interpret", "invalid_arguments", key)
             return TaskReply(GUIDANCE)
@@ -389,7 +439,9 @@ class TaskManagement:
                 ):
                     self._audit(scope, update, "prepare", "protected_content", key)
                     return TaskReply(UNAVAILABLE)
-                if await self._store.has_receipt(key):
+                if result.intent.operation != SEND and await self._store.has_receipt(
+                    key
+                ):
                     self._audit(scope, update, "prepare", "already_processed", key)
                     return TaskReply(
                         "This request was already processed. List tasks to check the saved state."
@@ -407,6 +459,8 @@ class TaskManagement:
                     or "Request a fresh preview with a shorter, complete instruction."
                 )
             self._audit(scope, update, proposal.name, "read", key)
+            if isinstance(result, StatusResult):
+                return self._email_status(result)
             if isinstance(result, EmailAccountListing):
                 return self._reply(*_render_email_accounts(result))
             assert isinstance(result, tuple)
@@ -440,7 +494,11 @@ class TaskManagement:
                 return TaskReply(
                     "The task details could not be validated. " + SCHEDULE_GUIDANCE
                 )
-            return TaskReply(answers.get(error.error, GUIDANCE))
+            return TaskReply(
+                answers.get(
+                    error.error, SMTP_GUIDANCE if proposal.name == SEND else GUIDANCE
+                )
+            )
         except StoreUnavailable:
             self._audit(scope, update, "interpret", "unavailable", key)
             return TaskReply(UNAVAILABLE)
@@ -465,6 +523,15 @@ class TaskManagement:
         except ToolRejected as error:
             self._audit(scope, update, "execute", error.error.value, key)
             return TaskReply(BAD_CONFIRMATION)
+        if isinstance(result, QueueResult):
+            self._audit(scope, update, SEND, result.outcome, key)
+            if result.id is not None:
+                return self._reply(f"Queued email {result.id}")
+            if result.outcome == "unverified":
+                return self._reply(
+                    "Email queueing could not be verified. Review the saved operation before requesting another send."
+                )
+            return self._reply("Email could not be queued. Request a fresh preview.")
         assert isinstance(result, Outcome)
         self._audit(scope, update, approval.intent.operation, result.kind.value, key)
         return self._reply(_render(result))

@@ -233,3 +233,25 @@ No conflicts with the constitution were found in the product vision or AGENTS.md
 keeps LLM proposals separate from execution and limits external actions by authorization.
 AGENTS.md preserves specification and plan approval, applicable checks, and human review
 before merge. The open product decisions remain open in this design.
+
+## One-time SMTP submission
+
+The bot sends only the send preamble to the model. The application extracts the literal
+body, compares the proposed fields with the request, and signs the complete sender and
+message preview. Direct confirmation saves one scoped job and its temporary payload in the
+same transaction as the original Telegram mutation receipt. Status lookup reads the
+job's scope, timestamps and outcome using the restricted bot role.
+
+The Credential Operator configures a trusted TLS endpoint and an approved From address.
+Shared credentials use independent IMAP and SMTP envelopes. Explicit shared replacement
+authenticates against both endpoints before updating both envelopes and the SMTP profile
+under the account lock. Separate rotations apply to the selected protocol. Password-only
+updates preserve the existing IMAP mailbox generation and cursor.
+
+The worker claims one SMTP job per iteration alongside scheduled work. It checks the
+current account, profile and credential revisions, opens an isolated TLS connection, and
+requires positive replies for every approved recipient. A durable, fenced DATA permit
+authorizes that connection to submit once. Before a permit, interrupted work can be
+reclaimed while eligible. After the permit, a lost final response is recorded as
+uncertain. Terminal settlement deletes the live message payload and retains sanitized
+attempt history. The sender can inspect the status with the job reference.

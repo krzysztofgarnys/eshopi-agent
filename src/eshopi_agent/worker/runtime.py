@@ -39,6 +39,9 @@ from eshopi_agent.worker.execution import (
     reminder_handler,
 )
 from eshopi_agent.worker.openai_email_classification import OpenAIEmailClassifier
+from eshopi_agent.worker.outbound_email_repository import PostgresOutboundWorker
+from eshopi_agent.worker.outbound_email_service import LOG as SMTP_LOG
+from eshopi_agent.worker.outbound_email_service import OutboundEmailService
 from eshopi_agent.worker.repository import PostgresScheduledStore
 from eshopi_agent.worker.telegram_delivery import TelegramDelivery
 
@@ -87,6 +90,7 @@ async def run_worker(
     stop: asyncio.Event,
     preparations: Mapping[str, Preparation] | None = None,
     maintenance: Callable[[], Awaitable[None]] | None = None,
+    outbound: OutboundEmailService | None = None,
 ) -> None:
     maintenance_at = 0.0
     while not stop.is_set():
@@ -99,7 +103,12 @@ async def run_worker(
                 break
             materialized = await store.materialize(identity)
             executed = await execute_one(store, identity, handlers, stop, preparations)
-            if recovered or materialized or executed:
+            outbound_work = (
+                await outbound.run_one(stop)
+                if outbound and not stop.is_set()
+                else False
+            )
+            if recovered or materialized or executed or outbound_work:
                 continue
         except StoreUnavailable:
             LOG.warning(
@@ -146,6 +155,12 @@ async def run(settings: WorkerSettings) -> None:
                 )
             )
             identity = WorkerIdentity(settings.actor, bot.id)
+            outbound_store = await stack.enter_async_context(
+                PostgresOutboundWorker(settings.url)
+            )
+            outbound = OutboundEmailService(
+                outbound_store, identity.actor, identity.bot, cipher
+            )
             sender = TelegramDelivery(bot).send
             protected = (
                 *settings.protected,
@@ -171,6 +186,7 @@ async def run(settings: WorkerSettings) -> None:
                 stop,
                 {EMAIL_MONITOR: prepare},
                 store.maintain_classifications,
+                outbound,
             )
     finally:
         for signum, callback in previous.items():
@@ -185,6 +201,7 @@ def main() -> int:
             record.name
             in {
                 LOG.name,
+                SMTP_LOG.name,
                 "eshopi_agent.worker.repository",
                 "eshopi_agent.worker.execution",
                 "eshopi_agent.worker.email_repository",

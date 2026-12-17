@@ -7,6 +7,7 @@ from sqlalchemy import update
 from sqlalchemy.exc import ProgrammingError
 
 from eshopi_agent.bot.task_repository import PostgresTaskStore
+from eshopi_agent.bot.tools import Scope
 from eshopi_agent.shared.rows import TaskRow
 from eshopi_agent.shared.tasks import (
     Change,
@@ -22,9 +23,11 @@ from eshopi_agent.worker.credential_crypto import CredentialCipher
 from eshopi_agent.worker.email_accounts import AccountConfig, PostgresEmailAccounts
 from eshopi_agent.worker.email_imap import MailboxSnapshot
 from eshopi_agent.worker.execution import WorkerIdentity
+from eshopi_agent.worker.outbound_email_repository import PostgresOutboundWorker
 from eshopi_agent.worker.repository import PostgresScheduledStore
 from tests.fixtures.credential_store import TEST_KEY, scoped_store
 from tests.fixtures.email_monitoring import isolated_database
+from tests.fixtures.outbound_email import configured_queue
 from tests.test_scheduled_repository import run
 
 pytestmark = pytest.mark.postgres
@@ -182,7 +185,29 @@ def test_restricted_roles_preserve_bot_confirmation_and_deny_private_fields() ->
                         )
                     ).kind == OutcomeKind.UPDATED
 
+            async def outbound_scenario() -> None:
+                async with (
+                    configured_queue(
+                        url, roles["credential_operator"], roles["bot"]
+                    ) as (queue, email, cipher),
+                    scoped_store(
+                        PostgresOutboundWorker(url), url, roles["worker"]
+                    ) as worker,
+                ):
+                    scope = Scope(1, 1, 2)
+                    queued = await queue.enqueue(scope, "telegram:2:1:100", email)
+                    assert queued.id is not None
+                    assert (await queue.status(scope, queued.id)).status is not None
+                    claim = await worker.claim(1, 2)
+                    assert claim is not None
+                    assert await worker.prepare(claim, cipher) is not None
+                    assert await worker.permit(claim)
+                    assert await worker.finish(claim, "accepted", permitted=True)
+                    status = (await queue.status(scope, queued.id)).status
+                    assert status is not None and status.state == "accepted"
+
             run(scenario())
+            run(outbound_scenario())
             # Every attempt uses a new savepoint so a denial cannot mask another permission.
             for query in (
                 "SELECT login FROM email_accounts",
@@ -192,6 +217,12 @@ def test_restricted_roles_preserve_bot_confirmation_and_deny_private_fields() ->
                 "UPDATE credential_records SET ciphertext = ciphertext",
                 "SELECT encryption_key_check FROM credential_key_checks",
                 "SELECT summary FROM email_classifications",
+                "SELECT login FROM email_smtp_profiles",
+                "SELECT host FROM email_smtp_profiles",
+                "SELECT subject FROM outbound_email_payloads",
+                "SELECT phase FROM outbound_email_attempts",
+                "UPDATE email_smtp_profiles SET enabled = false",
+                "UPDATE outbound_email_jobs SET state = 'accepted'",
             ):
                 with pytest.raises(ProgrammingError), connection.begin_nested():
                     connection.exec_driver_sql(f"SET LOCAL ROLE {roles['bot']}")
@@ -206,6 +237,11 @@ def test_restricted_roles_preserve_bot_confirmation_and_deny_private_fields() ->
                     f"SET LOCAL ROLE {roles['credential_operator']}"
                 )
                 connection.exec_driver_sql("SELECT summary FROM email_classifications")
+            with pytest.raises(ProgrammingError), connection.begin_nested():
+                connection.exec_driver_sql(
+                    f"SET LOCAL ROLE {roles['credential_operator']}"
+                )
+                connection.exec_driver_sql("SELECT body FROM outbound_email_payloads")
             with pytest.raises(ProgrammingError), connection.begin_nested():
                 connection.exec_driver_sql(f"SET LOCAL ROLE {roles['worker']}")
                 connection.exec_driver_sql("UPDATE email_accounts SET id = id")

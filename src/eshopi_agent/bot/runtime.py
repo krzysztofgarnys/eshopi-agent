@@ -31,6 +31,7 @@ from eshopi_agent.bot.communication import (
 )
 from eshopi_agent.bot.conversation import Conversation, LLMSettings
 from eshopi_agent.bot.openai_llm import OpenAITextGenerator
+from eshopi_agent.bot.outbound_email_repository import PostgresOutboundQueue
 from eshopi_agent.bot.task_confirmation import Origin, PreviewReply
 from eshopi_agent.bot.task_management import LOG as TASK_LOG
 from eshopi_agent.bot.task_management import UNAVAILABLE, TaskManagement, TaskReply
@@ -306,25 +307,28 @@ async def run(settings: BotSettings) -> int:
                         "operation=tasks_startup result=invalid_database_configuration"
                     )
                 else:
-                    if provider is not None:
-                        store = await stack.enter_async_context(PostgresTaskStore(url))
-                        task_mode = TaskMode(
+                    store = await stack.enter_async_context(PostgresTaskStore(url))
+                    outbound = await stack.enter_async_context(
+                        PostgresOutboundQueue(url)
+                    )
+                    task_mode = TaskMode(
+                        bot.id,
+                        TaskManagement(
+                            settings.authorized_user_id,
                             bot.id,
-                            TaskManagement(
-                                settings.authorized_user_id,
-                                bot.id,
-                                provider,
-                                store,
-                                (
-                                    settings.token,
-                                    settings.llm.api_key,
-                                    settings.tasks_database,
-                                    url.password or "",
-                                    quote(url.password or "", safe=""),
-                                ),
-                                classification_enabled=settings.classification_enabled,
+                            provider,
+                            store,
+                            (
+                                settings.token,
+                                settings.llm.api_key,
+                                settings.tasks_database,
+                                url.password or "",
+                                quote(url.password or "", safe=""),
                             ),
-                        )
+                            classification_enabled=settings.classification_enabled,
+                            outbound=outbound,
+                        ),
+                    )
             LOG.info("operation=startup result=ready")
             operation = "poll"
             await _poll(bot, settings.authorized_user_id, conversation, task_mode)
