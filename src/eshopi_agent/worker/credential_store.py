@@ -58,7 +58,14 @@ async def save_password(
     password: str,
     *,
     expected_revision: int | None = None,
+    previous_binding: Binding | None = None,
 ) -> bool:
+    if previous_binding is not None and (
+        previous_binding.integration != binding.integration
+        or previous_binding.account_id != binding.account_id
+        or expected_revision is None
+    ):
+        raise CredentialError("credential_conflict")
     await verify_key(session, cipher, initialize=True)
     revision = 1 if expected_revision is None else expected_revision + 1
     values = dict(
@@ -84,7 +91,10 @@ async def save_password(
     if existing is None or existing.revision != expected_revision:
         return False
     cipher.decrypt(
-        binding, existing.envelope_version, existing.revision, existing.ciphertext
+        previous_binding or binding,
+        existing.envelope_version,
+        existing.revision,
+        existing.ciphertext,
     )
     update_statement = (
         update(CredentialRow)

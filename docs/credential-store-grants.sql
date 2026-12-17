@@ -1,4 +1,4 @@
--- Apply as a PostgreSQL administrator after migration 0004_credential_store.
+-- Apply as a PostgreSQL administrator after the applicable migration. Reapply after 0007_smtp_email_sending.
 -- Create the four dedicated roles in the quickstart before applying this file.
 -- This example targets the public application schema. Use the same schema consistently.
 BEGIN;
@@ -40,6 +40,30 @@ DO $$ BEGIN
     IF to_regclass('public.email_classifications') IS NOT NULL THEN
         REVOKE ALL ON public.email_classifications FROM PUBLIC, eshopi_bot, eshopi_credential_operator;
         GRANT SELECT, INSERT, UPDATE ON public.email_classifications TO eshopi_worker;
+    END IF;
+END $$;
+
+DO $$ BEGIN
+    IF to_regclass('public.email_smtp_profiles') IS NOT NULL THEN
+        REVOKE ALL ON public.email_smtp_profiles, public.outbound_email_jobs,
+            public.outbound_email_payloads, public.outbound_email_attempts
+            FROM PUBLIC, eshopi_bot, eshopi_worker, eshopi_credential_operator;
+        GRANT SELECT (account_id, from_address, enabled, revision, credential_revision)
+            ON public.email_smtp_profiles TO eshopi_bot;
+        GRANT SELECT (id, receipt_key, actor_id, chat_id, bot_id, state, safe_reason,
+            created_at, updated_at, settled_at) ON public.outbound_email_jobs TO eshopi_bot;
+        GRANT INSERT (id, receipt_key, actor_id, chat_id, bot_id, account_id,
+            account_generation, profile_revision, credential_revision, state, created_at,
+            eligible_until, updated_at) ON public.outbound_email_jobs TO eshopi_bot;
+        GRANT INSERT (job_id, from_address, recipients, subject, body)
+            ON public.outbound_email_payloads TO eshopi_bot;
+        GRANT SELECT ON public.email_smtp_profiles TO eshopi_worker;
+        GRANT SELECT, DELETE ON public.outbound_email_payloads TO eshopi_worker;
+        GRANT SELECT ON public.outbound_email_jobs TO eshopi_worker;
+        GRANT UPDATE (state, safe_reason, updated_at, settled_at, claim_token, lease_until)
+            ON public.outbound_email_jobs TO eshopi_worker;
+        GRANT SELECT, INSERT, UPDATE ON public.outbound_email_attempts TO eshopi_worker;
+        GRANT SELECT, INSERT, UPDATE ON public.email_smtp_profiles TO eshopi_credential_operator;
     END IF;
 END $$;
 

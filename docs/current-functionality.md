@@ -91,6 +91,19 @@ The scheduler handles time, identity, claims, authorization and outcomes. Worker
 
 **Disabling classification.** A confirmed disable supersedes the classification grant and leaves the task, recurrence, account, and mailbox progress in place. Pending work under the superseded grant cannot proceed under the replacement. Settled outcomes and summaries remain under the normal retention policy. Turning off the worker's deployment flag leaves the grant in place and can hold a classified monitor with `classification_unavailable`. Use the confirmed Telegram operation to return the monitor to count-only. Pausing, deleting, or disabling an account revokes relevant future activity. Resuming a paused monitor starts with count-only authorization. [Task repository](../src/eshopi_agent/bot/task_repository.py) · [Worker repository](../src/eshopi_agent/worker/repository.py) · [Classification contract](../specs/008-ai-email-classification/contracts/classification.md)
 
+## One-time outbound email
+
+An authorized private Telegram user can review and confirm a one-time plain-text email
+from a configured SMTP account, then check its status by job reference. The worker
+submits independently of Telegram polling. SMTP acceptance, definitive failure, expiry,
+authorization changes and uncertain outcomes are recorded as distinct statuses.
+
+The Credential Operator can choose shared or separate IMAP and SMTP credentials and
+verify the configured endpoint without sending mail. Shared passwords use the explicit
+`replace-shared-password` command, which validates both endpoints before updating both
+bindings. Existing IMAP-only accounts continue to use `replace-password`. See the
+[SMTP setup and usage instructions](../README.md#send-a-one-time-email-from-telegram).
+
 ## Database inventory
 
 | Entity | Responsibility |
@@ -109,7 +122,7 @@ The scheduler handles time, identity, claims, authorization and outcomes. Worker
 | `email_classifications` | Worker-only per-message work and outcome rows linked to a batch and grant, including category, reason, and optional summary and expiry. |
 | `alembic_version` | Alembic's installed schema revision marker. |
 
-The migration chain adds task management (`0001`), scheduler history and grants (`0002`), email monitoring (`0003`), credential storage and cutover (`0004`, `0005`), then classification (`0006_email_classification`, current head). [SQLAlchemy schema](../src/eshopi_agent/shared/rows.py) · [Migration files](../alembic/versions)
+The migration chain adds task management (`0001`), scheduler history and grants (`0002`), email monitoring (`0003`), credential storage and cutover (`0004`, `0005`), classification (`0006_email_classification`), and SMTP submission (`0007_smtp_email_sending`, current head). [SQLAlchemy schema](../src/eshopi_agent/shared/rows.py) · [Migration files](../alembic/versions)
 
 ## Security and credentials
 
@@ -140,7 +153,7 @@ uv run --locked alembic upgrade head
 uv run --locked alembic current
 ```
 
-For IMAP or classification, create the dedicated roles and apply `docs/credential-store-grants.sql` as an administrator after migrations. Expect `0006_email_classification (head)`. Follow the two-stage credential cutover instructions for a legacy database with existing accounts. [README database setup](../README.md#start-postgresql-and-enable-task-management) · [Credential quickstart](../specs/007-secure-credential-store/quickstart.md) · [Classification quickstart](../specs/008-ai-email-classification/quickstart.md)
+For IMAP, classification, or SMTP, create the dedicated roles and apply `docs/credential-store-grants.sql` as an administrator after migrations. Expect `0007_smtp_email_sending (head)`. Follow the two-stage credential cutover instructions for a legacy database with existing accounts. [README database setup](../README.md#start-postgresql-and-enable-task-management) · [Credential quickstart](../specs/007-secure-credential-store/quickstart.md) · [Classification quickstart](../specs/008-ai-email-classification/quickstart.md)
 
 On Windows, run `.\scripts\setup.ps1` once. It saves nonsecret settings separately per component and reuses protected CLIXML secrets under `%LOCALAPPDATA%\eshopi-agent\launch`. The two role-specific database URLs are protected separately. The worker can import the original Feature 007 key from its configured protected file. Start each process in a separate PowerShell terminal, including integrated terminals in VS Code:
 
@@ -182,6 +195,7 @@ On the merged baseline, the default suite was rerun for this inventory and passe
 | 006 Email integration | Both accounts registered, new mail alerts received, no repeated notifications after the observed restart, new mail detected afterward, and scoped pause, resume and delete. | Live read-flag comparison, detailed confirmation behavior, verified suppression of baseline mail and exact alert content, and PostgreSQL delivery status evidence. [Feature 006 results](../specs/006-email-integration/quickstart.md#live-smoke-test-record) |
 | 007 Credential store | Migrations and roles, encrypted password storage and monitoring, Telegram delivery, both bot permission probes denied, worker restart, and continued monitoring after replacing the password with the same value. | Replacement with a changed provider password, duplicates after the Feature 007 restart, incorrect/missing key handling live, isolated backup recovery, and legacy cutover drill. [Feature 007 results](../specs/007-secure-credential-store/quickstart.md#manual-smoke-tests) |
 | 008 Classification | Fixture-based and database verification are recorded. | Live IMAP–model–Telegram classification and summary delivery and the configured-model accuracy and summary pilot remain pending. [Feature 008 results](../specs/008-ai-email-classification/quickstart.md#verification-record) |
+| 009 SMTP sending | Authentication-only verification reported for both accounts. PostgreSQL confirms acceptance in both TLS modes, revocation before DATA, terminal cleanup and later IMAP cursor progress. | End-recipient receipt and exact content, live Telegram status and denial checks, and credential rotation walkthroughs. [Feature 009 results](../specs/009-smtp-email-sending/quickstart.md#verification-record) |
 
 ## Remaining limitations
 

@@ -1,4 +1,4 @@
-"""Operator-only provisioning for immutable IMAP identities."""
+"""Operator-only provisioning and verification for IMAP and SMTP accounts."""
 
 import argparse
 import asyncio
@@ -11,12 +11,14 @@ from dataclasses import dataclass, field
 from getpass import GetPassWarning, getpass
 from uuid import UUID, uuid4
 
-from sqlalchemy import ColumnElement, select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from eshopi_agent.shared.database import PostgresStore, database_url
-from eshopi_agent.shared.rows import CredentialRow, EmailAccountRow
+from eshopi_agent.shared.outbound_email import mailbox
+from eshopi_agent.shared.rows import CredentialRow, EmailAccountRow, SmtpProfileRow
 from eshopi_agent.worker.credential_crypto import (
     KEY_ENV,
     Binding,
@@ -24,6 +26,18 @@ from eshopi_agent.worker.credential_crypto import (
     CredentialError,
 )
 from eshopi_agent.worker.credential_store import save_password, verify_key
+from eshopi_agent.worker.smtp_profiles import (
+    SHARED_REPLACEMENT,
+    PostgresSmtpProfiles,
+    SmtpSettings,
+    account_selector,
+)
+from eshopi_agent.worker.smtp_transport import (
+    SmtpEndpoint,
+    SmtpFailure,
+    verify_imap,
+    verify_smtp,
+)
 
 INTEGRATION = "imap"
 
@@ -65,6 +79,7 @@ class AccountConfig:
 class PasswordTarget:
     binding: Binding
     revision: int | None
+    shared: bool = False
 
 
 class PostgresEmailAccounts(PostgresStore):
@@ -119,7 +134,9 @@ class PostgresEmailAccounts(PostgresStore):
             if row is None:
                 return None
             return PasswordTarget(
-                Binding(INTEGRATION, row.id, row.host, row.port), row.revision
+                Binding(INTEGRATION, row.id, row.host, row.port),
+                row.revision,
+                await _uses_shared_password(session, row.id),
             )
 
     async def set_password(
@@ -142,6 +159,8 @@ class PostgresEmailAccounts(PostgresStore):
                 login,
             ):
                 return False
+            if await _uses_shared_password(session, binding.account_id):
+                raise CredentialError(SHARED_REPLACEMENT)
             return await save_password(
                 session, cipher, binding, password, expected_revision=target.revision
             )
@@ -161,11 +180,16 @@ class PostgresEmailAccounts(PostgresStore):
             return True
 
 
-def account_selector(target: str) -> ColumnElement[bool]:
-    try:
-        return EmailAccountRow.id == UUID(target)
-    except ValueError:
-        return EmailAccountRow.alias == target.strip().lower()
+async def _uses_shared_password(session: AsyncSession, account_id: UUID) -> bool:
+    # Legacy credential import runs before cutover, when SMTP profiles do not exist.
+    if await session.scalar(select(func.to_regclass("email_smtp_profiles"))) is None:
+        return False
+    mode = await session.scalar(
+        select(SmtpProfileRow.credential_mode).where(
+            SmtpProfileRow.account_id == account_id
+        )
+    )
+    return mode == "shared"
 
 
 def protected_input(prompt: str) -> str:
@@ -174,8 +198,90 @@ def protected_input(prompt: str) -> str:
         return getpass(prompt)
 
 
+async def run_smtp_command(
+    store: PostgresSmtpProfiles, args: argparse.Namespace
+) -> str:
+    if args.action == "disable-smtp":
+        await store.disable(args.target)
+        return "saved"
+    snapshot = await store.snapshot(args.target)
+    if snapshot is None:
+        return "missing_account"
+    settings = snapshot.settings
+    if args.action != "configure-smtp" and settings is None:
+        return "missing_smtp_profile"
+    if (
+        args.action == "replace-smtp-password"
+        and settings
+        and settings.credential_mode == "shared"
+    ):
+        return SHARED_REPLACEMENT
+    if (
+        args.action == "replace-shared-password"
+        and settings
+        and settings.credential_mode != "shared"
+    ):
+        return "account_uses_separate_credentials"
+    cipher = CredentialCipher(os.environ.get(KEY_ENV, ""))
+    if args.action == "configure-smtp":
+        shared = args.credential_mode == "shared"
+        login = (
+            snapshot.imap_login if shared else protected_input("Exact SMTP username: ")
+        )
+        config = AccountConfig.parse("smtp", args.host, args.port, login)
+        settings = SmtpSettings(
+            SmtpEndpoint(config.host, config.port, args.tls, config.login),
+            mailbox(args.from_address),
+            args.credential_mode,
+            True,
+        )
+        password = (
+            await store.password(snapshot, snapshot.imap_binding, cipher)
+            if shared
+            else protected_input("SMTP password: ")
+        )
+    else:
+        assert settings is not None
+        shared = args.action == "replace-shared-password"
+        if args.action == "verify-smtp":
+            binding = snapshot.smtp_binding
+            assert binding is not None
+            password = await store.password(snapshot, binding, cipher)
+        else:
+            password = protected_input(
+                "New shared password: " if shared else "New SMTP password: "
+            )
+    if shared:
+        await verify_imap(
+            snapshot.imap_binding.host,
+            snapshot.imap_binding.port,
+            snapshot.imap_login,
+            password,
+        )
+    await verify_smtp(settings.endpoint, password)
+    if args.action == "verify-smtp":
+        return "verified"
+    await store.save(
+        snapshot,
+        settings,
+        password,
+        cipher,
+        replace_shared=args.action == "replace-shared-password",
+    )
+    return "saved"
+
+
 async def run_command(args: argparse.Namespace) -> str:
     url = database_url(os.environ.get("ESHOPI_DATABASE_URL", ""))
+    if args.action in {
+        "configure-smtp",
+        "verify-smtp",
+        "replace-smtp-password",
+        "replace-shared-password",
+        "disable-smtp",
+    }:
+        async with PostgresSmtpProfiles(url) as smtp:
+            return await run_smtp_command(smtp, args)
     async with PostgresEmailAccounts(url) as store:
         if args.action in {"disable", "enable"}:
             return (
@@ -183,8 +289,8 @@ async def run_command(args: argparse.Namespace) -> str:
                 if await store.set_enabled(args.target, args.action == "enable")
                 else "missing_account"
             )
-        cipher = CredentialCipher(os.environ.get(KEY_ENV, ""))
         if args.action == "provision":
+            cipher = CredentialCipher(os.environ.get(KEY_ENV, ""))
             config = AccountConfig.parse(
                 args.target,
                 args.host,
@@ -200,8 +306,11 @@ async def run_command(args: argparse.Namespace) -> str:
         target = await store.password_target(args.target)
         if target is None:
             return "missing_account"
+        if target.shared:
+            return SHARED_REPLACEMENT
         if target.revision is None:
             return "missing_credential"
+        cipher = CredentialCipher(os.environ.get(KEY_ENV, ""))
         login = protected_input("Existing IMAP username: ")
         password = protected_input("New IMAP password: ")
         return (
@@ -218,10 +327,27 @@ def main() -> int:
     provision.add_argument("target")
     provision.add_argument("--host", required=True)
     provision.add_argument("--port", type=int)
-    for name in ("replace-password", "disable", "enable"):
+    configure = commands.add_parser("configure-smtp")
+    configure.add_argument("target")
+    configure.add_argument("--host", required=True)
+    configure.add_argument("--port", required=True, type=int)
+    configure.add_argument("--tls", required=True, choices=("implicit-tls", "starttls"))
+    configure.add_argument("--from-address", required=True)
+    configure.add_argument(
+        "--credential-mode", required=True, choices=("shared", "separate")
+    )
+    for name in (
+        "replace-password",
+        "disable",
+        "enable",
+        "verify-smtp",
+        "replace-smtp-password",
+        "replace-shared-password",
+        "disable-smtp",
+    ):
         commands.add_parser(name).add_argument("target")
     result = run_operator(run_command(parser.parse_args()))
-    return 0 if result == "saved" else 1
+    return 0 if result in {"saved", "verified"} else 1
 
 
 def run_operator(operation: Coroutine[object, object, str]) -> str:
@@ -230,7 +356,7 @@ def run_operator(operation: Coroutine[object, object, str]) -> str:
             operation,
             loop_factory=asyncio.SelectorEventLoop if sys.platform == "win32" else None,
         )
-    except CredentialError as error:
+    except (CredentialError, SmtpFailure) as error:
         result = str(error)
     except (ValueError, EOFError, GetPassWarning, KeyboardInterrupt):
         result = "invalid_configuration_or_input"

@@ -11,6 +11,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
+from eshopi_agent.bot.outbound_email_repository import QueueResult, StatusResult
+from eshopi_agent.bot.smtp_email_tools import OutboundQueue, smtp_tools
 from eshopi_agent.bot.tools import (
     Intent,
     Prepared,
@@ -39,7 +41,9 @@ from eshopi_agent.shared.tasks import (
 
 type FrequencyValue = Literal["interval", "daily", "weekly"]
 type IntervalUnit = Literal["minute", "minutes", "hour", "hours"]
-type TaskResult = Outcome | tuple[Task, ...] | EmailAccountListing
+type TaskResult = (
+    Outcome | tuple[Task, ...] | EmailAccountListing | QueueResult | StatusResult
+)
 MAX_INT = 2**31 - 1
 INTERVAL_INSTRUCTIONS = (
     "For an interval, set frequency to interval and use a positive whole number. "
@@ -484,6 +488,7 @@ def registry(
     store: TaskStore,
     authorize: Callable[[Scope, str], bool],
     classification_enabled: bool = False,
+    outbound: OutboundQueue | None = None,
 ) -> ToolExecutor[TaskResult]:
     entries: list[Tool[TaskResult]] = [
         Tool(
@@ -555,4 +560,6 @@ def registry(
                 partial(_prepare_change, store, change),
             )
         )
+    if outbound is not None:
+        entries.extend(smtp_tools(outbound))
     return ToolExecutor(entries, authorize)

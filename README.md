@@ -277,6 +277,43 @@ secret values and raw driver errors.
 Each launcher passes only its component's application settings to the child
 process and disables dotenv loading. Press **Ctrl+C** to stop either process.
 
+### Send a one-time email from Telegram
+
+Apply Alembic migration `0007_smtp_email_sending` and reapply
+[the credential-store role grants](docs/credential-store-grants.sql). In the protected
+Credential Operator shell, configure and verify a sender on an existing account. The
+example uses reserved host and address names. Substitute your approved submission endpoint
+and From address.
+
+```powershell
+uv run --locked --no-env-file python -m eshopi_agent.worker.email_accounts configure-smtp shop --host smtp.example.test --port 465 --tls implicit-tls --from-address shop@example.test --credential-mode shared
+uv run --locked --no-env-file python -m eshopi_agent.worker.email_accounts verify-smtp shop
+```
+
+For STARTTLS, select `--tls starttls` and the provider's submission port. Shared configuration
+uses the existing IMAP login and password. Separate configuration obtains the SMTP login and
+password through masked prompts. Verification authenticates without submitting a message.
+Use `replace-shared-password shop` for shared credentials. That command checks both endpoints
+and commits both bindings together. The existing `replace-password shop` directs shared
+accounts to that command. For separate credentials use `replace-password shop` for IMAP and
+`replace-smtp-password shop` for SMTP. Use `disable-smtp shop` to revoke SMTP sending for an
+account while continuing IMAP monitoring.
+
+In the authorized private Telegram chat, send the complete message in this form:
+
+```text
+Send an email from shop to buyer@example.test with subject "Shipment update".
+Body:
+Your parcel will leave tomorrow.
+```
+
+Use a comma-separated list for up to five recipients. Review the full preview and reply
+directly with `/confirm` within five minutes. The bot returns the job reference after
+durable queueing. Send `Check email delivery status for <job UUID>` to read its saved
+outcome from the same chat. Accepted means the SMTP server acknowledged submission.
+An uncertain result requires operator review and the worker does not resubmit it.
+See the [disposable smoke walkthrough](specs/009-smtp-email-sending/quickstart.md).
+
 ### Run PostgreSQL integration tests
 
 With the development Compose service running, use a fresh, separate test database, then run

@@ -136,7 +136,7 @@ SELECT (SELECT count(*) FROM tasks) AS tasks,
 \q
 ```
 
-Expect `eshopi_e2e`, `eshopi_e2e_admin`, `0006_email_classification`, 13 public tables including `alembic_version`, and the security-definer function owned by `eshopi_account_lock`. Only `bot_alias`, `bot_host`, `bot_port`, `worker_classification`, and `operator_updates_password` are true in the privilege query. All three initial counts are zero. [Schema mappings](../src/eshopi_agent/shared/rows.py)
+Expect `eshopi_e2e`, `eshopi_e2e_admin`, `0007_smtp_email_sending`, 17 public tables including `alembic_version`, and the security-definer function owned by `eshopi_account_lock`. Only `bot_alias`, `bot_host`, `bot_port`, `worker_classification`, and `operator_updates_password` are true in the privilege query. All three initial counts are zero. [Schema mappings](../src/eshopi_agent/shared/rows.py)
 
 ## 3. Provision two accounts and check isolation
 
@@ -536,3 +536,12 @@ docker ps -a --filter 'name=^/eshopi-e2e-pg18$' --format '{{.Names}} {{.Status}}
 ```
 
 Expect the named E2E container to report `Exited`. A later continuation can use `docker start eshopi-e2e-pg18` and the same E2E key. A subsequent clean run needs an empty, separately identified test volume. Leave the pre-existing Compose environment and DPAPI stores untouched.
+
+## Feature 009 SMTP smoke walkthrough
+
+Use the disposable sender accounts, private bot, restricted roles, and isolated database
+described in the [SMTP quickstart](../specs/009-smtp-email-sending/quickstart.md). Apply
+migration `0007_smtp_email_sending` and reapply the credential-store grants. Run the
+walkthrough for implicit TLS with shared credentials and STARTTLS with separate credentials.
+Record observed provider acceptance, exact content, scoped status and IMAP compatibility
+separately from automated coverage. See the [Feature 009 verification record](../specs/009-smtp-email-sending/quickstart.md#verification-record) for confirmed and pending cases.
