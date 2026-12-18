@@ -49,6 +49,19 @@ LOG = logging.getLogger(__name__)
 IDLE_SECONDS = 2
 
 
+def classification_provider_variables(env: Mapping[str, str]) -> tuple[str, str]:
+    canonical = ("OPENAI_API_KEY", "OPENAI_MODEL")
+    legacy = (
+        "ESHOPI_EMAIL_CLASSIFICATION_API_KEY",
+        "ESHOPI_EMAIL_CLASSIFICATION_MODEL",
+    )
+    if not any(env.get(name, "").strip() for name in canonical) and any(
+        name in env for name in legacy
+    ):
+        return legacy
+    return canonical
+
+
 @dataclass(frozen=True)
 class WorkerSettings:
     token: str = field(repr=False)
@@ -66,6 +79,7 @@ class WorkerSettings:
         raw_url = env.get("ESHOPI_DATABASE_URL", "")
         url = database_url(raw_url)
         password = url.password or ""
+        key_variable, model_variable = classification_provider_variables(env)
         return cls(
             token,
             actor,
@@ -73,8 +87,8 @@ class WorkerSettings:
             (token, raw_url, password, quote(password, safe="")),
             env.get(KEY_ENV, ""),
             env.get(CLASSIFICATION_ENABLED, "").strip().lower() == "true",
-            env.get("ESHOPI_EMAIL_CLASSIFICATION_API_KEY", "").strip(),
-            env.get("ESHOPI_EMAIL_CLASSIFICATION_MODEL", "").strip(),
+            env.get(key_variable, "").strip(),
+            env.get(model_variable, "").strip(),
         )
 
 

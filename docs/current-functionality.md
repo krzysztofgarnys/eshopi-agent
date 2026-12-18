@@ -139,7 +139,7 @@ The migration chain adds task management (`0001`), scheduler history and grants 
 | Optional bot conversation | `ESHOPI_LLM_ENABLED=true`, `OPENAI_API_KEY`, `OPENAI_MODEL`. Optional `ESHOPI_SYSTEM_PROMPT`. |
 | Bot task management | `ESHOPI_TASKS_ENABLED=true`, the bot conversation/model settings, and `ESHOPI_DATABASE_URL` using the bot role. |
 | Worker | `ESHOPI_DATABASE_URL` using the worker role. Email monitoring needs `ESHOPI_CREDENTIAL_KEY`. Reminders can run without the key or OpenAI. |
-| AI classification | `ESHOPI_EMAIL_CLASSIFICATION_ENABLED=true` in both processes. Set `ESHOPI_EMAIL_CLASSIFICATION_API_KEY` and `ESHOPI_EMAIL_CLASSIFICATION_MODEL` only in the worker. Confirm separate authorization per monitor. |
+| AI classification | `ESHOPI_EMAIL_CLASSIFICATION_ENABLED=true` in both processes. Supply the Worker's own `OPENAI_API_KEY` and `OPENAI_MODEL`. Confirm separate authorization per monitor. |
 | Database administration and credential operator | `ESHOPI_DATABASE_URL` appropriate to the operation. Use a migration/admin login for schema and grants and the operator login plus `ESHOPI_CREDENTIAL_KEY` for account provisioning. |
 | Compose and database tests | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` for local Compose. `ESHOPI_TEST_DATABASE_URL` for a disposable database ending in `_test`. |
 
@@ -155,17 +155,13 @@ uv run --locked alembic current
 
 For IMAP, classification, or SMTP, create the dedicated roles and apply `docs/credential-store-grants.sql` as an administrator after migrations. Expect `0007_smtp_email_sending (head)`. Follow the two-stage credential cutover instructions for a legacy database with existing accounts. [README database setup](../README.md#start-postgresql-and-enable-task-management) · [Credential quickstart](../specs/007-secure-credential-store/quickstart.md) · [Classification quickstart](../specs/008-ai-email-classification/quickstart.md)
 
-On Windows, run `.\scripts\setup.ps1` once. It saves nonsecret settings separately per component and reuses protected CLIXML secrets under `%LOCALAPPDATA%\eshopi-agent\launch`. The two role-specific database URLs are protected separately. The worker can import the original Feature 007 key from its configured protected file. Start each process in a separate PowerShell terminal, including integrated terminals in VS Code:
-
-```powershell
-.\scripts\start-bot.ps1
-```
-
-```powershell
-.\scripts\start-worker.ps1
-```
-
-Use `-ValidateOnly` for preflight without launching, and `setup.ps1 -UpdateSettings` to update nonsecret settings. Existing protected files are reused. Preflight reports safe connection, schema, permission, and credential checks as applicable. Separate Windows accounts can use `setup.ps1 -Component bot` and `setup.ps1 -Component worker` for OS-level separation. The PowerShell launchers use process settings and disable dotenv loading. [Windows setup](../README.md#start-feature-008-on-windows) · [Launch validator](../scripts/validate-launch.py)
+On Windows, `scripts/setup-env.ps1` selects a role and either the `Local` or `E2E`
+profile. Use `-Configure` to save protected settings, `-ValidateOnly` to check them, or
+`-Start` to validate and start Bot or Worker. Load the Credential Operator profile by
+omitting the action switch, then invoke the relevant provisioning command in that
+terminal. The loader clears stale role settings before applying the selected profile.
+The new Worker and Bot use the same OpenAI setting names with separate protected
+values. [Windows setup](../README.md#set-up-and-launch-a-role-on-windows) ? [Launch validator](../scripts/validate-launch.py)
 
 With settings already injected, the direct entry points are `uv run --locked python -m eshopi_agent.bot` and `uv run --locked python -m eshopi_agent.worker`. The VS Code **Eshopi Agent - Telegram** debug profile instead loads a workspace-local ignored environment file into the bot's process and uses the selected Python interpreter. Keep one poller per bot token. Use Ctrl+C to stop the terminal processes. [VS Code profile](../.vscode/launch.json) · [README](../README.md)
 
@@ -203,4 +199,4 @@ On the merged baseline, the default suite was rerun for this inventory and passe
 - The scheduler deliberately skips old slots and can skip new slots during open work. A missing provider acknowledgment can leave delivery unresolved with no automatic resend. There is no general execution-history UI or automated scheduler-history retention. The proposed 24-hour reliability trial has no confirmed result in the verification records. [Scheduler limitations](../specs/005-scheduler-background-worker/quickstart.md#remaining-limitations-and-technical-debt) · [MVP targets](product-vision.md#measurable-mvp-success-criteria)
 - Email monitoring covers INBOX and password-based implicit-TLS IMAP. OAuth, other folders, aliases that resolve to the same mailbox through different endpoints or logins, and arbitrary MIME formats are outside the current support. Sparse UID ranges may take several scheduled checks. Database and key backup recovery still need a live drill. [Email limitations](../specs/006-email-integration/quickstart.md#remaining-limitations) · [Credential limitations](../specs/007-secure-credential-store/quickstart.md#operational-limitations)
 - Classification and summaries may be inaccurate or withheld. Filters and fixture regressions cannot guarantee the quality or privacy of every production result. Classification throughput is intentionally bounded, and physical expiry cleanup requires a running worker. Provider costs and retention depend on deployment settings. [Classification quickstart](../specs/008-ai-email-classification/quickstart.md)
-- The tracked setup references have two minor inconsistencies. `.env.example` repeats the classification flag with the same false default. The README's reminder-worker section says OpenAI settings are unnecessary, which applies to reminders and count-only monitoring. Classification requires the separate worker settings documented later in the README. The environment example is a placeholder list; the launchers and runtime settings above specify the complete configuration. [Environment example](../.env.example) · [README](../README.md)
+- The README's reminder-worker section says OpenAI settings are unnecessary, which applies to reminders and count-only monitoring. Classification requires the separate worker settings documented later in the README. The environment example is a placeholder list; the launchers and runtime settings above specify the complete configuration. [Environment example](../.env.example) · [README](../README.md)
