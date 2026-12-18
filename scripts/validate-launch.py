@@ -3,15 +3,17 @@
 import os
 import re
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 
 from sqlalchemy import Connection, create_engine, text
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
 from eshopi_agent.shared.database import CONNECT_ARGS, database_url
+from eshopi_agent.shared.tasks import CLASSIFICATION_ENABLED
 from eshopi_agent.shared.telegram_identity import telegram_identity
 from eshopi_agent.worker.credential_crypto import CredentialCipher, CredentialError
+from eshopi_agent.worker.runtime import classification_provider_variables
 
 
 def connection_detail(error: BaseException) -> str | None:
@@ -86,15 +88,16 @@ def validate_database(
             "PostgreSQL validation failed [search path]. The current schema must be public."
         )
 
-    tables = [
-        "tasks",
-        "email_classifications",
-        "credential_records",
-        "credential_key_checks",
-    ]
-    if cipher is None:
-        tables.extend(("email_accounts", "mutation_receipts"))
-    with database_step("schema objects", "Could not check the Feature 008 schema."):
+    operator = role == "eshopi_credential_operator"
+    tables = ["email_accounts", "credential_records", "credential_key_checks"]
+    if not operator:
+        tables = ["tasks", "email_classifications", *tables]
+    if role == "eshopi_bot":
+        tables.append("mutation_receipts")
+    tables.extend(("email_smtp_profiles", "outbound_email_payloads"))
+    if not operator:
+        tables.extend(("outbound_email_jobs", "outbound_email_attempts"))
+    with database_step("schema objects", "Could not check the application schema."):
         for table in tables:
             exists = connection.execute(
                 text("SELECT to_regclass(:name) IS NOT NULL"),
@@ -105,36 +108,38 @@ def validate_database(
                     f"PostgreSQL validation failed [schema objects]. Missing public.{table}. "
                     "Check Alembic migrations in the launcher's database."
                 )
-        has_lock = connection.exec_driver_sql(
-            "SELECT to_regprocedure('public.lock_email_account(uuid)') IS NOT NULL"
-        ).scalar_one()
-        if not has_lock:
+        if not operator:
+            has_lock = connection.exec_driver_sql(
+                "SELECT to_regprocedure('public.lock_email_account(uuid)') IS NOT NULL"
+            ).scalar_one()
+            if not has_lock:
+                raise SystemExit(
+                    "PostgreSQL validation failed [schema objects]. Missing public.lock_email_account(uuid). "
+                    "Check Alembic migrations in the launcher's database."
+                )
+
+    if not operator:
+        with database_step(
+            "monitor privileges",
+            f"Could not check task and account-lock grants for {role}.",
+        ):
+            tasks_ok, lock_ok = connection.exec_driver_sql(
+                """
+                SELECT has_table_privilege('public.tasks', 'SELECT'),
+                       has_function_privilege('public.lock_email_account(uuid)', 'EXECUTE')
+                """
+            ).one()
+        if not tasks_ok:
             raise SystemExit(
-                "PostgreSQL validation failed [schema objects]. Missing public.lock_email_account(uuid). "
-                "Check Alembic migrations in the launcher's database."
+                f"PostgreSQL validation failed [monitor privileges]. {role} lacks SELECT on public.tasks."
+            )
+        if not lock_ok:
+            raise SystemExit(
+                f"PostgreSQL validation failed [monitor privileges]. {role} lacks EXECUTE on public.lock_email_account(uuid)."
             )
 
-    with database_step(
-        "monitor privileges",
-        f"Could not check task and account-lock grants for {role}.",
-    ):
-        tasks_ok, lock_ok = connection.exec_driver_sql(
-            """
-            SELECT has_table_privilege('public.tasks', 'SELECT'),
-                   has_function_privilege('public.lock_email_account(uuid)', 'EXECUTE')
-            """
-        ).one()
-    if not tasks_ok:
-        raise SystemExit(
-            f"PostgreSQL validation failed [monitor privileges]. {role} lacks SELECT on public.tasks."
-        )
-    if not lock_ok:
-        raise SystemExit(
-            f"PostgreSQL validation failed [monitor privileges]. {role} lacks EXECUTE on public.lock_email_account(uuid)."
-        )
-
     expectations: tuple[tuple[bool, str], ...]
-    if cipher is None:
+    if role == "eshopi_bot":
         with database_step(
             "bot privileges", f"Could not check restricted grants for {role}."
         ):
@@ -147,7 +152,12 @@ def validate_database(
                        has_column_privilege('public.email_accounts', 'login', 'SELECT'),
                        has_any_column_privilege('public.credential_records', 'SELECT'),
                        has_any_column_privilege('public.credential_key_checks', 'SELECT'),
-                       has_any_column_privilege('public.email_classifications', 'SELECT')
+                       has_any_column_privilege('public.email_classifications', 'SELECT'),
+                       has_column_privilege('public.email_smtp_profiles', 'from_address', 'SELECT'),
+                       has_column_privilege('public.email_smtp_profiles', 'login', 'SELECT'),
+                       has_any_column_privilege('public.outbound_email_payloads', 'SELECT'),
+                       has_any_column_privilege('public.outbound_email_attempts', 'SELECT'),
+                       has_column_privilege('public.outbound_email_jobs', 'id', 'INSERT')
                 """
             ).one()
         expectations = (
@@ -159,6 +169,32 @@ def validate_database(
             (False, "SELECT on public.credential_records"),
             (False, "SELECT on public.credential_key_checks"),
             (False, "SELECT on public.email_classifications"),
+            (True, "SELECT on public.email_smtp_profiles.from_address"),
+            (False, "SELECT on public.email_smtp_profiles.login"),
+            (False, "SELECT on public.outbound_email_payloads"),
+            (False, "SELECT on public.outbound_email_attempts"),
+            (True, "INSERT on public.outbound_email_jobs.id"),
+        )
+    elif operator:
+        with database_step(
+            "credential operator privileges",
+            "Could not check protected credential grants.",
+        ):
+            actual = connection.exec_driver_sql(
+                """
+                SELECT has_table_privilege('public.credential_records', 'SELECT'),
+                       has_table_privilege('public.credential_records', 'INSERT'),
+                       has_column_privilege('public.credential_records', 'ciphertext', 'UPDATE'),
+                       has_table_privilege('public.email_smtp_profiles', 'UPDATE'),
+                       has_any_column_privilege('public.outbound_email_payloads', 'SELECT')
+                """
+            ).one()
+        expectations = (
+            (True, "SELECT on public.credential_records"),
+            (True, "INSERT on public.credential_records"),
+            (True, "UPDATE on public.credential_records.ciphertext"),
+            (True, "UPDATE on public.email_smtp_profiles"),
+            (False, "SELECT on public.outbound_email_payloads"),
         )
     else:
         with database_step(
@@ -169,7 +205,11 @@ def validate_database(
                 SELECT has_table_privilege('public.email_classifications', 'SELECT'),
                        has_table_privilege('public.email_classifications', 'INSERT'),
                        has_table_privilege('public.email_classifications', 'UPDATE'),
-                       has_any_column_privilege('public.credential_records', 'UPDATE')
+                       has_any_column_privilege('public.credential_records', 'UPDATE'),
+                       has_table_privilege('public.email_smtp_profiles', 'SELECT'),
+                       has_table_privilege('public.outbound_email_payloads', 'DELETE'),
+                       has_column_privilege('public.outbound_email_jobs', 'state', 'UPDATE'),
+                       has_table_privilege('public.outbound_email_attempts', 'INSERT')
                 """
             ).one()
         expectations = (
@@ -177,6 +217,10 @@ def validate_database(
             (True, "INSERT on public.email_classifications"),
             (True, "UPDATE on public.email_classifications"),
             (False, "UPDATE on public.credential_records"),
+            (True, "SELECT on public.email_smtp_profiles"),
+            (True, "DELETE on public.outbound_email_payloads"),
+            (True, "UPDATE on public.outbound_email_jobs.state"),
+            (True, "INSERT on public.outbound_email_attempts"),
         )
     for allowed, (expected, privilege) in zip(actual, expectations, strict=True):
         if allowed != expected:
@@ -210,33 +254,88 @@ def validate_database(
         cipher.verify_key(*key_check)
     except (CredentialError, AttributeError, TypeError):
         raise SystemExit(
-            "PostgreSQL validation failed [Fernet key]. The protected worker key does not match this database's verifier."
+            "PostgreSQL validation failed [Fernet key]. The protected ESHOPI_CREDENTIAL_KEY does not match this database's verifier."
         ) from None
 
 
-def validate(component: str) -> None:
-    try:
-        telegram_identity(os.environ)
-    except ValueError:
-        raise SystemExit("Check the Telegram token and authorized user ID.") from None
+def required_settings(component: str, env: Mapping[str, str]) -> list[str]:
+    def enabled(name: str) -> bool:
+        return env.get(name, "").strip().lower() == "true"
 
-    if component == "bot" and os.environ.get("ESHOPI_TASKS_ENABLED") != "true":
+    required = []
+    if component != "credential-operator":
+        required.extend(("TELEGRAM_BOT_TOKEN", "TELEGRAM_AUTHORIZED_USER_ID"))
+    if component != "bot" or enabled("ESHOPI_TASKS_ENABLED"):
+        required.append("ESHOPI_DATABASE_URL")
+    if component != "bot":
+        required.append("ESHOPI_CREDENTIAL_KEY")
+    if component == "bot" and enabled("ESHOPI_LLM_ENABLED"):
+        required.extend(("OPENAI_API_KEY", "OPENAI_MODEL"))
+    if component == "worker" and enabled(CLASSIFICATION_ENABLED):
+        required.extend(classification_provider_variables(env))
+    return [name for name in required if not env.get(name, "").strip()]
+
+
+def validate(component: str, environment: str | None = None) -> None:
+    env = os.environ
+    missing = required_settings(component, env)
+    if missing:
+        raise SystemExit("Missing required settings: " + ", ".join(missing))
+
+    provider_model = None
+    if (
+        component == "bot"
+        and env.get("ESHOPI_LLM_ENABLED", "").strip().lower() == "true"
+    ):
+        provider_model = "OPENAI_MODEL"
+    if (
+        component == "worker"
+        and env.get(CLASSIFICATION_ENABLED, "").strip().lower() == "true"
+    ):
+        _, provider_model = classification_provider_variables(env)
+    if provider_model is not None and not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9._:-]*", env[provider_model].strip()
+    ):
+        raise SystemExit(f"Invalid model name in {provider_model}.")
+
+    if component != "credential-operator":
+        try:
+            telegram_identity(env)
+        except ValueError:
+            raise SystemExit(
+                "Check TELEGRAM_BOT_TOKEN and TELEGRAM_AUTHORIZED_USER_ID."
+            ) from None
+
+    if (
+        component == "bot"
+        and env.get("ESHOPI_TASKS_ENABLED", "").strip().lower() != "true"
+    ):
         return
 
-    role = f"eshopi_{component}"
+    role = f"eshopi_{component.replace('-', '_')}"
     try:
-        url = database_url(os.environ.get("ESHOPI_DATABASE_URL", ""))
+        url = database_url(env["ESHOPI_DATABASE_URL"])
     except ValueError:
-        raise SystemExit("Check the protected PostgreSQL connection URL.") from None
+        raise SystemExit("Check the protected ESHOPI_DATABASE_URL.") from None
     if url.username != role:
         raise SystemExit(f"The PostgreSQL URL must use the {role} login.")
+    if environment == "e2e" and (url.host, url.port, url.database) != (
+        "127.0.0.1",
+        55438,
+        "eshopi_e2e",
+    ):
+        raise SystemExit("The E2E profile must use 127.0.0.1:55438/eshopi_e2e.")
+    if environment == "local" and url.database == "eshopi_e2e":
+        raise SystemExit("Use the E2E profile for eshopi_e2e.")
 
     cipher = None
-    if component == "worker":
+    if component != "bot":
         try:
-            cipher = CredentialCipher(os.environ.get("ESHOPI_CREDENTIAL_KEY", ""))
+            cipher = CredentialCipher(env["ESHOPI_CREDENTIAL_KEY"])
         except CredentialError:
-            raise SystemExit("The protected worker Fernet key is malformed.") from None
+            raise SystemExit(
+                "The protected ESHOPI_CREDENTIAL_KEY is malformed."
+            ) from None
 
     with database_step(
         "connection setup", "Check the protected PostgreSQL URL and installed driver."
@@ -260,6 +359,12 @@ def validate(component: str) -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or sys.argv[1] not in {"bot", "worker"}:
-        raise SystemExit("Choose the bot or worker launcher.")
-    validate(sys.argv[1])
+    if (
+        len(sys.argv) not in {2, 3}
+        or sys.argv[1] not in {"bot", "worker", "credential-operator"}
+        or (len(sys.argv) == 3 and sys.argv[2] not in {"local", "e2e"})
+    ):
+        raise SystemExit(
+            "Choose bot, worker, or credential-operator and optionally local or e2e."
+        )
+    validate(sys.argv[1], sys.argv[2] if len(sys.argv) == 3 else None)

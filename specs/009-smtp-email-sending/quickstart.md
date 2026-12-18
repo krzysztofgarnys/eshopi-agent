@@ -18,7 +18,7 @@ uv run --locked --no-env-file alembic current
 ```
 
 Apply or reapply the credential-store grants as described in the existing E2E setup.
-In the protected Credential Operator terminal, use the actual tested provider hostnames.
+Load the protected Credential Operator profile with `.\scripts\setup-env.ps1 -Role CredentialOperator -Environment E2E`. Use the actual tested provider hostnames.
 The reserved examples below stand for those endpoints.
 
 ```powershell
@@ -44,19 +44,13 @@ valid at both endpoints. Expect both credential revisions and the SMTP profile r
 to advance in one operation. For the separate account, expect only the SMTP revision
 and SMTP profile revision to advance. Check both IMAP monitors keep their progress.
 
-In independent role-scoped shells targeting `eshopi_e2e`, start the existing
-processes. Load the protected E2E Fernet key in the **worker's** shell and run
-the preflight there before starting the worker. Use
-[the E2E worker setup](../../docs/e2e-test-plan.md#7-start-the-worker-and-verify-the-scheduler)
-for the role-scoped settings.
+Start Bot and Worker in separate PowerShell terminals. Setup validates the selected
+role, database, and protected worker key before starting the process.
+[Configure the E2E roles](../../docs/e2e-test-plan.md#7-start-the-worker-and-verify-the-scheduler).
 
 ```powershell
-# Bot
-uv run --locked --no-env-file python -m eshopi_agent.bot
-# Worker
-uv run --locked --no-env-file python -I -B scripts/validate-launch.py worker
-if ($LASTEXITCODE -ne 0) { throw 'Worker preflight failed.' }
-uv run --locked --no-env-file python -m eshopi_agent.worker
+.\scripts\setup-env.ps1 -Role Bot -Environment E2E -Start
+.\scripts\setup-env.ps1 -Role Worker -Environment E2E -Start
 ```
 
 ## Acceptance walkthrough
@@ -139,7 +133,7 @@ presence. Provider inboxes and Telegram message content were outside those check
 
 | Item | Observed limitation and follow-up scope |
 |---|---|
-| Worker configuration and preflight | Direct Windows launches inherit settings from their own shell. A successful operator verification does not validate the worker's key. Extend startup and launcher preflight with role-scoped SMTP schema and grant checks and safe, actionable diagnostics for missing or mismatched Fernet keys. Validate classifier enablement, its dedicated key and model together, since a standalone Responses API call can succeed while the worker has no classifier and holds classified monitors as `classification_unavailable`. |
+| Worker configuration and preflight | The unified Windows setup validates role-scoped settings before startup, including the worker key, SMTP schema and core grants, and enabled classifier keys and models. Direct launches still depend on their shell configuration. A standalone provider request does not verify classifier initialization inside a running worker. |
 | SMTP error categories and Windows child diagnostics | Worker credential and payload-validation failures currently share `connection_failed` with transport errors. Expose sanitized stages for configuration, credential binding, payload validation, child launch or IPC, and SMTP protocol failures. Preserve the one-shot DATA boundary and the current no-replay rule for uncertain submissions. |
 | IMAP protocol diagnosis and recovery | An `email_protocol` failure holds the delivery grant and clears the next run. The saved categorical reason cannot distinguish a rejected mailbox command, an unexpected UID response or a reader subprocess failure. Add safe stage-specific diagnostics and a recovery check that preserves the saved cursor. |
 | IMAP Sent folder synchronization | SMTP acceptance has no corresponding IMAP Sent synchronization in Feature 009. Specify provider-managed Sent copies and app-managed copies, folder discovery, credentials and authorization, and deduplication and recovery if a Sent copy fails after SMTP acceptance. Sent synchronization must never trigger SMTP resubmission. |

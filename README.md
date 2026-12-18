@@ -212,8 +212,7 @@ read-only IMAP over verified implicit TLS. OAuth-only accounts require a future 
 Follow the [classification quickstart](specs/008-ai-email-classification/quickstart.md)
 to upgrade PostgreSQL and apply the worker-only grants. Review provider data controls
 before enabling the feature. Set `ESHOPI_EMAIL_CLASSIFICATION_ENABLED=true` in the
-bot and worker, then inject `ESHOPI_EMAIL_CLASSIFICATION_API_KEY` and
-`ESHOPI_EMAIL_CLASSIFICATION_MODEL` through protected worker settings.
+bot and worker, and give the Worker its own protected `OPENAI_API_KEY` and `OPENAI_MODEL`.
 
 In the authorized private chat, send `Enable AI classification for shop` for an
 existing monitor. Review the content scope and alert details, then reply to the
@@ -223,59 +222,108 @@ AI summaries. The application stores no raw email content and expires summary te
 after 30 days. The provider, database backups and Telegram history have their own
 retention.
 
-### Start Feature 008 on Windows
+### Set up and launch a role on Windows
 
-After starting PostgreSQL, apply the migrations and role grants in the
-[classification quickstart](specs/008-ai-email-classification/quickstart.md).
-
-Run setup from the repository root in Windows PowerShell or PowerShell 7:
-
-```powershell
-.\scripts\setup.ps1
-```
-
-Setup collects the authorized Telegram user ID, feature flags, and model names.
-For missing database URLs, enter the database host, port, and name once. The
-defaults are `127.0.0.1:5433` and `eshopi_agent`. Setup prompts separately for the
-`eshopi_bot` and `eshopi_worker` role passwords and saves the completed URLs as
-protected secrets. Use the same test Telegram bot token for both components.
-
-Setup reuses the existing protected files in
-`%LOCALAPPDATA%\eshopi-agent\launch\bot` and `%LOCALAPPDATA%\eshopi-agent\launch\worker`.
-It saves nonsecret settings in each component's `settings.json`. The worker
-imports the original Feature 007 Fernet key when it finds
-`%LOCALAPPDATA%\eshopi-agent\feature-007-test-key.xml`. For another protected
-CLIXML file, pass `-FernetKeyPath <path>`. If the default file is absent, enter
-the original key from your protected backup at the masked prompt.
-
-For OS-level separation, run `setup.ps1 -Component bot` and
-`setup.ps1 -Component worker` under separate Windows accounts. Use the same
-Telegram user ID and classification setting in both. CLIXML protection is bound
-to the Windows account and machine that exported the file.
-[PowerShell CLIXML documentation](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/export-clixml#example-3-encrypt-an-exported-credential-object)
-
-Then start each process in its own terminal:
+Apply the migrations and role grants as an administrator before enabling database-backed
+roles. To configure Bot, Worker, and Credential Operator together, run this from the
+repository root:
 
 ```powershell
-.\scripts\start-bot.ps1
+.\scripts\setup-env.ps1 -Environment Local -Configure
 ```
+
+Use `-Environment E2E` for the isolated E2E database. This command fills missing
+settings and keeps saved values. It asks for the shared Telegram identity and local
+database endpoint once, and reuses the saved deployment Fernet key. If neither role
+has a key, supply the existing key at the masked prompt or use `-FernetKeyPath` with
+a protected CLIXML file. Setup does not generate a key. Database passwords and OpenAI
+keys stay in separate protected files for each role. If saved profiles disagree on a
+shared value, setup asks you to resolve the mismatch using role-specific configuration.
+
+Use a role-specific command to configure just one role or update existing settings:
 
 ```powershell
-.\scripts\start-worker.ps1
+.\scripts\setup-env.ps1 -Role Bot -Environment Local -Configure
+.\scripts\setup-env.ps1 -Role Worker -Environment Local -Configure
+.\scripts\setup-env.ps1 -Role CredentialOperator -Environment Local -Configure
 ```
 
-Either launcher accepts optional `-ValidateOnly` to check configuration without
-starting the process. Use `setup.ps1 -UpdateSettings` to change the user ID, model
-names, or feature flags. Setup keeps existing protected files, including database
-URLs, and only prompts for newly required secrets. Classification still requires
-provider review and a confirmed grant per monitor.
+Use the same Telegram identity for Bot and Worker. Supply each role's PostgreSQL password
+at its masked prompt. The Worker and Credential Operator use the same deployment Fernet
+key. Setup can import it from an existing protected CLIXML file with `-FernetKeyPath`.
+Local profiles reuse the protected Bot and Worker files under
+`%LOCALAPPDATA%\eshopi-agent\launch`. E2E profiles use its `e2e` subdirectory
+and target `127.0.0.1:55438/eshopi_e2e`. Setup reuses existing protected files
+and prompts only for newly required secrets. For OS-level isolation, configure each role
+under its own Windows account. [PowerShell CLIXML documentation](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/export-clixml#example-3-encrypt-an-exported-credential-object)
 
-If preflight fails, the bracketed step identifies the connection, schema,
-privilege, or credential check that failed. The diagnostics omit connection URLs,
-secret values and raw driver errors.
+For a scripted update, supply `-Settings` or any of the named settings or secret
+parameters with `-Configure`. These calls run without prompts and preserve omitted
+settings and protected files. `-OpenAIModel` sets `Model`, `-TelegramUserId`
+sets `AuthorizedUserId`, and `-EmailClassificationEnabled` sets `ClassificationEnabled`.
+`-LlmEnabled` sets the Bot's `LlmEnabled` setting. If the hashtable supplies the same setting, the named
+parameter takes precedence. The existing `-Configure` command without those
+parameters still prompts interactively.
 
-Each launcher passes only its component's application settings to the child
-process and disables dotenv loading. Press **Ctrl+C** to stop either process.
+```powershell
+.\scripts\setup-env.ps1 -Role Worker -Environment Local -Configure -Settings @{ Model = 'your-responses-model' }
+.\scripts\setup-env.ps1 -Role Worker -Environment Local -Configure -OpenAIModel 'your-responses-model' -TelegramUserId 123456789
+
+$workerKey = Read-Host 'New Worker OpenAI API key' -AsSecureString
+try {
+    .\scripts\setup-env.ps1 -Role Worker -Environment Local -Configure -OpenAIApiKey $workerKey
+} finally {
+    $workerKey.Dispose()
+}
+```
+
+For an existing Bot profile with OpenAI turned off, supply `-LlmEnabled $true`,
+`-OpenAIModel`, and `-OpenAIApiKey` in the same command. For the Worker, use
+`-EmailClassificationEnabled $true` with its model and key. Bot classification
+controls also require task management. Use `-Settings @{ TasksEnabled = $true }`
+and supply the Bot database password if the profile has no saved database URL.
+Pass `$false` explicitly to disable a feature while preserving its encrypted key.
+
+| Settings keys | Allowed roles |
+| --- | --- |
+| `AuthorizedUserId`, `ClassificationEnabled`, `Model` | Bot, Worker |
+| `LlmEnabled`, `TasksEnabled` | Bot |
+| `DatabaseHost`, `DatabasePort`, `DatabaseName` | Database-backed profiles. Supply `-DatabasePassword` with endpoint changes. E2E uses the fixed endpoint above. |
+
+The feature switches take PowerShell booleans. On a new scripted profile, they default
+to `$false`. Pass secrets as `SecureString` values with `-TelegramBotToken` (Bot or
+Worker), `-DatabasePassword` (database-backed roles), `-FernetKey` (Worker or Credential
+Operator), or `-OpenAIApiKey` (Bot or Worker when its OpenAI feature is enabled).
+An explicitly supplied secret replaces only that role's protected value. Supply the
+existing deployment Fernet key when updating its local copy. The script does not
+re-encrypt credentials stored in PostgreSQL. Use `-ValidateOnly` after an update to
+check the saved profile and database access.
+
+Start Bot and Worker in separate Windows PowerShell terminals:
+
+```powershell
+.\scripts\setup-env.ps1 -Role Bot -Environment Local -Start
+.\scripts\setup-env.ps1 -Role Worker -Environment Local -Start
+```
+
+Use `-ValidateOnly` to preflight without starting a process. Omit the action switch
+to load a validated role into the current terminal. For example, load
+`CredentialOperator` and invoke the provisioning commands below with
+`uv run --locked --no-env-file`. Each switch clears prior application settings,
+and a failed preflight leaves them cleared. `-Start` and `-ValidateOnly`
+also clear settings when finished. Keep the migration administrator and QA database
+settings in separate terminals.
+
+Bot and Worker can use different OpenAI keys and models. Both profiles expose their own
+`OPENAI_API_KEY` and `OPENAI_MODEL` when required. An existing worker classification
+key file remains usable. Use `-DisableClassification` on both launch commands for a
+deployment-wide pause, or turn the option off in both profiles. This leaves saved
+per-monitor grants intact. While Worker classification is off, classified monitors can
+enter a hold. Use the confirmed count-only operation for a monitor that needs to keep
+running. Enabling the deployment option still requires separate confirmation per monitor.
+
+Preflight reports missing variable names and safe database role, schema, permission, and
+key diagnostics. It does not contact Telegram or OpenAI.
 
 ### Send a one-time email from Telegram
 

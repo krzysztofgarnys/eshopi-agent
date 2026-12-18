@@ -6,7 +6,7 @@ Use a disposable Telegram bot, your authorized test user, a second Telegram acco
 
 ## 1. Start an isolated PostgreSQL server
 
-Use one PostgreSQL 18 container dedicated to this run. The separate container, volume, and host port avoid the existing Compose instance, database roles, and storage. The direct application commands below also bypass the existing DPAPI launcher profiles. Leave the existing `eshopi007_smoke` database, `%LOCALAPPDATA%\eshopi-agent\launch` directories, Feature 007 key file, and local `.env` untouched. Do not run `scripts\setup.ps1` for this plan.
+Use one PostgreSQL 18 container dedicated to this run. The separate container, volume, and host port avoid the existing Compose instance, database roles, and storage. Use `setup-env.ps1 -Environment E2E` for application roles. It stores their protected profiles under `%LOCALAPPDATA%\eshopi-agent\launch\e2e`. Keep the existing `eshopi007_smoke` database, Local profiles, Feature 007 key file, and local `.env` untouched.
 
 Start Docker Desktop. In a new terminal, check the tools and bring up the dedicated server. If the selected container name, volume, or port is already in use, stop and identify its owner before continuing.
 
@@ -73,7 +73,7 @@ Expect only the two new databases in the first query, both owned by `eshopi_e2e_
 
 ## 2. Inject protected settings, migrate, and grant access
 
-Paste this helper block into each new E2E PowerShell terminal before setting that terminal's configuration. It clears inherited application settings in that terminal only, collects secrets without echoing them, and limits created URLs to the two disposable databases on the isolated port. Keep each terminal dedicated to its role. All uv commands in this plan explicitly disable dotenv loading.
+Use the helper below only in the administrator terminal for migrations and disposable database tests. The unified setup script loads the application roles in later steps. All uv commands in this plan explicitly disable dotenv loading.
 
 ```powershell
 Get-ChildItem Env: | Where-Object Name -Match '^(ESHOPI_|OPENAI_|TELEGRAM_|PG)' |
@@ -90,7 +90,7 @@ function Read-E2ESecret {
 
 function New-E2EDatabaseUrl {
     param(
-        [Parameter(Mandatory)][ValidateSet('eshopi_e2e_admin','eshopi_bot','eshopi_worker','eshopi_credential_operator')][string]$Role,
+        [Parameter(Mandatory)][ValidateSet('eshopi_e2e_admin')][string]$Role,
         [Parameter(Mandatory)][ValidateSet('eshopi_e2e','eshopi_test')][string]$Database
     )
     $password = [Uri]::EscapeDataString((Read-E2ESecret "Password for $Role"))
@@ -140,7 +140,7 @@ Expect `eshopi_e2e`, `eshopi_e2e_admin`, `0007_smtp_email_sending`, 17 public ta
 
 ## 3. Provision two accounts and check isolation
 
-In the **credential operator** terminal, paste the helper block from step 2. Create a fresh Fernet key. The only persisted test secret in this plan is the new E2E key, written to a separate DPAPI file. The same Windows account and machine can load it for both the worker and operator. Do not export it into the existing launcher directories.
+In the **Credential Operator** terminal, create an E2E Fernet key on the first run. The same Windows account and machine can load it for both the Worker and Credential Operator. Reuse this key when reopening the same database.
 
 ```powershell
 $keyPath = Join-Path $env:LOCALAPPDATA 'eshopi-e2e-test-key.xml'
@@ -151,10 +151,10 @@ try {
     $protectedKey = ConvertTo-SecureString $e2eKey -AsPlainText -Force
     $protectedKey | Export-Clixml -LiteralPath $keyPath
 } finally { Remove-Variable e2eKey }
-$env:ESHOPI_CREDENTIAL_KEY = [Net.NetworkCredential]::new('', $protectedKey).Password
 $protectedKey.Dispose()
 Remove-Variable protectedKey
-$env:ESHOPI_DATABASE_URL = New-E2EDatabaseUrl -Role eshopi_credential_operator -Database eshopi_e2e
+.\scripts\setup-env.ps1 -Role CredentialOperator -Environment E2E -Configure
+.\scripts\setup-env.ps1 -Role CredentialOperator -Environment E2E
 $shopHost = Read-Host 'Trusted IMAP hostname for the shop test inbox'
 $supportHost = Read-Host 'Trusted IMAP hostname for the support test inbox'
 uv run --locked --no-env-file python -m eshopi_agent.worker.email_accounts provision shop --host $shopHost --port 993
@@ -232,49 +232,42 @@ Use these fixtures for injected rate limits, ambiguous provider acceptance, work
 
 ## 5. Start and verify the Bot
 
-In a new **Bot** terminal, paste the helper block, then configure the test bot. Start only one polling process for its token. Keep the Worker stopped through step 6.
+In a new **Bot** terminal, configure the test bot. Start only one polling process for its
+token. Keep the Worker stopped through step 6. Answer no to enabling Bot OpenAI for
+the first pass.
 
 ```powershell
-$env:TELEGRAM_BOT_TOKEN = Read-E2ESecret 'Disposable Telegram bot token'
-$env:TELEGRAM_AUTHORIZED_USER_ID = Read-Host 'Authorized numeric test Telegram user ID'
-$env:ESHOPI_TASKS_ENABLED = 'false'
-$env:ESHOPI_LLM_ENABLED = 'false'
-uv run --locked --no-env-file python -m eshopi_agent.bot
+.\scripts\setup-env.ps1 -Role Bot -Environment E2E -Configure
+.\scripts\setup-env.ps1 -Role Bot -Environment E2E -Start
 ```
 
 From the authorized private chat send `/start` and `Hello`. Expect `eshopi-agent is ready.` and `Message received.` Send `/start` from the second account and from a test group. Expect silence in both. Send a sticker and an unsupported slash command privately. Expect silence. Stop the Bot with Ctrl+C.
 
-Turn on conversation and restart. Choose a project-accessible Responses model that also supports function calling.
+Turn on conversation and restart. In configuration, enable Bot OpenAI and leave task
+management off. Choose a project-accessible Responses model that supports function calling.
 
 ```powershell
-$env:ESHOPI_LLM_ENABLED = 'true'
-$env:OPENAI_API_KEY = Read-E2ESecret 'Test OpenAI key for Bot'
-$env:OPENAI_MODEL = Read-Host 'Responses model for the Bot'
-uv run --locked --no-env-file python -m eshopi_agent.bot
+.\scripts\setup-env.ps1 -Role Bot -Environment E2E -Configure
+.\scripts\setup-env.ps1 -Role Bot -Environment E2E -Start
 ```
 
-Send `Remember that the sample parcel is blue.` then `What color is the sample parcel?` Expect the follow-up to say blue. Stop, rerun the same start command, and send only the follow-up. Expect the prior color to be unavailable. Stop again and test the enabled-but-invalid configuration, then restore the setting.
+Send `Remember that the sample parcel is blue.` and then `What color is the sample parcel?`
+Expect the follow-up to say blue. Stop, rerun the same start command, and send only the
+follow-up. Expect the prior color to be unavailable. Stop again and test preflight with
+the model missing:
 
 ```powershell
-$savedBotModel = $env:OPENAI_MODEL
+.\scripts\setup-env.ps1 -Role Bot -Environment E2E
 Remove-Item Env:OPENAI_MODEL
-uv run --locked --no-env-file python -m eshopi_agent.bot
-# Verify in Telegram, then press Ctrl+C.
-$env:OPENAI_MODEL = $savedBotModel
-Remove-Variable savedBotModel
+uv run --locked --no-env-file python -I -B scripts/validate-launch.py bot e2e
+if ($LASTEXITCODE -eq 0) { throw 'Preflight accepted a missing model.' }
+.\scripts\setup-env.ps1 -Role Bot -Environment E2E -Configure
+.\scripts\setup-env.ps1 -Role Bot -Environment E2E -Start
 ```
 
-Expected result is `I couldn't generate a reply right now.` for eligible text and the usual `/start` response. No task, grant, or mutation-receipt rows should have been written.
-
-Enable the task tools and the ability to authorize classification. The worker must also have classification enabled before a classified monitor is exercised in step 9.
-
-```powershell
-$env:ESHOPI_TASKS_ENABLED = 'true'
-$env:ESHOPI_EMAIL_CLASSIFICATION_ENABLED = 'true'
-$env:ESHOPI_DATABASE_URL = New-E2EDatabaseUrl -Role eshopi_bot -Database eshopi_e2e
-uv run --locked --no-env-file python -I -B scripts/validate-launch.py bot
-uv run --locked --no-env-file python -m eshopi_agent.bot
-```
+Expect preflight to report `OPENAI_MODEL` without starting the bot. During the final
+configuration above, enable task management and the classification controls. Worker
+classification must also be enabled before exercising a classified monitor in step 9.
 
 Expect successful preflight and polling. The Bot terminal has no Fernet key, worker classification key, or privileged database URL.
 
@@ -329,22 +322,14 @@ splitting is checked by the Telegram regression test without creating extra live
 
 ## 7. Start the Worker and verify the scheduler
 
-Stop Bot polling with Ctrl+C before starting this step. In a fresh **Worker** terminal, paste the step 2 helper block, then configure the worker with its own PostgreSQL role and test-project settings. Use the same test Telegram identity as the Bot. The preflight checks configuration and grants without contacting the live providers.
+Stop Bot polling with Ctrl+C. In a separate **Worker** terminal, configure the
+E2E worker using the same Telegram identity and Fernet key as the E2E setup. Enable
+classification for the later classification checks. The Worker has its own database role,
+OpenAI key and model.
 
 ```powershell
-$env:TELEGRAM_BOT_TOKEN = Read-E2ESecret 'Same disposable Telegram bot token'
-$env:TELEGRAM_AUTHORIZED_USER_ID = Read-Host 'Same authorized numeric Telegram user ID'
-$env:ESHOPI_DATABASE_URL = New-E2EDatabaseUrl -Role eshopi_worker -Database eshopi_e2e
-$keyPath = Join-Path $env:LOCALAPPDATA 'eshopi-e2e-test-key.xml'
-$protectedKey = Import-Clixml -LiteralPath $keyPath
-$env:ESHOPI_CREDENTIAL_KEY = [Net.NetworkCredential]::new('', $protectedKey).Password
-$protectedKey.Dispose()
-Remove-Variable protectedKey
-$env:ESHOPI_EMAIL_CLASSIFICATION_ENABLED = 'true'
-$env:ESHOPI_EMAIL_CLASSIFICATION_API_KEY = Read-E2ESecret 'Test OpenAI classification key for Worker'
-$env:ESHOPI_EMAIL_CLASSIFICATION_MODEL = Read-Host 'Responses model with structured output for classification'
-uv run --locked --no-env-file python -I -B scripts/validate-launch.py worker
-uv run --locked --no-env-file python -m eshopi_agent.worker
+.\scripts\setup-env.ps1 -Role Worker -Environment E2E -Configure
+.\scripts\setup-env.ps1 -Role Worker -Environment E2E -Start
 ```
 
 | Check | Expected result and data check |
@@ -413,24 +398,24 @@ For the **configured-model pilot**, repeat the category check with 16 fresh synt
 In the Worker terminal stop the worker. Use preflight only for invalid-key checks so no live tasks are claimed. These commands do not update any stored key or launcher profile.
 
 ```powershell
+.\scripts\setup-env.ps1 -Role Worker -Environment E2E
 $savedE2EKey = $env:ESHOPI_CREDENTIAL_KEY
 try {
     Remove-Item Env:ESHOPI_CREDENTIAL_KEY
-    uv run --locked --no-env-file python -I -B scripts/validate-launch.py worker
+    uv run --locked --no-env-file python -I -B scripts/validate-launch.py worker e2e
     if ($LASTEXITCODE -eq 0) { throw 'Missing Fernet key was accepted.' }
     $env:ESHOPI_CREDENTIAL_KEY = uv run --locked --no-env-file python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode('ascii'))"
     if ($LASTEXITCODE -ne 0 -or -not $env:ESHOPI_CREDENTIAL_KEY) { throw 'Could not generate the unrelated test key.' }
-    uv run --locked --no-env-file python -I -B scripts/validate-launch.py worker
+    uv run --locked --no-env-file python -I -B scripts/validate-launch.py worker e2e
     if ($LASTEXITCODE -eq 0) { throw 'Unrelated Fernet key was accepted.' }
 } finally {
     $env:ESHOPI_CREDENTIAL_KEY = $savedE2EKey
     Remove-Variable savedE2EKey
 }
-uv run --locked --no-env-file python -I -B scripts/validate-launch.py worker
-uv run --locked --no-env-file python -m eshopi_agent.worker
+.\scripts\setup-env.ps1 -Role Worker -Environment E2E -Start
 ```
 
-Expect a malformed-key error for the missing key, a safe `[Fernet key]` mismatch for the unrelated key, and success with the original. Expect unchanged credential revisions and verifier count in step 3 queries and no dispatch attempts during preflight. Cross-check Q2 before and after the stopped period.
+Expect a missing setting diagnostic for the missing key, a safe `[Fernet key]` mismatch for the unrelated key, and success with the original. Expect unchanged credential revisions and verifier count in step 3 queries and no dispatch attempts during preflight. Cross-check Q2 before and after the stopped period.
 
 Use `support` for the disable/enable drill after deleting the shop monitor. Wait for any in-flight support send to settle before establishing the observation window.
 
