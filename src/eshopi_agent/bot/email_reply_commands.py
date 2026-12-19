@@ -11,14 +11,19 @@ from eshopi_agent.bot.outbound_email_repository import (
     PostgresOutboundQueue,
     approved_reply,
 )
-from eshopi_agent.bot.task_confirmation import SEND_REPLY, Confirmation, Origin
+from eshopi_agent.bot.task_confirmation import (
+    CONTEXT_DISCARD,
+    SEND_REPLY,
+    Confirmation,
+    Origin,
+)
 from eshopi_agent.bot.tools import Approval, Intent, Prepared
 from eshopi_agent.shared.outbound_email import ApprovedEmail, safe_content
 from eshopi_agent.shared.tasks import StoreUnavailable
 
 POLICY = "email_reply_policy"
 DISCARD = "discard_email_reply"
-OPERATIONS = frozenset((POLICY, DISCARD, SEND_REPLY))
+OPERATIONS = frozenset((POLICY, DISCARD, CONTEXT_DISCARD, SEND_REPLY))
 COMMANDS = (
     "List recent email in",
     "Show recent email",
@@ -216,15 +221,31 @@ class ReplyCommands:
                     return NO_MATCH
                 result = await self._outbound.enqueue(scope, key, message)
                 if result.id:
+                    if message.reply_locale == "pl":
+                        return "Wiadomość została dodana do kolejki. Wynik pojawi się tutaj."
+                    if message.reply_locale == "en":
+                        return "Email queued. The delivery result will appear here."
                     return f"Queued email {result.id}"
                 if result.outcome == "unverified":
                     return "Email queueing could not be verified. Reopen the draft to check for a saved job."
                 return NO_MATCH
             data = json.loads(raw)
-            if operation == DISCARD:
-                return await self._requests.change(
-                    scope, key, UUID(data["draft"]), data["revision"], None
+            if operation in {DISCARD, CONTEXT_DISCARD}:
+                changed = await self._requests.change(
+                    scope,
+                    key,
+                    UUID(data["draft"]),
+                    data["revision"],
+                    None,
+                    require_authorization=operation == CONTEXT_DISCARD,
                 )
+                if operation == CONTEXT_DISCARD and data.get("locale") == "pl":
+                    return (
+                        "Odrzucono wersję roboczą."
+                        if changed != NO_MATCH
+                        else "Ta wersja robocza jest niedostępna."
+                    )
+                return changed
             if operation == POLICY:
                 return await self._requests.policy(
                     scope,

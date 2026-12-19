@@ -252,6 +252,10 @@ class TaskManagement:
         self._confirmation = Confirmation(self._clock)
         self._selections: dict[Scope, TaskSelection] = {}
 
+    @property
+    def confirmation(self) -> Confirmation:
+        return self._confirmation
+
     def _allowed(self, scope: Scope, operation: str) -> bool:
         return (
             scope.actor == self._authorized_user

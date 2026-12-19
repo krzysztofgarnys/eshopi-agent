@@ -153,7 +153,7 @@ uv run --locked alembic upgrade head
 uv run --locked alembic current
 ```
 
-For IMAP, classification, SMTP, or AI replies, create the dedicated roles and apply `docs/credential-store-grants.sql` as an administrator after migrations. Expect `0008_ai_email_reply (head)`. Follow the two-stage credential cutover instructions for a legacy database with existing accounts. [README database setup](../README.md#start-postgresql-and-enable-task-management) · [Credential quickstart](../specs/007-secure-credential-store/quickstart.md) · [Reply quickstart](../specs/010-ai-email-reply-generation/quickstart.md)
+For IMAP, classification, SMTP, or AI replies, create the dedicated roles and apply `docs/credential-store-grants.sql` as an administrator after migrations. Expect `0009_conversational_replies (head)`. Follow the two-stage credential cutover instructions for a legacy database with existing accounts. [README database setup](../README.md#start-postgresql-and-enable-task-management) · [Credential quickstart](../specs/007-secure-credential-store/quickstart.md) · [Reply quickstart](../specs/011-conversational-result-delivery/quickstart.md)
 
 Feature 010 lets the authorized private Telegram user select a received INBOX message
 by its scoped reference and request a grounded English or Polish draft. The Bot and
@@ -200,6 +200,7 @@ On the merged baseline, the default suite was rerun for this inventory and passe
 | 008 Classification | Fixture-based and database verification are recorded. | Live IMAP–model–Telegram classification and summary delivery and the configured-model accuracy and summary pilot remain pending. [Feature 008 results](../specs/008-ai-email-classification/quickstart.md#verification-record) |
 | 009 SMTP sending | Authentication-only verification reported for both accounts. PostgreSQL confirms acceptance in both TLS modes, revocation before DATA, terminal cleanup and later IMAP cursor progress. | End-recipient receipt and exact content, live Telegram status and denial checks, and credential rotation walkthroughs. [Feature 009 results](../specs/009-smtp-email-sending/quickstart.md#verification-record) |
 | 010 AI email replies | PostgreSQL recorded shop discovery, drafting, regeneration, and one SMTP-accepted reply with one DATA permit. The recipient confirmed receipt. | Thread headers, live authorization revocation, and the remaining walkthrough checks. [Feature 010 results](../specs/010-ai-email-reply-generation/quickstart.md#verification-record) |
+| 011 Conversational email replies | Automated verification covers result delivery, scoped context, stale controls, and confirmed handoff. | Live Telegram interaction, provider results, recipient receipt and revocation. [Feature 011 walkthrough](../specs/011-conversational-result-delivery/quickstart.md) |
 
 ## Remaining limitations
 

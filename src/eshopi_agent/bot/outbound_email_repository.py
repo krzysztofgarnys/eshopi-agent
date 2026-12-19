@@ -2,13 +2,16 @@
 
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import Literal
 from uuid import UUID, uuid4
 
 from sqlalchemy import ColumnElement, delete, insert, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.engine import URL
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eshopi_agent.bot.result_notification_repository import enroll
 from eshopi_agent.bot.tools import Scope
 from eshopi_agent.shared.database import PostgresStore, database_now
 from eshopi_agent.shared.email_reply import (
@@ -83,7 +86,11 @@ async def _sender(
 
 
 def approved_reply(
-    draft: ReplyDraftRow, payload: ReplyDraftPayloadRow, sender: SenderIdentity
+    draft: ReplyDraftRow,
+    payload: ReplyDraftPayloadRow,
+    sender: SenderIdentity,
+    *,
+    locale: Literal["en", "pl"] | None = None,
 ) -> ApprovedEmail | None:
     if (
         sender.account_id != draft.account_id
@@ -105,6 +112,7 @@ def approved_reply(
         reply_draft_id=draft.id,
         reply_revision=draft.revision,
         reply_grant_id=draft.reply_ai_grant_id,
+        reply_locale=locale,
     )
 
 
@@ -127,6 +135,10 @@ async def _receipt(session: AsyncSession, scope: Scope, key: str) -> UUID | None
 
 
 class PostgresOutboundQueue(PostgresStore):
+    def __init__(self, url: URL, *, notifications: bool = False) -> None:
+        super().__init__(url)
+        self._notifications = notifications
+
     async def sender(self, alias: str) -> SenderIdentity | None:
         try:
             async with self._session() as session:
@@ -198,7 +210,10 @@ class PostgresOutboundQueue(PostgresStore):
                         draft.state != "open"
                         or draft.expires_at <= await database_now(session)
                         or payload is None
-                        or approved_reply(draft, payload, sender) != email
+                        or approved_reply(
+                            draft, payload, sender, locale=email.reply_locale
+                        )
+                        != email
                     ):
                         return QueueResult(None, "authorization_changed")
                 receipt = await session.scalar(
@@ -252,6 +267,15 @@ class PostgresOutboundQueue(PostgresStore):
                     )
                 )
                 if draft is not None:
+                    if self._notifications:
+                        enroll(
+                            session,
+                            scope,
+                            "reply_delivery",
+                            job_id,
+                            email.reply_locale or "en",
+                            now,
+                        )
                     draft.state = "queued"
                     draft.updated_at = now
                     await session.execute(

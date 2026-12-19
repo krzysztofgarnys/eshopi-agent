@@ -9,10 +9,13 @@ from collections.abc import Mapping
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from hashlib import sha256
+from time import time
 from typing import Self
 from urllib.parse import quote
 from uuid import uuid4
 
+from sqlalchemy.exc import SQLAlchemyError
 from telegram import Bot, LinkPreviewOptions, Message, Update
 from telegram.constants import ChatType
 from telegram.error import (
@@ -30,15 +33,25 @@ from eshopi_agent.bot.communication import (
     reply_for,
 )
 from eshopi_agent.bot.conversation import Conversation, LLMSettings
+from eshopi_agent.bot.conversation_context_repository import (
+    PostgresConversationContext,
+    Presentation,
+)
+from eshopi_agent.bot.conversational_email_replies import ConversationalReplies
+from eshopi_agent.bot.email_reply_commands import COMMAND as LITERAL_REPLY
 from eshopi_agent.bot.email_reply_commands import ReplyCommands
 from eshopi_agent.bot.email_reply_repository import PostgresReplyRequests
 from eshopi_agent.bot.openai_llm import OpenAITextGenerator
 from eshopi_agent.bot.outbound_email_repository import PostgresOutboundQueue
+from eshopi_agent.bot.result_notification_repository import PostgresResultNotifications
+from eshopi_agent.bot.result_notifications import LOG as RESULT_LOG
+from eshopi_agent.bot.result_notifications import notification_loop, telegram_poster
 from eshopi_agent.bot.task_confirmation import Origin, PreviewReply
 from eshopi_agent.bot.task_management import LOG as TASK_LOG
 from eshopi_agent.bot.task_management import UNAVAILABLE, TaskManagement, TaskReply
 from eshopi_agent.bot.task_repository import PostgresTaskStore
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.shared.conversational_replies import CONVERSATIONAL_REPLIES_ENABLED
 from eshopi_agent.shared.database import database_url
 from eshopi_agent.shared.email_reply import REPLY_ENABLED
 from eshopi_agent.shared.tasks import CLASSIFICATION_ENABLED
@@ -56,12 +69,18 @@ class BotSettings:
     tasks_database: str = field(default="", repr=False)
     classification_enabled: bool = False
     reply_enabled: bool = False
+    conversational_replies: bool = False
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Self:
         token, numeric_id = telegram_identity(env)
         tasks_enabled = env.get("ESHOPI_TASKS_ENABLED", "").strip().lower() == "true"
         reply_enabled = env.get(REPLY_ENABLED, "").strip().lower() == "true"
+        conversational = (
+            env.get(CONVERSATIONAL_REPLIES_ENABLED, "").strip().lower() == "true"
+        )
+        if conversational and not reply_enabled:
+            raise ValueError("Conversational replies require email reply drafting.")
         if reply_enabled and not tasks_enabled:
             raise ValueError("Bot reply drafting requires task management.")
         return cls(
@@ -72,6 +91,7 @@ class BotSettings:
             env.get("ESHOPI_DATABASE_URL", ""),
             env.get(CLASSIFICATION_ENABLED, "").strip().lower() == "true",
             reply_enabled,
+            conversational,
         )
 
 
@@ -79,11 +99,14 @@ class BotSettings:
 class TaskMode:
     bot_id: int
     service: TaskManagement | None
+    conversational: ConversationalReplies | None = None
 
 
 def configure_logging() -> None:
     handler = logging.StreamHandler()
-    handler.addFilter(lambda record: record.name in {LOG.name, TASK_LOG.name})
+    handler.addFilter(
+        lambda record: record.name in {LOG.name, TASK_LOG.name, RESULT_LOG.name}
+    )
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
@@ -170,6 +193,114 @@ async def _task_reply(
     return await mode.service.propose(origin, raw_text, correlation_id)
 
 
+async def _present(
+    bot: Bot,
+    flow: ConversationalReplies,
+    scope: Scope,
+    result: Presentation,
+) -> None:
+    try:
+        async with asyncio.timeout(12):
+            message_id = await telegram_poster(bot)(scope, result)
+        if result.view_id is not None:
+            await flow.context.bind(result.view_id, scope, message_id)
+    except (TelegramError, SQLAlchemyError, TimeoutError, ValueError):
+        LOG.warning("actor=%s operation=reply_view result=unverified", scope.actor)
+
+
+async def _callback(
+    bot: Bot,
+    update: Update,
+    authorized_user_id: int,
+    mode: TaskMode | None,
+) -> None:
+    query = update.callback_query
+    if (
+        query is None
+        or mode is None
+        or mode.conversational is None
+        or mode.service is None
+    ):
+        return
+    message = query.message
+    if (
+        not isinstance(message, Message)
+        or message.chat.id <= 0
+        or not is_authorized(
+            authorized_user_id,
+            query.from_user.id,
+            message.chat.type == ChatType.PRIVATE,
+        )
+        or message.from_user is None
+        or message.from_user.id != mode.bot_id
+        or message.forward_origin is not None
+        or not isinstance(query.data, str)
+        or type(update.update_id) is not int
+    ):
+        return
+    scope = Scope(query.from_user.id, message.chat.id, mode.bot_id)
+    key = "cb:" + sha256(query.id.encode()).hexdigest()
+    result = await mode.conversational.callback(
+        Origin(scope, key, int(time())),
+        query.data,
+        update.update_id,
+        message.message_id,
+        mode.service.confirmation,
+    )
+    try:
+        await query.answer()
+    except TelegramError:
+        pass
+    await _present(bot, mode.conversational, scope, result)
+
+
+async def _contextual_text(
+    bot: Bot,
+    update: Update,
+    mode: TaskMode,
+    message: Message,
+    actor: int,
+    raw_text: str,
+) -> bool:
+    flow, service = mode.conversational, mode.service
+    if (
+        flow is None
+        or service is None
+        or raw_text.strip() == "/confirm"
+        or LITERAL_REPLY.match(raw_text) is not None
+        or message.forward_origin is not None
+        or type(message.message_id) is not int
+        or not 0 < message.message_id <= 2**63 - 1
+        or type(update.update_id) is not int
+        or not isinstance(message.date, datetime)
+        or message.date.tzinfo is None
+    ):
+        return False
+    scope = Scope(actor, message.chat.id, mode.bot_id)
+    origin = Origin(
+        scope,
+        f"telegram:{mode.bot_id}:{scope.chat}:{message.message_id}",
+        int(message.date.timestamp()),
+    )
+    original = message.reply_to_message
+    anchor_id = None
+    if original is not None:
+        anchor_id = (
+            original.message_id if _preview_reply(message, scope) is not None else 0
+        )
+    result = await flow.text(
+        origin,
+        raw_text,
+        update.update_id,
+        anchor_id,
+        service.confirmation,
+    )
+    if result is None:
+        return False
+    await _present(bot, flow, scope, result)
+    return True
+
+
 async def handle_update(
     bot: Bot,
     update: Update,
@@ -177,6 +308,9 @@ async def handle_update(
     conversation: Conversation | None = None,
     task_mode: TaskMode | None = None,
 ) -> None:
+    if update.callback_query is not None:
+        await _callback(bot, update, authorized_user_id, task_mode)
+        return
     message = update.message
     sender = message.from_user if message is not None else None
     sender_id = sender.id if sender is not None and type(sender.id) is int else None
@@ -213,6 +347,8 @@ async def handle_update(
     task_reply = kind == "text" and task_mode is not None
     if kind == "text" and task_mode is not None:
         assert sender_id is not None
+        if await _contextual_text(bot, update, task_mode, message, sender_id, raw_text):
+            return
         task_result = await _task_reply(
             task_mode, message, sender_id, raw_text, correlation_id
         )
@@ -269,8 +405,13 @@ async def _poll(
     delay = 1
     while True:
         try:
+            allowed = (
+                ["message", "callback_query"]
+                if task_mode and task_mode.conversational
+                else ["message"]
+            )
             updates = await bot.get_updates(
-                offset=offset, timeout=25, allowed_updates=["message"]
+                offset=offset, timeout=25, allowed_updates=allowed
             )
         except RetryAfter as error:
             wait = error.retry_after
@@ -307,6 +448,7 @@ async def run(settings: BotSettings) -> int:
                 )
             conversation = Conversation(settings.llm, settings.token, provider)
             task_mode = None
+            notices = None
             if settings.tasks_enabled:
                 task_mode = TaskMode(bot.id, None)
                 try:
@@ -317,15 +459,37 @@ async def run(settings: BotSettings) -> int:
                     )
                 else:
                     store = await stack.enter_async_context(PostgresTaskStore(url))
+                    protected = (
+                        settings.token,
+                        settings.llm.api_key,
+                        settings.tasks_database,
+                        url.password or "",
+                        quote(url.password or "", safe=""),
+                    )
                     outbound = await stack.enter_async_context(
-                        PostgresOutboundQueue(url)
+                        PostgresOutboundQueue(
+                            url, notifications=settings.conversational_replies
+                        )
                     )
                     replies = None
+                    flow = None
                     if settings.reply_enabled:
                         requests = await stack.enter_async_context(
-                            PostgresReplyRequests(url)
+                            PostgresReplyRequests(
+                                url, notifications=settings.conversational_replies
+                            )
                         )
                         replies = ReplyCommands(requests, outbound)
+                        if settings.conversational_replies:
+                            context = await stack.enter_async_context(
+                                PostgresConversationContext(url)
+                            )
+                            notices = await stack.enter_async_context(
+                                PostgresResultNotifications(url)
+                            )
+                            flow = ConversationalReplies(
+                                context, requests, outbound, protected
+                            )
                     task_mode = TaskMode(
                         bot.id,
                         TaskManagement(
@@ -333,21 +497,35 @@ async def run(settings: BotSettings) -> int:
                             bot.id,
                             provider,
                             store,
-                            (
-                                settings.token,
-                                settings.llm.api_key,
-                                settings.tasks_database,
-                                url.password or "",
-                                quote(url.password or "", safe=""),
-                            ),
+                            protected,
                             classification_enabled=settings.classification_enabled,
                             outbound=outbound,
                             replies=replies,
                         ),
+                        flow,
                     )
             LOG.info("operation=startup result=ready")
             operation = "poll"
-            await _poll(bot, settings.authorized_user_id, conversation, task_mode)
+            if notices is None:
+                await _poll(bot, settings.authorized_user_id, conversation, task_mode)
+            else:
+                assert task_mode is not None and task_mode.conversational is not None
+                notifier = asyncio.create_task(
+                    notification_loop(
+                        notices,
+                        bot,
+                        settings.authorized_user_id,
+                        protected,
+                        task_mode.conversational.context,
+                    )
+                )
+                try:
+                    await _poll(
+                        bot, settings.authorized_user_id, conversation, task_mode
+                    )
+                finally:
+                    notifier.cancel()
+                    await asyncio.gather(notifier, return_exceptions=True)
     except TelegramError:
         LOG.error("operation=%s result=terminal", operation)
         return 1

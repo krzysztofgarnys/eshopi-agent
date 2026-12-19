@@ -60,10 +60,10 @@ chaining, and `store=False`. Validate the strict response and all field relation
 | Field | Accepted values |
 |---|---|
 | `language` | A supported language (`en` or `pl` initially), or a request for clarification. An explicit supported override takes precedence. |
-| `phrases` | Bounded allowlisted IDs for neutral acknowledgement, relevant information requests and closing. The renderer owns the translated text. |
-| `fact_ids` | Only exact IDs of facts explicitly provided by the user for this reply. Local validation rejects unknown IDs; the renderer includes those facts without changing their meaning or suggesting verification. |
+| `phrases` | Bounded allowlisted IDs for neutral acknowledgement, relevant information requests and closing. The renderer owns the translated text and removes information requests when the operator prohibits questions. |
 
-Accept no free text for factual content, routing or tool actions. Render a neutral
+The renderer includes all validated facts supplied by the operator for this reply,
+verbatim and in order. Accept no model-supplied factual text, routing or tool actions. Render a neutral
 draft or ask the user to clarify. Unsupported language, refusal, incomplete output
 or injection-like data must leave previous drafts intact and disclose no raw model text.
 

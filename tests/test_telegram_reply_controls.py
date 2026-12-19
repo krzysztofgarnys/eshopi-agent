@@ -1,0 +1,122 @@
+import asyncio
+from datetime import UTC, datetime
+from typing import cast
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from telegram import Bot, CallbackQuery, Chat, Message, Update, User
+from telegram.error import BadRequest
+
+from eshopi_agent.bot import runtime
+from eshopi_agent.bot.conversation import Conversation, LLMSettings
+from eshopi_agent.bot.conversation_context_repository import Presentation
+from eshopi_agent.bot.conversational_email_replies import ConversationalReplies
+from eshopi_agent.bot.runtime import TaskMode, handle_update
+from eshopi_agent.bot.task_confirmation import Confirmation
+from eshopi_agent.bot.task_management import TaskManagement
+
+
+def test_callback_uses_clicker_identity_and_does_not_confirm() -> None:
+    async def scenario() -> None:
+        bot = MagicMock(spec=Bot)
+        bot_user = User(102, "Reply Bot", True)
+        chat = Chat(101, "private")
+        bot_message = Message(
+            10, datetime.now(UTC), chat, from_user=bot_user, text="Draft"
+        )
+        bot.send_message = AsyncMock(return_value=bot_message)
+        bot.answer_callback_query = AsyncMock(return_value=True)
+        flow = MagicMock(spec=ConversationalReplies)
+        flow.callback = AsyncMock(return_value=Presentation("Selected"))
+        service = MagicMock(spec=TaskManagement)
+        service.confirmation = Confirmation()
+        mode = TaskMode(
+            102, cast(TaskManagement, service), cast(ConversationalReplies, flow)
+        )
+
+        for update_id, actor in ((1, 999), (2, 100)):
+            query = CallbackQuery(
+                f"query-{actor}",
+                User(actor, "User", False),
+                "private-chat",
+                message=bot_message,
+                data="r11:" + "a" * 32,
+            )
+            query.set_bot(bot)
+            await handle_update(
+                bot, Update(update_id, callback_query=query), 100, task_mode=mode
+            )
+
+        flow.callback.assert_awaited_once()
+        origin = flow.callback.await_args.args[0]
+        assert (origin.scope.actor, origin.scope.chat, origin.scope.bot) == (
+            100,
+            101,
+            102,
+        )
+        service.confirm.assert_not_called()
+        bot.send_message.assert_awaited_once()
+
+    asyncio.run(scenario())
+
+
+def test_poller_finishes_revise_callback_before_fast_followup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        bot = MagicMock(spec=Bot)
+        actor = User(100, "Operator", False)
+        chat = Chat(101, "private")
+        bot_message = Message(
+            10,
+            datetime.now(UTC),
+            chat,
+            from_user=User(102, "Reply Bot", True),
+            text="Draft",
+        )
+        callback = Update(
+            20,
+            callback_query=CallbackQuery(
+                "revise",
+                actor,
+                "private-chat",
+                message=bot_message,
+                data="r11:" + "a" * 32,
+            ),
+        )
+        followup = Update(
+            21,
+            message=Message(
+                11, datetime.now(UTC), chat, from_user=actor, text="Po polsku, proszę."
+            ),
+        )
+        bot.get_updates = AsyncMock(
+            side_effect=[[followup, callback], BadRequest("fixture stop")]
+        )
+        completed: list[int] = []
+
+        async def handler(
+            client: Bot,
+            update: Update,
+            authorized_user_id: int,
+            conversation: Conversation | None,
+            task_mode: TaskMode | None,
+        ) -> None:
+            if update.callback_query is not None:
+                await asyncio.sleep(0)
+            else:
+                assert completed == [20]
+            completed.append(update.update_id)
+
+        monkeypatch.setattr(runtime, "handle_update", handler)
+        flow = cast(ConversationalReplies, MagicMock(spec=ConversationalReplies))
+        with pytest.raises(BadRequest, match="fixture stop"):
+            await runtime._poll(
+                bot,
+                100,
+                Conversation(LLMSettings(), "fixture-token", None),
+                TaskMode(102, None, flow),
+            )
+        assert completed == [20, 21]
+
+    asyncio.run(scenario())
