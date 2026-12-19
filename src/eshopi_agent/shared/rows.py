@@ -528,6 +528,9 @@ class OutboundJobRow(Base):
     settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     claim_token: Mapped[UUID | None]
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reply_draft_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("email_reply_drafts.id"), unique=True
+    )
 
 
 class OutboundPayloadRow(Base):
@@ -540,6 +543,8 @@ class OutboundPayloadRow(Base):
     recipients: Mapped[list[str]] = mapped_column(ARRAY(String(254)))
     subject: Mapped[str] = mapped_column(String(512))
     body: Mapped[str] = mapped_column(Text)
+    in_reply_to: Mapped[str | None] = mapped_column(Text)
+    references: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
 
 
 class OutboundAttemptRow(Base):

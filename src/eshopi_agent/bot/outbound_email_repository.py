@@ -4,21 +4,29 @@ from dataclasses import dataclass
 from datetime import timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import ColumnElement, insert, select
+from sqlalchemy import ColumnElement, delete, insert, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eshopi_agent.bot.tools import Scope
 from eshopi_agent.shared.database import PostgresStore, database_now
+from eshopi_agent.shared.email_reply import (
+    ReplyDraftPayloadRow,
+    ReplyDraftRow,
+    ReplyThread,
+)
+from eshopi_agent.shared.email_reply_authorization import active_grant, locked_source
 from eshopi_agent.shared.outbound_email import (
     ApprovedEmail,
     EmailState,
     EmailStatus,
+    MessageContent,
     SenderIdentity,
 )
 from eshopi_agent.shared.rows import (
     EmailAccountRow,
+    LockedEmailAccount,
     OutboundJobRow,
     OutboundPayloadRow,
     ReceiptRow,
@@ -40,7 +48,7 @@ class StatusResult:
 
 
 async def _sender(
-    session: AsyncSession, *, alias: str, account_id: UUID | None = None
+    session: AsyncSession, *, alias: str | None = None, account_id: UUID | None = None
 ) -> SenderIdentity | None:
     statement = (
         select(
@@ -53,11 +61,12 @@ async def _sender(
         )
         .join(SmtpProfileRow, SmtpProfileRow.account_id == EmailAccountRow.id)
         .where(
-            EmailAccountRow.alias == alias,
             EmailAccountRow.enabled,
             SmtpProfileRow.enabled,
         )
     )
+    if alias is not None:
+        statement = statement.where(EmailAccountRow.alias == alias)
     if account_id is not None:
         statement = statement.where(EmailAccountRow.id == account_id)
     row = (await session.execute(statement)).one_or_none()
@@ -70,6 +79,32 @@ async def _sender(
         authorization_generation=row.authorization_generation,
         profile_revision=row.revision,
         credential_revision=row.credential_revision,
+    )
+
+
+def approved_reply(
+    draft: ReplyDraftRow, payload: ReplyDraftPayloadRow, sender: SenderIdentity
+) -> ApprovedEmail | None:
+    if (
+        sender.account_id != draft.account_id
+        or sender.authorization_generation != draft.account_generation
+        or not payload.recipient
+        or not payload.subject
+        or not payload.in_reply_to
+        or not payload.references
+    ):
+        return None
+    return ApprovedEmail(
+        sender=sender,
+        content=MessageContent(
+            recipients=(payload.recipient,),
+            subject=payload.subject,
+            body=payload.body,
+            thread=ReplyThread(payload.in_reply_to, tuple(payload.references)),
+        ),
+        reply_draft_id=draft.id,
+        reply_revision=draft.revision,
+        reply_grant_id=draft.reply_ai_grant_id,
     )
 
 
@@ -99,6 +134,32 @@ class PostgresOutboundQueue(PostgresStore):
         except (SQLAlchemyError, ValueError):
             raise StoreUnavailable from None
 
+    async def reply_sender(self, account_id: UUID) -> SenderIdentity | None:
+        try:
+            async with self._session() as session:
+                return await _sender(session, account_id=account_id)
+        except (SQLAlchemyError, ValueError):
+            raise StoreUnavailable from None
+
+    async def _locked_reply(
+        self, session: AsyncSession, scope: Scope, email: ApprovedEmail
+    ) -> tuple[LockedEmailAccount | None, ReplyDraftRow | None]:
+        draft = await session.get(ReplyDraftRow, email.reply_draft_id)
+        if draft is None or (draft.actor_id, draft.chat_id, draft.bot_id) != (
+            scope.actor,
+            scope.chat,
+            scope.bot,
+        ):
+            return None, None
+        account = await locked_source(session, draft, draft.uidvalidity)
+        if (
+            account is None
+            or await active_grant(session, draft, draft.reply_ai_grant_id) is None
+        ):
+            return None, None
+        await session.refresh(draft, with_for_update=True)
+        return account, draft
+
     async def enqueue(
         self, scope: Scope, key: str, email: ApprovedEmail
     ) -> QueueResult:
@@ -106,7 +167,11 @@ class PostgresOutboundQueue(PostgresStore):
         job_id = uuid4()
         try:
             async with self._session.begin() as session:
-                account = await lock_email_account(session, sender.account_id)
+                draft = None
+                if email.reply_draft_id is not None:
+                    account, draft = await self._locked_reply(session, scope, email)
+                else:
+                    account = await lock_email_account(session, sender.account_id)
                 existing = await _receipt(session, scope, key)
                 if existing is not None:
                     return QueueResult(existing, "queued")
@@ -118,6 +183,24 @@ class PostgresOutboundQueue(PostgresStore):
                     != sender
                 ):
                     return QueueResult(None, "authorization_changed")
+                if email.reply_draft_id is not None:
+                    if draft is None:
+                        return QueueResult(None, "authorization_changed")
+                    linked = await session.scalar(
+                        select(OutboundJobRow.id).where(
+                            OutboundJobRow.reply_draft_id == draft.id, *_scope(scope)
+                        )
+                    )
+                    if linked is not None:
+                        return QueueResult(linked, "queued")
+                    payload = await session.get(ReplyDraftPayloadRow, draft.id)
+                    if (
+                        draft.state != "open"
+                        or draft.expires_at <= await database_now(session)
+                        or payload is None
+                        or approved_reply(draft, payload, sender) != email
+                    ):
+                        return QueueResult(None, "authorization_changed")
                 receipt = await session.scalar(
                     pg_insert(ReceiptRow)
                     .values(delivery_key=key)
@@ -130,6 +213,16 @@ class PostgresOutboundQueue(PostgresStore):
                         existing, "queued" if existing else "already_processed"
                     )
                 now = await database_now(session)
+                reply_job = {"reply_draft_id": draft.id} if draft is not None else {}
+                thread = email.content.thread
+                reply_payload = (
+                    {
+                        "in_reply_to": thread.parent,
+                        "references": list(thread.references),
+                    }
+                    if thread
+                    else {}
+                )
                 await session.execute(
                     insert(OutboundJobRow).values(
                         id=job_id,
@@ -145,6 +238,7 @@ class PostgresOutboundQueue(PostgresStore):
                         created_at=now,
                         updated_at=now,
                         eligible_until=now + timedelta(minutes=15),
+                        **reply_job,
                     )
                 )
                 await session.execute(
@@ -154,10 +248,19 @@ class PostgresOutboundQueue(PostgresStore):
                         recipients=list(email.content.recipients),
                         subject=email.content.subject,
                         body=email.content.body,
+                        **reply_payload,
                     )
                 )
+                if draft is not None:
+                    draft.state = "queued"
+                    draft.updated_at = now
+                    await session.execute(
+                        delete(ReplyDraftPayloadRow).where(
+                            ReplyDraftPayloadRow.draft_id == draft.id
+                        )
+                    )
             return QueueResult(job_id, "queued")
-        except SQLAlchemyError:
+        except (SQLAlchemyError, ValueError):
             try:
                 async with self._session() as session:
                     saved = await _receipt(session, scope, key)

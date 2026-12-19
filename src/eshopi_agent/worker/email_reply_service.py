@@ -1,0 +1,143 @@
+"""Run at most one explicit mailbox operation per Worker iteration."""
+
+import asyncio
+import logging
+
+from sqlalchemy.exc import SQLAlchemyError
+
+from eshopi_agent.shared.outbound_email import safe_content
+from eshopi_agent.shared.tasks import StoreUnavailable
+from eshopi_agent.worker.credential_crypto import CredentialCipher, CredentialError
+from eshopi_agent.worker.email_classification import minimize
+from eshopi_agent.worker.email_imap import (
+    ImapFailure,
+    MailContent,
+    read_reply_source,
+    recent_messages,
+)
+from eshopi_agent.worker.email_reply_repository import PostgresReplyWorker
+from eshopi_agent.worker.openai_email_reply import Language, OpenAIEmailReply
+
+LOG = logging.getLogger(__name__)
+
+
+class EmailReplyService:
+    def __init__(
+        self,
+        store: PostgresReplyWorker,
+        provider: OpenAIEmailReply,
+        cipher: CredentialCipher,
+        actor: int,
+        bot: int,
+        protected: tuple[str, ...],
+    ) -> None:
+        self._store = store
+        self._provider = provider
+        self._cipher = cipher
+        self._actor = actor
+        self._bot = bot
+        self._protected = protected
+
+    async def run_one(self, stop: asyncio.Event) -> bool:
+        try:
+            claim = await self._store.claim(self._actor, self._bot)
+            if claim is None:
+                return False
+            LOG.info(
+                "request=%s actor=%s operation=%s result=claimed",
+                claim.id,
+                self._actor,
+                claim.kind,
+            )
+            try:
+                inputs = await self._store.prepare(claim, self._cipher)
+                if inputs is None or stop.is_set():
+                    return True
+                protected = (
+                    *self._protected,
+                    inputs.password,
+                    inputs.endpoint.login,
+                )
+                if claim.kind == "discover":
+                    namespace, messages = await recent_messages(
+                        inputs.endpoint, inputs.password, 15.0
+                    )
+                    safe_messages = [
+                        type(message)(
+                            message.uid,
+                            message.received_at,
+                            cleaned.body[:160]
+                            if (
+                                cleaned := minimize(
+                                    MailContent("", message.subject), protected
+                                )
+                            )
+                            is not None
+                            else "",
+                        )
+                        for message in messages
+                    ]
+                    await self._store.publish_recent(claim, namespace, safe_messages)
+                    return True
+                if inputs.uidvalidity is None or inputs.uid is None:
+                    await self._store.fail(claim, "source_unavailable")
+                    return True
+                content, envelope = await read_reply_source(
+                    inputs.endpoint,
+                    inputs.password,
+                    inputs.uidvalidity,
+                    inputs.uid,
+                    15.0,
+                )
+                contains_secret = any(
+                    secret and (secret in content.subject or secret in content.body)
+                    for secret in protected
+                )
+                cleaned = None if contains_secret else minimize(content, protected)
+                if stop.is_set():
+                    return True
+                if cleaned is None:
+                    await self._store.fail(claim, "source_unavailable")
+                    return True
+                operation = await self._store.dispatch(claim)
+                if operation is None:
+                    return True
+                language: Language | None = None
+                if operation.language == "en":
+                    language = "en"
+                elif operation.language == "pl":
+                    language = "pl"
+                if any(
+                    value
+                    and (
+                        (safe := minimize(MailContent("", value), protected)) is None
+                        or safe.body != value
+                    )
+                    for value in [operation.instructions, *operation.facts]
+                ):
+                    await self._store.fail(claim, "unsafe_reply_inputs")
+                    return True
+                body = await self._provider.draft(
+                    cleaned,
+                    tuple(operation.facts),
+                    operation.instructions,
+                    language,
+                    20.0,
+                )
+                if not body or not safe_content(body, multiline=True):
+                    await self._store.fail(claim, "draft_unavailable")
+                else:
+                    await self._store.publish_draft(claim, body, envelope)
+                LOG.info(
+                    "request=%s actor=%s operation=%s result=processed",
+                    claim.id,
+                    self._actor,
+                    claim.kind,
+                )
+            except CredentialError:
+                await self._store.fail(claim, "email_credentials")
+            except ImapFailure as error:
+                await self._store.fail(claim, error.kind.value)
+            return True
+        except SQLAlchemyError:
+            raise StoreUnavailable from None

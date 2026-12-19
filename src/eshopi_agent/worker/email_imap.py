@@ -13,9 +13,15 @@ import subprocess
 import sys
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from email.header import decode_header
+from email.parser import BytesParser
+from email.policy import default
 from enum import StrEnum
 from threading import Timer
+
+from eshopi_agent.shared.email_reply import MESSAGE_ID, ReplyEnvelope, ReplyThread
+from eshopi_agent.shared.outbound_email import mailbox, safe_content
 
 UID_MAX = 2**32 - 1
 WINDOW = 256
@@ -85,6 +91,49 @@ class BoundedIMAP(imaplib.IMAP4_SSL):
 class MailContent:
     subject: str = field(repr=False)
     body: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class RecentMessage:
+    uid: int
+    received_at: datetime
+    subject: str = field(repr=False)
+
+
+def reply_envelope(raw: bytes, subject: str) -> ReplyEnvelope | None:
+    headers = BytesParser(policy=default).parsebytes(raw, headersonly=True)
+    if headers.defects:
+        return None
+    try:
+        fields = headers.get_all("Reply-To") or headers.get_all("From") or []
+        if len(fields) != 1 or fields[0].defects or len(fields[0].addresses) != 1:
+            return None
+        if any(group.display_name is not None for group in fields[0].groups):
+            return None
+        recipient = mailbox(fields[0].addresses[0].addr_spec)
+        parents = headers.get_all("Message-ID") or []
+        if len(parents) != 1 or parents[0].defects:
+            return None
+        parent = str(parents[0]).strip()
+        if not MESSAGE_ID.fullmatch(parent):
+            return None
+        chains = headers.get_all("References") or headers.get_all("In-Reply-To") or []
+        if len(chains) > 1:
+            return None
+        chain = str(chains[0]).split() if chains else []
+        if any(not MESSAGE_ID.fullmatch(item) for item in chain):
+            return None
+        if "References" not in headers and len(chain) > 1:
+            return None
+        refs = [item for item in dict.fromkeys(chain) if item != parent][-9:] + [parent]
+        while len(refs) > 1 and len(" ".join(refs)) > 1000:
+            refs.pop(0)
+        title = "Re: " + re.sub(r"^(?:re:\s*)+", "", subject.strip(), flags=re.I)
+        if not safe_content(title) or not title[4:].strip():
+            return None
+        return ReplyEnvelope(recipient, title, ReplyThread(parent, tuple(refs)))
+    except (AttributeError, ValueError):
+        return None
 
 
 class ContentIMAP(BoundedIMAP):
@@ -404,6 +453,20 @@ def _subject(raw: bytes) -> str:
 def _read_content(
     host: str, port: int, login: str, password: str, uidvalidity: int, uid: int
 ) -> MailContent:
+    content, _ = _read_exact(host, port, login, password, uidvalidity, uid)
+    return content
+
+
+def _read_exact(
+    host: str,
+    port: int,
+    login: str,
+    password: str,
+    uidvalidity: int,
+    uid: int,
+    *,
+    reply: bool = False,
+) -> tuple[MailContent, ReplyEnvelope | None]:
     if not 1 <= uid <= UID_MAX or not 1 <= uidvalidity <= UID_MAX:
         raise ImapFailure(FailureKind.PROTOCOL)
     if not 1 <= len(password) <= 1024 or any(
@@ -447,7 +510,17 @@ def _read_content(
             payload = base64.b64decode(b"".join(payload.split()), validate=True)
         if encoding == "QUOTED-PRINTABLE":
             payload = quopri.decodestring(payload)
-        return MailContent(subject, payload.decode(charset)[:4000])
+        content = MailContent(subject, payload.decode(charset)[:4000])
+        envelope = None
+        if reply:
+            headers = _fetch_literal(
+                client,
+                uid,
+                "HEADER.FIELDS (REPLY-TO FROM MESSAGE-ID REFERENCES IN-REPLY-TO)",
+                SUBJECT_BYTES,
+            )
+            envelope = reply_envelope(headers, subject)
+        return content, envelope
     except ssl.SSLError:
         raise ImapFailure(FailureKind.TLS) from None
     except (OSError, imaplib.IMAP4.abort):
@@ -465,14 +538,25 @@ def _read_content(
 def _content_child(
     endpoint: Endpoint, password: str, uidvalidity: int, uid: int, budget: float
 ) -> MailContent:
+    result = _content_request(
+        endpoint, password, budget, uidvalidity=uidvalidity, uid=uid
+    )
+    subject, body = result.get("subject"), result.get("body")
+    if not isinstance(subject, str) or not isinstance(body, str):
+        raise ImapFailure(FailureKind.PROTOCOL)
+    return MailContent(subject, body)
+
+
+def _content_request(
+    endpoint: Endpoint, password: str, budget: float, **fields: object
+) -> dict[str, object]:
     payload = json.dumps(
         {
             "host": endpoint.host,
             "port": endpoint.port,
             "login": endpoint.login,
             "password": password,
-            "uidvalidity": uidvalidity,
-            "uid": uid,
+            **fields,
         }
     ).encode("ascii")
     if len(payload) > INPUT_BYTES:
@@ -503,9 +587,11 @@ def _content_child(
         raise ImapFailure(FailureKind.TEMPORARY) from None
     try:
         result = json.loads(output)
+        if not isinstance(result, dict):
+            raise ImapFailure(FailureKind.PROTOCOL)
         if "failure" in result:
             raise ImapFailure(FailureKind(result["failure"]), result.get("namespace"))
-        return MailContent(result["subject"], result["body"])
+        return result
     except (KeyError, TypeError, ValueError):
         raise ImapFailure(FailureKind.PROTOCOL) from None
 
@@ -533,6 +619,126 @@ async def read_content(
         raise
 
 
+def _read_recent(host: str, port: int, login: str, password: str) -> dict[str, object]:
+    if not 1 <= len(password) <= 1024 or any(
+        not 32 <= ord(ch) <= 126 for ch in password
+    ):
+        raise ImapFailure(FailureKind.CREDENTIALS)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_default_certs()
+    client = ContentIMAP(host, port, ssl_context=context, timeout=5.0)
+    try:
+        client.login(login, password)
+        status, _ = client.select("INBOX", readonly=True)
+        _, readonly = client.response("READ-ONLY")
+        if status != "OK" or not readonly or any(value is None for value in readonly):
+            raise ImapFailure(FailureKind.PROTOCOL)
+        namespace = _number(client, "UIDVALIDITY")
+        high = _number(client, "UIDNEXT") - 1
+        low = max(1, high - WINDOW + 1)
+        records: list[dict[str, object]] = []
+        if high == 0:
+            return {"namespace": namespace, "messages": records}
+        status, rows = client.uid("FETCH", f"{low}:{high}", "(UID INTERNALDATE)")
+        if status != "OK":
+            raise ImapFailure(FailureKind.PROTOCOL)
+        identities: dict[int, datetime] = {}
+        for row in rows:
+            if row is None:
+                continue
+            match = re.fullmatch(
+                rb'[1-9][0-9]* \((?:UID (\d+) INTERNALDATE "([^"]+)"|INTERNALDATE "([^"]+)" UID (\d+))\)',
+                row,
+            )
+            if match is None:
+                raise ImapFailure(FailureKind.PROTOCOL)
+            uid = int(match[1] or match[4])
+            if not low <= uid <= high or uid in identities:
+                raise ImapFailure(FailureKind.PROTOCOL)
+            identities[uid] = datetime.strptime(
+                (match[2] or match[3]).decode("ascii").strip(), "%d-%b-%Y %H:%M:%S %z"
+            )
+        for uid in sorted(identities, reverse=True)[:10]:
+            subject = _subject(
+                _fetch_literal(client, uid, "HEADER.FIELDS (SUBJECT)", SUBJECT_BYTES)
+            )
+            records.append(
+                {
+                    "uid": uid,
+                    "received_at": identities[uid].isoformat(),
+                    "subject": subject[:160],
+                }
+            )
+        return {"namespace": namespace, "messages": records}
+    finally:
+        with suppress(OSError, imaplib.IMAP4.error, ImapFailure):
+            client.logout()
+        with suppress(OSError):
+            client.shutdown()
+
+
+async def _reply_request(
+    endpoint: Endpoint, password: str, budget: float, **fields: object
+) -> dict[str, object]:
+    if budget <= 0:
+        raise ImapFailure(FailureKind.TEMPORARY)
+    task = asyncio.create_task(
+        asyncio.to_thread(
+            _content_request, endpoint, password, min(budget, READ_SECONDS), **fields
+        )
+    )
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        with suppress(ImapFailure):
+            await task
+        raise
+
+
+async def recent_messages(
+    endpoint: Endpoint, password: str, budget: float
+) -> tuple[int, list[RecentMessage]]:
+    data = await _reply_request(endpoint, password, budget, recent=True)
+    namespace, messages = data.get("namespace"), data.get("messages")
+    if not isinstance(namespace, int) or not isinstance(messages, list):
+        raise ImapFailure(FailureKind.PROTOCOL)
+    try:
+        return namespace, [
+            RecentMessage(
+                item["uid"],
+                datetime.fromisoformat(item["received_at"]),
+                item["subject"],
+            )
+            for item in messages
+        ]
+    except (KeyError, TypeError, ValueError):
+        raise ImapFailure(FailureKind.PROTOCOL) from None
+
+
+async def read_reply_source(
+    endpoint: Endpoint, password: str, uidvalidity: int, uid: int, budget: float
+) -> tuple[MailContent, ReplyEnvelope | None]:
+    data = await _reply_request(
+        endpoint, password, budget, uidvalidity=uidvalidity, uid=uid, reply=True
+    )
+    try:
+        subject, body = data["subject"], data["body"]
+        if not isinstance(subject, str) or not isinstance(body, str):
+            raise ValueError
+        envelope = data["envelope"]
+        validated = None
+        if isinstance(envelope, dict):
+            thread = ReplyThread(
+                envelope["thread"]["parent"], tuple(envelope["thread"]["references"])
+            )
+            validated = ReplyEnvelope(
+                mailbox(envelope["recipient"]), envelope["subject"], thread
+            )
+        return MailContent(subject, body), validated
+    except (KeyError, TypeError, ValueError):
+        raise ImapFailure(FailureKind.PROTOCOL) from None
+
+
 def _child_main() -> int:
     try:
         raw = sys.stdin.buffer.read(INPUT_BYTES + 1)
@@ -542,6 +748,14 @@ def _child_main() -> int:
         if "cursor" in request:
             request["cursor"] = ReadCursor(**request["cursor"])
             output = asdict(read_mailbox(**request))
+        elif request.pop("recent", False):
+            output = _read_recent(**request)
+        elif request.pop("reply", False):
+            content, envelope = _read_exact(**request, reply=True)
+            output = {
+                **asdict(content),
+                "envelope": asdict(envelope) if envelope else None,
+            }
         else:
             output = asdict(_read_content(**request))
     except ImapFailure as error:

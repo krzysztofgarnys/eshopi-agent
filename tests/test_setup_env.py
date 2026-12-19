@@ -90,9 +90,17 @@ Assert-Setting OPENAI_API_KEY 'worker-key-fixture'
 Assert-Setting OPENAI_MODEL 'worker-model'
 Assert-Setting ESHOPI_DATABASE_URL 'worker-db-fixture'
 Assert-Setting ESHOPI_EMAIL_CLASSIFICATION_API_KEY $null
+Assert-Setting ESHOPI_EMAIL_REPLY_ENABLED 'false'
 Assert-Setting OPENAI_BASE_URL $null
 Assert-Setting PGPASSWORD $null
 Assert-Setting POSTGRES_PASSWORD $null
+
+& $env:FIXTURE_SETUP -Role Worker -Environment Local -Configure -EmailClassificationEnabled $false -EmailReplyEnabled $true
+& $env:FIXTURE_SETUP -Role Worker -Environment Local
+Assert-Setting ESHOPI_EMAIL_CLASSIFICATION_ENABLED 'false'
+Assert-Setting ESHOPI_EMAIL_REPLY_ENABLED 'true'
+Assert-Setting OPENAI_API_KEY 'worker-key-fixture'
+Assert-Setting OPENAI_MODEL 'worker-model'
 
 & $env:FIXTURE_SETUP -Role Bot -Environment E2E -DisableClassification
 Assert-Setting ESHOPI_EMAIL_CLASSIFICATION_ENABLED 'false'
@@ -102,6 +110,7 @@ Assert-Setting ESHOPI_DATABASE_URL 'bot-db-fixture'
 
 & $env:FIXTURE_SETUP -Role CredentialOperator -Environment E2E
 Assert-Setting TELEGRAM_BOT_TOKEN $null
+Assert-Setting ESHOPI_EMAIL_REPLY_ENABLED $null
 Assert-Setting OPENAI_API_KEY $null
 Assert-Setting OPENAI_MODEL $null
 Assert-Setting ESHOPI_CREDENTIAL_KEY 'operator-fernet-fixture'

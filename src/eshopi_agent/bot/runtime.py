@@ -30,6 +30,8 @@ from eshopi_agent.bot.communication import (
     reply_for,
 )
 from eshopi_agent.bot.conversation import Conversation, LLMSettings
+from eshopi_agent.bot.email_reply_commands import ReplyCommands
+from eshopi_agent.bot.email_reply_repository import PostgresReplyRequests
 from eshopi_agent.bot.openai_llm import OpenAITextGenerator
 from eshopi_agent.bot.outbound_email_repository import PostgresOutboundQueue
 from eshopi_agent.bot.task_confirmation import Origin, PreviewReply
@@ -38,6 +40,7 @@ from eshopi_agent.bot.task_management import UNAVAILABLE, TaskManagement, TaskRe
 from eshopi_agent.bot.task_repository import PostgresTaskStore
 from eshopi_agent.bot.tools import Scope
 from eshopi_agent.shared.database import database_url
+from eshopi_agent.shared.email_reply import REPLY_ENABLED
 from eshopi_agent.shared.tasks import CLASSIFICATION_ENABLED
 from eshopi_agent.shared.telegram_identity import telegram_identity
 
@@ -52,17 +55,23 @@ class BotSettings:
     tasks_enabled: bool = False
     tasks_database: str = field(default="", repr=False)
     classification_enabled: bool = False
+    reply_enabled: bool = False
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Self:
         token, numeric_id = telegram_identity(env)
+        tasks_enabled = env.get("ESHOPI_TASKS_ENABLED", "").strip().lower() == "true"
+        reply_enabled = env.get(REPLY_ENABLED, "").strip().lower() == "true"
+        if reply_enabled and not tasks_enabled:
+            raise ValueError("Bot reply drafting requires task management.")
         return cls(
             token,
             numeric_id,
             LLMSettings.from_env(env),
-            env.get("ESHOPI_TASKS_ENABLED", "").strip().lower() == "true",
+            tasks_enabled,
             env.get("ESHOPI_DATABASE_URL", ""),
             env.get(CLASSIFICATION_ENABLED, "").strip().lower() == "true",
+            reply_enabled,
         )
 
 
@@ -311,6 +320,12 @@ async def run(settings: BotSettings) -> int:
                     outbound = await stack.enter_async_context(
                         PostgresOutboundQueue(url)
                     )
+                    replies = None
+                    if settings.reply_enabled:
+                        requests = await stack.enter_async_context(
+                            PostgresReplyRequests(url)
+                        )
+                        replies = ReplyCommands(requests, outbound)
                     task_mode = TaskMode(
                         bot.id,
                         TaskManagement(
@@ -327,6 +342,7 @@ async def run(settings: BotSettings) -> int:
                             ),
                             classification_enabled=settings.classification_enabled,
                             outbound=outbound,
+                            replies=replies,
                         ),
                     )
             LOG.info("operation=startup result=ready")

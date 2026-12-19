@@ -7,12 +7,12 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
 from alembic import context
+from eshopi_agent.shared import email_reply
 from eshopi_agent.shared.database import CONNECT_ARGS, database_url
-from eshopi_agent.shared.rows import Base
 
 
 def migrate(connection: Connection) -> None:
-    context.configure(connection=connection, target_metadata=Base.metadata)
+    context.configure(connection=connection, target_metadata=email_reply.Base.metadata)
     with context.begin_transaction():
         context.run_migrations()
 

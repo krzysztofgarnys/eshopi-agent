@@ -271,13 +271,22 @@ def required_settings(component: str, env: Mapping[str, str]) -> list[str]:
         required.append("ESHOPI_CREDENTIAL_KEY")
     if component == "bot" and enabled("ESHOPI_LLM_ENABLED"):
         required.extend(("OPENAI_API_KEY", "OPENAI_MODEL"))
-    if component == "worker" and enabled(CLASSIFICATION_ENABLED):
+    if component == "worker" and (
+        enabled(CLASSIFICATION_ENABLED) or enabled("ESHOPI_EMAIL_REPLY_ENABLED")
+    ):
         required.extend(classification_provider_variables(env))
     return [name for name in required if not env.get(name, "").strip()]
 
 
 def validate(component: str, environment: str | None = None) -> None:
     env = os.environ
+    reply_enabled = env.get("ESHOPI_EMAIL_REPLY_ENABLED", "").strip().lower() == "true"
+    if (
+        component == "bot"
+        and reply_enabled
+        and env.get("ESHOPI_TASKS_ENABLED", "").strip().lower() != "true"
+    ):
+        raise SystemExit("Bot reply drafting requires ESHOPI_TASKS_ENABLED.")
     missing = required_settings(component, env)
     if missing:
         raise SystemExit("Missing required settings: " + ", ".join(missing))
@@ -288,9 +297,8 @@ def validate(component: str, environment: str | None = None) -> None:
         and env.get("ESHOPI_LLM_ENABLED", "").strip().lower() == "true"
     ):
         provider_model = "OPENAI_MODEL"
-    if (
-        component == "worker"
-        and env.get(CLASSIFICATION_ENABLED, "").strip().lower() == "true"
+    if component == "worker" and (
+        reply_enabled or env.get(CLASSIFICATION_ENABLED, "").strip().lower() == "true"
     ):
         _, provider_model = classification_provider_variables(env)
     if provider_model is not None and not re.fullmatch(
@@ -350,6 +358,23 @@ def validate(component: str, environment: str | None = None) -> None:
                 connection = engine.connect()
             with connection:
                 validate_database(connection, role, cipher)
+                if reply_enabled and component in {"bot", "worker"}:
+                    with database_step(
+                        "reply drafting schema and grants",
+                        "Apply the latest migration and credential-store-grants.sql as the database administrator.",
+                    ):
+                        connection.exec_driver_sql(
+                            "SELECT id FROM public.email_reply_ai_grants LIMIT 0"
+                        )
+                        connection.exec_driver_sql(
+                            "SELECT id FROM public.email_reply_operations LIMIT 0"
+                        )
+                        connection.exec_driver_sql(
+                            "SELECT id FROM public.email_reply_drafts LIMIT 0"
+                        )
+                        connection.exec_driver_sql(
+                            "SELECT reply_draft_id FROM public.outbound_email_jobs LIMIT 0"
+                        )
         finally:
             engine.dispose()
     except Exception:

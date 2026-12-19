@@ -9,6 +9,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eshopi_agent.shared.database import PostgresStore, database_now
+from eshopi_agent.shared.email_reply import ReplyDraftRow, ReplyThread
+from eshopi_agent.shared.email_reply_authorization import active_grant, locked_source
 from eshopi_agent.shared.outbound_email import SAFE_REASONS, EmailState, MessageContent
 from eshopi_agent.shared.rows import (
     CredentialRow,
@@ -130,6 +132,31 @@ async def _sender(
     ):
         return None
     return profile, credential, payload
+
+
+async def _locked_delivery_account(
+    session: AsyncSession, claim: OutboundClaim
+) -> LockedEmailAccount | None:
+    linked_id = await session.scalar(
+        select(OutboundJobRow.reply_draft_id).where(OutboundJobRow.id == claim.id)
+    )
+    if linked_id is None:
+        return await lock_email_account(session, claim.account_id)
+    draft = await session.get(ReplyDraftRow, linked_id)
+    if (
+        draft is None
+        or draft.state != "queued"
+        or (draft.account_id, draft.actor_id, draft.bot_id)
+        != (claim.account_id, claim.actor, claim.bot)
+    ):
+        return None
+    account = await locked_source(session, draft, draft.uidvalidity)
+    if (
+        account is None
+        or await active_grant(session, draft, draft.reply_ai_grant_id) is None
+    ):
+        return None
+    return account
 
 
 class PostgresOutboundWorker(PostgresStore):
@@ -264,7 +291,7 @@ class PostgresOutboundWorker(PostgresStore):
     ) -> SubmissionInput | None:
         try:
             async with self._session.begin() as session:
-                account = await lock_email_account(session, claim.account_id)
+                account = await _locked_delivery_account(session, claim)
                 job = await _fenced_job(session, claim)
                 now = await database_now(session)
                 if (
@@ -294,10 +321,23 @@ class PostgresOutboundWorker(PostgresStore):
                         credential.revision,
                         credential.ciphertext,
                     )
+                    thread = None
+                    if job.reply_draft_id is not None:
+                        if payload.in_reply_to is None or payload.references is None:
+                            raise ValueError("Missing reply thread")
+                        thread = ReplyThread(
+                            payload.in_reply_to, tuple(payload.references)
+                        )
+                    elif (
+                        payload.in_reply_to is not None
+                        or payload.references is not None
+                    ):
+                        raise ValueError("Unexpected reply thread")
                     content = MessageContent(
                         recipients=tuple(payload.recipients),
                         subject=payload.subject,
                         body=payload.body,
+                        thread=thread,
                     )
                 except (CredentialError, ValueError):
                     await _settle(
@@ -318,7 +358,7 @@ class PostgresOutboundWorker(PostgresStore):
     async def permit(self, claim: OutboundClaim) -> bool:
         try:
             async with self._session.begin() as session:
-                account = await lock_email_account(session, claim.account_id)
+                account = await _locked_delivery_account(session, claim)
                 job = await _fenced_job(session, claim)
                 now = await database_now(session)
                 if (
@@ -346,7 +386,7 @@ class PostgresOutboundWorker(PostgresStore):
             pass
         try:
             async with self._session.begin() as session:
-                account = await lock_email_account(session, claim.account_id)
+                account = await _locked_delivery_account(session, claim)
                 job = await _fenced_job(session, claim)
                 now = await database_now(session)
                 if (

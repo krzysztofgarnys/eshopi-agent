@@ -11,6 +11,9 @@ from time import time
 from uuid import UUID
 
 from eshopi_agent.bot.conversation import MAX_TEXT_LENGTH, TOO_LONG
+from eshopi_agent.bot.email_reply_commands import COMMAND as REPLY_COMMAND
+from eshopi_agent.bot.email_reply_commands import OPERATIONS as REPLY_OPERATIONS
+from eshopi_agent.bot.email_reply_commands import ReplyCommands
 from eshopi_agent.bot.llm import (
     FunctionProposal,
     FunctionProposer,
@@ -235,6 +238,7 @@ class TaskManagement:
         clock: Callable[[], float] | None = None,
         classification_enabled: bool = False,
         outbound: OutboundQueue | None = None,
+        replies: ReplyCommands | None = None,
     ) -> None:
         self._authorized_user = authorized_user
         self._bot_id = bot_id
@@ -242,6 +246,7 @@ class TaskManagement:
         self._store = store
         self._tools = registry(store, self._allowed, classification_enabled, outbound)
         self._outbound = outbound
+        self._replies = replies
         self._secrets = tuple(secret for secret in secrets if secret)
         self._clock = time if clock is None else clock
         self._confirmation = Confirmation(self._clock)
@@ -358,6 +363,13 @@ class TaskManagement:
         if not text.strip() or self._protected(text):
             self._audit(scope, update, "interpret", "invalid_input", key)
             return TaskReply(UNAVAILABLE)
+        if REPLY_COMMAND.match(text):
+            if self._replies is None:
+                return TaskReply("AI email replies are disabled.")
+            response = await self._replies.propose(origin, text, self._confirmation)
+            if any(secret in response for secret in self._secrets):
+                return TaskReply(UNAVAILABLE)
+            return TaskReply(response)
         now = self._clock()
         self._selections = {
             scope: selection
@@ -518,6 +530,10 @@ class TaskManagement:
             return TaskReply(BAD_CONFIRMATION)
         key = approval.delivery_key
         self._audit(scope, update, "confirm", "accepted", key)
+        if approval.intent.operation in REPLY_OPERATIONS:
+            if self._replies is None:
+                return TaskReply(BAD_CONFIRMATION)
+            return self._reply(await self._replies.confirm(approval))
         try:
             result = await self._tools.execute(scope, approval)
         except ToolRejected as error:
