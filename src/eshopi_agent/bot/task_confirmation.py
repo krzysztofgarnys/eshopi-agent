@@ -18,6 +18,7 @@ PREVIEW_MARKER = "eshopi-confirm-v1:"
 PREVIEW_HEADER = (
     "Proposed change. Reply directly with /confirm within five minutes of your request."
 )
+PREVIEW_HEADER_PL = "Proponowana zmiana. Odpowiedz bezpośrednio poleceniem /confirm w ciągu pięciu minut."
 RECURRING_DELIVERY = "Authorize recurring Telegram reminders to the private chat shown."
 EMAIL_DELIVERY = "Authorize recurring read-only INBOX access and count-only alerts to the private chat shown."
 DELIVERY_OPERATIONS = frozenset({"create_task", "resume_task"})
@@ -26,8 +27,10 @@ MAX_PREVIEW_LENGTH = 2000
 OUTBOUND_HEADER = (
     "Proposed email. Reply directly with /confirm within five minutes of your request."
 )
+OUTBOUND_HEADER_PL = "Proponowany e-mail. Odpowiedz bezpośrednio poleceniem /confirm w ciągu pięciu minut."
 OUTBOUND_META = "\nApproval details\n"
 SEND_REPLY = "send_email_reply"
+CONTEXT_DISCARD = "discard_contextual_email_reply"
 type TrustedID = Annotated[int, Field(gt=0, le=2**63 - 1)]
 
 
@@ -69,13 +72,25 @@ def _delivery_text(operation: str, arguments: dict[str, JsonValue]) -> str | Non
 def _render_outbound(body: PreviewBody) -> str:
     approved = ApprovedEmail.model_validate_json(json.dumps(body.arguments))
     sender, message = approved.sender, approved.content
+    header, from_label, to_label, subject_label, body_label = (
+        (OUTBOUND_HEADER_PL, "Od", "Do", "Temat", "Treść")
+        if approved.reply_locale == "pl"
+        else (OUTBOUND_HEADER, "From", "To", "Subject", "Body")
+    )
     envelope = (
-        f"{OUTBOUND_HEADER}\nFrom: {sender.alias} <{sender.from_address}>"
-        f"\nTo: {', '.join(message.recipients)}\nSubject: {message.subject}\nBody:\n"
+        f"{header}\n{from_label}: {sender.alias} <{sender.from_address}>"
+        f"\n{to_label}: {', '.join(message.recipients)}"
+        f"\n{subject_label}: {message.subject}\n{body_label}:\n"
     )
     metadata = body.model_dump()
     del metadata["arguments"]["content"]["body"]
     return f"{envelope}{message.body}{OUTBOUND_META}{json.dumps(metadata, ensure_ascii=False, separators=(',', ':'))}"
+
+
+def _plain_header(body: PreviewBody) -> str:
+    if body.operation == CONTEXT_DISCARD and body.arguments.get("locale") == "pl":
+        return PREVIEW_HEADER_PL
+    return PREVIEW_HEADER
 
 
 class Confirmation:
@@ -109,7 +124,7 @@ class Confirmation:
             if body.operation in {SEND, SEND_REPLY}:
                 signed = _render_outbound(body)
             else:
-                signed = f"{PREVIEW_HEADER}\n{body.model_dump_json(indent=2, ensure_ascii=False)}"
+                signed = f"{_plain_header(body)}\n{body.model_dump_json(indent=2, ensure_ascii=False)}"
             preview = f"{signed}\n{PREVIEW_MARKER}{self._tag(signed)}"
             if len(preview.encode("utf-16-le")) // 2 <= MAX_PREVIEW_LENGTH:
                 return preview
@@ -126,17 +141,20 @@ class Confirmation:
         try:
             if not hmac.compare_digest(self._tag(signed), tag):
                 return None
-            if signed.startswith(f"{PREVIEW_HEADER}\n"):
-                body = PreviewBody.model_validate_json(
-                    signed.removeprefix(f"{PREVIEW_HEADER}\n")
-                )
-                if body.operation in {SEND, SEND_REPLY}:
+            header, _, plain = signed.partition("\n")
+            if header in {PREVIEW_HEADER, PREVIEW_HEADER_PL}:
+                body = PreviewBody.model_validate_json(plain)
+                if body.operation in {SEND, SEND_REPLY} or header != _plain_header(
+                    body
+                ):
                     return None
-            elif signed.startswith(f"{OUTBOUND_HEADER}\n"):
+            elif header in {OUTBOUND_HEADER, OUTBOUND_HEADER_PL}:
                 display, marker, metadata = signed.rpartition(OUTBOUND_META)
                 if not marker:
                     return None
-                _, delimiter, message = display.partition("\nBody:\n")
+                _, delimiter, message = display.partition(
+                    "\nTreść:\n" if header == OUTBOUND_HEADER_PL else "\nBody:\n"
+                )
                 if not delimiter:
                     return None
                 data = json.loads(metadata)

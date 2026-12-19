@@ -281,6 +281,13 @@ def required_settings(component: str, env: Mapping[str, str]) -> list[str]:
 def validate(component: str, environment: str | None = None) -> None:
     env = os.environ
     reply_enabled = env.get("ESHOPI_EMAIL_REPLY_ENABLED", "").strip().lower() == "true"
+    conversational = (
+        env.get("ESHOPI_CONVERSATIONAL_REPLIES_ENABLED", "").strip().lower() == "true"
+    )
+    if conversational and (component != "bot" or not reply_enabled):
+        raise SystemExit(
+            "ESHOPI_CONVERSATIONAL_REPLIES_ENABLED requires Bot email reply drafting."
+        )
     if (
         component == "bot"
         and reply_enabled
@@ -358,6 +365,20 @@ def validate(component: str, environment: str | None = None) -> None:
                 connection = engine.connect()
             with connection:
                 validate_database(connection, role, cipher)
+                if conversational:
+                    with database_step(
+                        "conversational reply schema and grants",
+                        "Apply the latest migration and credential-store-grants.sql as the database administrator.",
+                    ):
+                        connection.exec_driver_sql(
+                            "SELECT actor_id FROM public.conversation_contexts LIMIT 0"
+                        )
+                        connection.exec_driver_sql(
+                            "SELECT id FROM public.conversation_views LIMIT 0"
+                        )
+                        connection.exec_driver_sql(
+                            "SELECT id FROM public.result_notifications LIMIT 0"
+                        )
                 if reply_enabled and component in {"bot", "worker"}:
                     with database_step(
                         "reply drafting schema and grants",

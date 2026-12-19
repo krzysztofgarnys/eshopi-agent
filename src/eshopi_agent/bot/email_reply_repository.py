@@ -1,12 +1,15 @@
 """Telegram-facing reply requests and draft lifecycle transitions."""
 
+from dataclasses import dataclass
 from datetime import timedelta
 from uuid import UUID, uuid4
 
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eshopi_agent.bot.result_notification_repository import enroll
 from eshopi_agent.bot.task_confirmation import Origin
 from eshopi_agent.bot.tools import Scope
 from eshopi_agent.shared.database import PostgresStore, database_now
@@ -58,7 +61,18 @@ async def receipt(session: AsyncSession, key: str) -> bool:
     )
 
 
+@dataclass(frozen=True)
+class ReplyRequest:
+    text: str
+    operation_id: UUID | None = None
+    draft_id: UUID | None = None
+
+
 class PostgresReplyRequests(PostgresStore):
+    def __init__(self, url: URL, *, notifications: bool = False) -> None:
+        super().__init__(url)
+        self._notifications = notifications
+
     async def policy_target(
         self, scope: Scope, alias: str, enable: bool
     ) -> tuple[UUID, int] | None:
@@ -192,6 +206,22 @@ class PostgresReplyRequests(PostgresStore):
         facts: tuple[str, ...] = (),
         instructions: str = "",
     ) -> str:
+        return (
+            await self.request(origin, kind, target, language, facts, instructions)
+        ).text
+
+    async def request(
+        self,
+        origin: Origin,
+        kind: str,
+        target: str | UUID,
+        language: str | None = None,
+        facts: tuple[str, ...] = (),
+        instructions: str = "",
+        *,
+        expected_revision: int | None = None,
+        locale: str = "en",
+    ) -> ReplyRequest:
         scope, key = origin.scope, origin.delivery_key
         async with self._session.begin() as session:
             old = await session.scalar(
@@ -199,9 +229,9 @@ class PostgresReplyRequests(PostgresStore):
             )
             if old is not None:
                 return (
-                    f"Email reply request {old.id}"
+                    ReplyRequest(f"Email reply request {old.id}", operation_id=old.id)
                     if has_scope(old, scope)
-                    else NO_MATCH
+                    else ReplyRequest(NO_MATCH)
                 )
             now = await database_now(session)
             source: ReplySourceColumns | None
@@ -213,12 +243,12 @@ class PostgresReplyRequests(PostgresStore):
             elif kind == "draft":
                 ref = await session.get(ReplyReferenceRow, target)
                 if ref is None or ref.expires_at <= now:
-                    return NO_MATCH
+                    return ReplyRequest(NO_MATCH)
                 source, uidvalidity, uid = ref, ref.uidvalidity, ref.uid
             else:
                 draft = await session.get(ReplyDraftRow, target)
                 if draft is None or draft.state != "open" or draft.expires_at <= now:
-                    return NO_MATCH
+                    return ReplyRequest(NO_MATCH)
                 source, uidvalidity, uid = draft, draft.uidvalidity, draft.uid
                 grant_id, draft_id, revision = (
                     draft.reply_ai_grant_id,
@@ -230,11 +260,11 @@ class PostgresReplyRequests(PostgresStore):
                 or not has_scope(source, scope)
                 or await locked_source(session, source, uidvalidity) is None
             ):
-                return NO_MATCH
+                return ReplyRequest(NO_MATCH)
             if kind != "discover":
                 grant = await active_grant(session, source, grant_id)
                 if grant is None:
-                    return NO_MATCH
+                    return ReplyRequest(NO_MATCH)
                 grant_id = grant.id
                 if kind == "draft":
                     existing = await session.scalar(
@@ -247,7 +277,10 @@ class PostgresReplyRequests(PostgresStore):
                         )
                     )
                     if existing is not None:
-                        return f"Reply draft {existing} is already open."
+                        return ReplyRequest(
+                            f"Reply draft {existing} is already open.",
+                            draft_id=existing,
+                        )
                 if draft_id is not None:
                     current = await session.get(
                         ReplyDraftRow,
@@ -259,9 +292,13 @@ class PostgresReplyRequests(PostgresStore):
                         current is None
                         or current.state != "open"
                         or current.revision != revision
+                        or (
+                            expected_revision is not None
+                            and current.revision != expected_revision
+                        )
                         or current.expires_at <= now
                     ):
-                        return NO_MATCH
+                        return ReplyRequest(NO_MATCH)
                 pending = await session.scalar(
                     select(ReplyOperationRow.id).where(
                         ReplyOperationRow.account_id == source.account_id,
@@ -276,7 +313,10 @@ class PostgresReplyRequests(PostgresStore):
                     )
                 )
                 if pending is not None:
-                    return "A draft request for that message is already active."
+                    return ReplyRequest(
+                        "A draft request for that message is already active.",
+                        operation_id=pending,
+                    )
             if not await receipt(session, key):
                 old = await session.scalar(
                     select(ReplyOperationRow).where(
@@ -284,9 +324,9 @@ class PostgresReplyRequests(PostgresStore):
                     )
                 )
                 return (
-                    f"Email reply request {old.id}"
+                    ReplyRequest(f"Email reply request {old.id}", operation_id=old.id)
                     if old and has_scope(old, scope)
-                    else NO_MATCH
+                    else ReplyRequest(NO_MATCH)
                 )
             operation = ReplyOperationRow(
                 **source_columns(source),
@@ -313,7 +353,11 @@ class PostgresReplyRequests(PostgresStore):
                         instructions=instructions,
                     )
                 )
-            return f"Email reply request {operation.id}"
+            if self._notifications:
+                enroll(session, scope, "reply_operation", operation.id, locale, now)
+            return ReplyRequest(
+                f"Email reply request {operation.id}", operation_id=operation.id
+            )
 
     async def show_request(
         self, scope: Scope, request_id: UUID, discovery: bool
@@ -365,14 +409,14 @@ class PostgresReplyRequests(PostgresStore):
             )
 
     async def draft(
-        self, scope: Scope, draft_id: UUID
+        self, scope: Scope, draft_id: UUID, *, expected_revision: int | None = None
     ) -> tuple[ReplyDraftRow, ReplyDraftPayloadRow | None, UUID | None] | None:
         async with self._session.begin() as session:
             draft = await session.get(ReplyDraftRow, draft_id)
             now = await database_now(session)
             if draft is None or not has_scope(draft, scope):
                 return None
-            if draft.state == "queued":
+            if draft.state == "queued" and expected_revision is None:
                 job = await session.scalar(
                     select(OutboundJobRow.id).where(
                         OutboundJobRow.reply_draft_id == draft.id
@@ -387,19 +431,34 @@ class PostgresReplyRequests(PostgresStore):
             ):
                 return None
             await session.refresh(draft, with_for_update=True)
-            if draft.state != "open" or draft.expires_at <= now:
+            if (
+                draft.state != "open"
+                or draft.expires_at <= now
+                or (
+                    expected_revision is not None
+                    and draft.revision != expected_revision
+                )
+            ):
                 return None
             payload = await session.get(ReplyDraftPayloadRow, draft_id)
             return draft, payload, None
 
     async def change(
-        self, scope: Scope, key: str, draft_id: UUID, revision: int, body: str | None
+        self,
+        scope: Scope,
+        key: str,
+        draft_id: UUID,
+        revision: int,
+        body: str | None,
+        *,
+        require_authorization: bool = False,
+        shorten: bool = False,
     ) -> str:
         async with self._session.begin() as session:
             draft = await session.get(ReplyDraftRow, draft_id)
             if draft is None or not has_scope(draft, scope):
                 return NO_MATCH
-            if body is not None and (
+            if (body is not None or require_authorization or shorten) and (
                 await locked_source(session, draft, draft.uidvalidity) is None
                 or await active_grant(session, draft, draft.reply_ai_grant_id) is None
             ):
@@ -413,7 +472,13 @@ class PostgresReplyRequests(PostgresStore):
             ):
                 return NO_MATCH
             payload = await session.get(ReplyDraftPayloadRow, draft_id)
-            if payload is None or not await receipt(session, key):
+            if payload is None:
+                return NO_MATCH
+            if shorten:
+                body = shorten_draft(payload.body, payload.courtesy_spans)
+                if body is None:
+                    return "shortening_unavailable"
+            if not await receipt(session, key):
                 return NO_MATCH
             draft.updated_at = now
             if body is None:
@@ -425,6 +490,7 @@ class PostgresReplyRequests(PostgresStore):
                 )
                 return "Reply draft discarded."
             payload.body = body
+            payload.courtesy_spans = None
             draft.revision += 1
             draft.expires_at = now + timedelta(days=7)
             return f"Reply draft {draft.id} updated to revision {draft.revision}."
@@ -444,3 +510,18 @@ class PostgresReplyRequests(PostgresStore):
                     )
                 )
             ).one_or_none()
+
+
+def shorten_draft(body: str, spans: list[int] | None) -> str | None:
+    if spans is None or len(spans) not in {2, 4}:
+        return None
+    parts: list[str] = []
+    offset = 0
+    for start, end in zip(spans[::2], spans[1::2], strict=True):
+        if not offset <= start < end <= len(body):
+            return None
+        parts.append(body[offset:start])
+        offset = end
+    parts.append(body[offset:])
+    shortened = "".join(parts).strip("\n")
+    return shortened if shortened.strip() and len(shortened) < len(body) else None

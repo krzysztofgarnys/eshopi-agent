@@ -1,0 +1,427 @@
+import asyncio
+import json
+from datetime import UTC, datetime
+from typing import cast
+from unittest.mock import AsyncMock, MagicMock, Mock
+
+import pytest
+from sqlalchemy import select
+from telegram import Bot, Chat, Message, Update, User
+from telegram.error import TimedOut
+
+from eshopi_agent.bot.conversation_context_repository import (
+    PostgresConversationContext,
+    Presentation,
+)
+from eshopi_agent.bot.conversational_email_replies import ConversationalReplies
+from eshopi_agent.bot.email_reply_commands import ReplyCommands
+from eshopi_agent.bot.email_reply_repository import PostgresReplyRequests
+from eshopi_agent.bot.outbound_email_repository import PostgresOutboundQueue
+from eshopi_agent.bot.result_notification_repository import PostgresResultNotifications
+from eshopi_agent.bot.result_notifications import deliver_one
+from eshopi_agent.bot.runtime import TaskMode, handle_update
+from eshopi_agent.bot.task_confirmation import Confirmation, Origin, PreviewReply
+from eshopi_agent.bot.task_management import TaskManagement, TaskReply
+from eshopi_agent.bot.task_repository import PostgresTaskStore
+from eshopi_agent.bot.tools import Scope
+from eshopi_agent.shared.conversational_replies import ResultNotificationRow
+from eshopi_agent.shared.email_reply import ReplyOperationInputRow, ReplyOperationRow
+from eshopi_agent.shared.tasks import Definition, Frequency, ReminderScope, Schedule
+from eshopi_agent.worker import email_reply_service
+from eshopi_agent.worker.email_imap import MailContent, RecentMessage, reply_envelope
+from eshopi_agent.worker.email_reply_repository import PostgresReplyWorker
+from eshopi_agent.worker.openai_email_reply import (
+    PHRASES,
+    Language,
+    OpenAIEmailReply,
+    ReplyChoice,
+)
+from eshopi_agent.worker.outbound_email_repository import PostgresOutboundWorker
+from tests.fixtures.credential_store import restricted_roles, scoped_store
+from tests.fixtures.email_monitoring import isolated_database
+from tests.fixtures.outbound_email import configured_queue
+from tests.test_scheduled_repository import run
+
+SCOPE = Scope(100, 101, 102)
+
+
+@pytest.mark.postgres
+def test_private_reply_flow_has_automatic_results_and_revision_bound_controls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with isolated_database() as (url, conn, _), restricted_roles(conn) as roles:
+
+        async def scenario() -> None:
+            bot_role, worker_role = roles["bot"], roles["worker"]
+            async with (
+                configured_queue(url, roles["credential_operator"], bot_role) as (
+                    _,
+                    email,
+                    cipher,
+                ),
+                scoped_store(PostgresTaskStore(url), url, bot_role) as task_store,
+                scoped_store(
+                    PostgresReplyRequests(url, notifications=True), url, bot_role
+                ) as requests,
+                scoped_store(
+                    PostgresOutboundQueue(url, notifications=True), url, bot_role
+                ) as outbound,
+                scoped_store(PostgresReplyWorker(url), url, worker_role) as worker,
+                scoped_store(PostgresOutboundWorker(url), url, worker_role) as smtp,
+                scoped_store(
+                    PostgresConversationContext(url), url, bot_role
+                ) as context,
+                scoped_store(
+                    PostgresResultNotifications(url), url, bot_role
+                ) as notifications,
+            ):
+                alias = email.sender.alias
+                target = await task_store.email_account(alias)
+                assert target is not None
+                await task_store.create(
+                    SCOPE.actor,
+                    "context-monitor",
+                    Definition(
+                        "Outbox monitor", "", Schedule(Frequency.INTERVAL, 1), target
+                    ),
+                    scope=ReminderScope(SCOPE.actor, SCOPE.bot, SCOPE.chat, target),
+                )
+                policy = await requests.policy_target(SCOPE, alias, True)
+                assert policy is not None
+                assert (
+                    await requests.policy(SCOPE, "context-policy", *policy, alias, True)
+                    == "Mailbox AI reply authorization enabled."
+                )
+                flow = ConversationalReplies(context, requests, outbound, ())
+                await context.expire()
+                confirmation = Confirmation()
+                commands = ReplyCommands(requests, outbound)
+                update_id = 0
+                posts: list[Presentation] = []
+
+                async def post(scope: Scope, result: Presentation) -> int:
+                    assert scope == SCOPE
+                    posts.append(result)
+                    return 1000 + len(posts)
+
+                def origin() -> Origin:
+                    nonlocal update_id
+                    update_id += 1
+                    return Origin(
+                        SCOPE,
+                        f"telegram:102:101:{update_id}",
+                        int(datetime.now(UTC).timestamp()),
+                    )
+
+                async def say(text: str, anchor: int | None = None) -> Presentation:
+                    event = origin()
+                    result = await flow.text(
+                        event, text, update_id, anchor, confirmation
+                    )
+                    assert result is not None
+                    return result
+
+                assert (
+                    "list here" in (await say(f"Show me recent email in {alias}")).text
+                )
+                lookup = await worker.claim(SCOPE.actor, SCOPE.bot)
+                assert lookup is not None
+                await worker.publish_recent(
+                    lookup, 7, [RecentMessage(42, datetime.now(UTC), "Question")]
+                )
+                assert await deliver_one(notifications, SCOPE.actor, SCOPE.bot, post)
+                assert "1. Question" in posts[-1].text
+                assert not await deliver_one(
+                    notifications, SCOPE.actor, SCOPE.bot, post
+                )
+                assert (
+                    "opublikuję"
+                    in (await say("Odpisz na pierwszy e-mail", 1001)).text.lower()
+                )
+                draft_claim = await worker.claim(SCOPE.actor, SCOPE.bot)
+                assert (
+                    draft_claim is not None
+                    and await worker.dispatch(draft_claim) is not None
+                )
+                envelope = reply_envelope(
+                    b"From: buyer@example.test\r\nMessage-ID: <parent@example.test>\r\n\r\n",
+                    "Question",
+                )
+                assert envelope is not None
+                await worker.publish_draft(
+                    draft_claim,
+                    "Hello.\n\nPlease share your order number.",
+                    envelope,
+                    (0, 8),
+                )
+                assert await deliver_one(notifications, SCOPE.actor, SCOPE.bot, post)
+                assert posts[-1].buttons[-1].label == "Wyślij"
+                stale_button = posts[-1].buttons[-1].token
+
+                # The next Bot instance reads focus from PostgreSQL.
+                flow = ConversationalReplies(context, requests, outbound, ())
+                assert (
+                    "Please share your order number."
+                    in (await say("Make it shorter")).text
+                )
+                event = origin()
+                stale = await flow.callback(
+                    event, stale_button, update_id, 1002, confirmation
+                )
+                assert "unavailable" in stale.text or "niedostępny" in stale.text
+
+                chat = Chat(SCOPE.chat, "private")
+                bot_user = User(SCOPE.bot, "Reply Bot", True)
+                actor = User(SCOPE.actor, "Operator", False)
+                bot = MagicMock(spec=Bot)
+                bot.send_message = AsyncMock(
+                    return_value=Message(
+                        3000,
+                        datetime.now(UTC),
+                        chat,
+                        from_user=bot_user,
+                        text="Revision requested",
+                    )
+                )
+                service = MagicMock(spec=TaskManagement)
+                service.confirmation = confirmation
+                service.propose = AsyncMock(
+                    return_value=TaskReply("Routed to Task Management")
+                )
+                language_changes: tuple[tuple[str, Language, MailContent], ...] = (
+                    (
+                        "Napisz odpowiedź po polsku i poproś o numer zamówienia.",
+                        "pl",
+                        MailContent("Order question", "Could you check my order?"),
+                    ),
+                    (
+                        "Please write the reply in English.\n- Parcel location: Krakow\n"
+                        "- Tracking number: 9999111\nDo not ask the customer for additional information.",
+                        "en",
+                        MailContent(
+                            "Pytanie o zamówienie",
+                            "Czy możesz sprawdzić moje zamówienie?",
+                        ),
+                    ),
+                )
+                for index, (instruction, language, original) in enumerate(
+                    language_changes
+                ):
+                    normalized = " ".join(instruction.split())
+                    facts = (
+                        ["Parcel location: Krakow", "Tracking number: 9999111"]
+                        if index
+                        else []
+                    )
+                    reviewed = await say("Review this draft")
+                    assert reviewed.view_id is not None
+                    await context.bind(reviewed.view_id, SCOPE, 2000 + index)
+                    event = origin()
+                    prompt = await flow.callback(
+                        event,
+                        reviewed.buttons[1].token,
+                        update_id,
+                        2000 + index,
+                        confirmation,
+                    )
+                    prompt_message = None
+                    if index:
+                        assert prompt.view_id is not None
+                        await context.bind(prompt.view_id, SCOPE, 2100)
+                        prompt_message = Message(
+                            2100,
+                            datetime.now(UTC),
+                            chat,
+                            from_user=bot_user,
+                            text=prompt.text,
+                        )
+                    origin()
+                    user_message = Message(
+                        update_id,
+                        datetime.now(UTC),
+                        chat,
+                        from_user=actor,
+                        text=instruction,
+                        reply_to_message=prompt_message,
+                    )
+                    update = Update(update_id, message=user_message)
+                    mode = TaskMode(SCOPE.bot, cast(TaskManagement, service), flow)
+                    await handle_update(bot, update, SCOPE.actor, task_mode=mode)
+                    await handle_update(bot, update, SCOPE.actor, task_mode=mode)
+                    service.propose.assert_not_awaited()
+                    async with worker._session() as session:
+                        operation = (
+                            await session.execute(
+                                select(
+                                    ReplyOperationRow.kind,
+                                    ReplyOperationInputRow.language,
+                                    ReplyOperationInputRow.instructions,
+                                    ReplyOperationInputRow.facts,
+                                )
+                                .join(
+                                    ReplyOperationInputRow,
+                                    ReplyOperationInputRow.operation_id
+                                    == ReplyOperationRow.id,
+                                )
+                                .where(ReplyOperationRow.state == "queued")
+                            )
+                        ).one()
+                    assert tuple(operation) == (
+                        "regenerate",
+                        language,
+                        normalized,
+                        facts,
+                    )
+                    with monkeypatch.context() as patch:
+                        patch.setattr(
+                            email_reply_service,
+                            "read_reply_source",
+                            AsyncMock(return_value=(original, envelope)),
+                        )
+                        async with OpenAIEmailReply(
+                            "fixture-key", "fixture-model"
+                        ) as provider:
+                            parse = AsyncMock(
+                                return_value=Mock(
+                                    status="completed",
+                                    output_parsed=ReplyChoice(
+                                        language=language,
+                                        phrases=["order_number", "details"],
+                                    ),
+                                )
+                            )
+                            patch.setattr(provider._client.responses, "parse", parse)
+                            processor = email_reply_service.EmailReplyService(
+                                worker,
+                                provider,
+                                cipher,
+                                SCOPE.actor,
+                                SCOPE.bot,
+                                (),
+                            )
+                            assert await processor.run_one(asyncio.Event())
+                            parse.assert_awaited_once()
+                            assert parse.await_args is not None
+                            model_input = parse.await_args.kwargs
+                            assert (
+                                f"Set the output language to {language} regardless"
+                                in model_input["instructions"]
+                            )
+                            assert json.loads(model_input["input"][0]["content"]) == {
+                                "email": {
+                                    "subject": original.subject,
+                                    "body": original.body,
+                                },
+                                "facts": {str(i): fact for i, fact in enumerate(facts)},
+                                "language_override": language,
+                                "revision_instructions": normalized,
+                            }
+                            assert (
+                                "Do not select order_number or details."
+                                in model_input["instructions"]
+                            ) == bool(facts)
+                    assert await deliver_one(
+                        notifications, SCOPE.actor, SCOPE.bot, post
+                    )
+                    for phrase in ("order_number", "details"):
+                        assert (PHRASES[language][phrase] in posts[-1].text) == (
+                            not facts
+                        )
+                    assert all(fact in posts[-1].text for fact in facts)
+
+                origin()
+                unrelated = Message(
+                    update_id,
+                    datetime.now(UTC),
+                    chat,
+                    from_user=actor,
+                    text="List my reminders",
+                )
+                await handle_update(
+                    bot,
+                    Update(update_id, message=unrelated),
+                    SCOPE.actor,
+                    task_mode=mode,
+                )
+                service.propose.assert_awaited_once()
+
+                preview = await say("Send this reply")
+                assert "/confirm" in preview.text
+                assert await smtp.claim(SCOPE.actor, SCOPE.bot) is None
+                approval = confirmation.verify(
+                    SCOPE, PreviewReply(preview.text, SCOPE.bot, SCOPE.chat)
+                )
+                assert approval is not None
+                assert "Email queued." in await commands.confirm(approval)
+                assert (
+                    confirmation.verify(
+                        SCOPE, PreviewReply(preview.text, SCOPE.bot, SCOPE.chat)
+                    )
+                    is None
+                )
+                claimed = await smtp.claim(SCOPE.actor, SCOPE.bot)
+                assert claimed is not None
+                prepared = await smtp.prepare(claimed, cipher)
+                assert prepared is not None
+                assert (
+                    prepared.content.body
+                    == "Parcel location: Krakow\n\nTracking number: 9999111"
+                )
+                assert await smtp.permit(claimed)
+                assert await smtp.finish(claimed, "accepted", permitted=True)
+                assert await deliver_one(notifications, SCOPE.actor, SCOPE.bot, post)
+                assert "Accepted by SMTP server" in posts[-1].text
+                assert not await deliver_one(
+                    notifications, SCOPE.actor, SCOPE.bot, post
+                )
+                async with notifications._session() as session:
+                    states = (
+                        await session.scalars(select(ResultNotificationRow.state))
+                    ).all()
+                    assert list(states) == ["delivered"] * 5
+
+                await say("Reply to the first email", 1001)
+                revoked = await worker.claim(SCOPE.actor, SCOPE.bot)
+                assert revoked is not None
+                revoke_grant = await requests.policy_target(SCOPE, alias, False)
+                assert revoke_grant is not None
+                assert (
+                    await requests.policy(
+                        SCOPE, "context-revoke", *revoke_grant, alias, False
+                    )
+                    == "Mailbox AI reply authorization revoked."
+                )
+                assert await worker.prepare(revoked, cipher) is None
+                assert await deliver_one(notifications, SCOPE.actor, SCOPE.bot, post)
+                assert "unavailable" in posts[-1].text
+                assert alias not in posts[-1].text
+                assert not posts[-1].buttons
+
+                await say(f"Show me recent email in {alias}")
+                unverified = await worker.claim(SCOPE.actor, SCOPE.bot)
+                assert unverified is not None
+                await worker.publish_recent(unverified, 7, [])
+                attempts = 0
+
+                async def timed_out(scope: Scope, result: Presentation) -> int:
+                    nonlocal attempts
+                    assert scope == SCOPE
+                    attempts += 1
+                    raise TimedOut()
+
+                assert await deliver_one(
+                    notifications, SCOPE.actor, SCOPE.bot, timed_out
+                )
+                assert not await deliver_one(
+                    notifications, SCOPE.actor, SCOPE.bot, timed_out
+                )
+                assert attempts == 1
+                async with notifications._session() as session:
+                    state = await session.scalar(
+                        select(ResultNotificationRow.state).where(
+                            ResultNotificationRow.source_id == unverified.id
+                        )
+                    )
+                    assert state == "uncertain"
+
+        run(scenario())

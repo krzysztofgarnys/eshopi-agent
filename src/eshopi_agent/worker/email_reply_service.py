@@ -6,6 +6,7 @@ import logging
 from sqlalchemy.exc import SQLAlchemyError
 
 from eshopi_agent.shared.outbound_email import safe_content
+from eshopi_agent.shared.reply_facts import TRACKING_REFERENCE
 from eshopi_agent.shared.tasks import StoreUnavailable
 from eshopi_agent.worker.credential_crypto import CredentialCipher, CredentialError
 from eshopi_agent.worker.email_classification import minimize
@@ -19,6 +20,18 @@ from eshopi_agent.worker.email_reply_repository import PostgresReplyWorker
 from eshopi_agent.worker.openai_email_reply import Language, OpenAIEmailReply
 
 LOG = logging.getLogger(__name__)
+
+
+def safe_reply_input(value: str, protected: tuple[str, ...]) -> bool:
+    if not value:
+        return True
+    if any(secret and secret in value for secret in protected):
+        return False
+    # Keep the contact filter for all other numbers. This placeholder is only
+    # used during validation. The provider receives the exact supplied value.
+    checked = TRACKING_REFERENCE.sub(r"\g<label>[tracking number]", value)
+    cleaned = minimize(MailContent("", checked), protected)
+    return cleaned is not None and cleaned.body == checked
 
 
 class EmailReplyService:
@@ -108,26 +121,24 @@ class EmailReplyService:
                 elif operation.language == "pl":
                     language = "pl"
                 if any(
-                    value
-                    and (
-                        (safe := minimize(MailContent("", value), protected)) is None
-                        or safe.body != value
-                    )
+                    not safe_reply_input(value, protected)
                     for value in [operation.instructions, *operation.facts]
                 ):
                     await self._store.fail(claim, "unsafe_reply_inputs")
                     return True
-                body = await self._provider.draft(
+                result = await self._provider.draft_result(
                     cleaned,
                     tuple(operation.facts),
                     operation.instructions,
                     language,
                     20.0,
                 )
-                if not body or not safe_content(body, multiline=True):
+                if result is None or not safe_content(result.body, multiline=True):
                     await self._store.fail(claim, "draft_unavailable")
                 else:
-                    await self._store.publish_draft(claim, body, envelope)
+                    await self._store.publish_draft(
+                        claim, result.body, envelope, result.courtesy_spans
+                    )
                 LOG.info(
                     "request=%s actor=%s operation=%s result=processed",
                     claim.id,

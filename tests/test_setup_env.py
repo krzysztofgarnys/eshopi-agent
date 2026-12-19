@@ -107,8 +107,17 @@ Assert-Setting ESHOPI_EMAIL_CLASSIFICATION_ENABLED 'false'
 Assert-Setting ESHOPI_CREDENTIAL_KEY $null
 Assert-Setting OPENAI_API_KEY 'bot-key-fixture'
 Assert-Setting ESHOPI_DATABASE_URL 'bot-db-fixture'
+Assert-Setting ESHOPI_CONVERSATIONAL_REPLIES_ENABLED 'false'
+
+& $env:FIXTURE_SETUP -Role Bot -Environment E2E -Configure -EmailReplyEnabled $true -ConversationalRepliesEnabled $true
+& $env:FIXTURE_SETUP -Role Bot -Environment E2E
+Assert-Setting ESHOPI_EMAIL_REPLY_ENABLED 'true'
+Assert-Setting ESHOPI_CONVERSATIONAL_REPLIES_ENABLED 'true'
+Assert-Setting OPENAI_API_KEY 'bot-key-fixture'
+Assert-Setting ESHOPI_CREDENTIAL_KEY $null
 
 & $env:FIXTURE_SETUP -Role CredentialOperator -Environment E2E
+Assert-Setting ESHOPI_CONVERSATIONAL_REPLIES_ENABLED $null
 Assert-Setting TELEGRAM_BOT_TOKEN $null
 Assert-Setting ESHOPI_EMAIL_REPLY_ENABLED $null
 Assert-Setting OPENAI_API_KEY $null

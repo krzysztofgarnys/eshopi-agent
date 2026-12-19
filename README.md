@@ -395,6 +395,24 @@ its own 15-minute delivery deadline. Use the existing email delivery status comm
 controls. Revocation blocks outstanding reply work before SMTP submission.
 See the [Feature 010 walkthrough](specs/010-ai-email-reply-generation/quickstart.md).
 
+### Use conversational email replies
+
+After applying the latest migration and database grants, enable the optional Bot
+setting in an existing profile with Feature 010 enabled.
+
+```powershell
+.\scripts\setup-env.ps1 -Role Bot -Environment Local -Configure -ConversationalRepliesEnabled $true
+.\scripts\setup-env.ps1 -Role Bot -Environment Local -ValidateOnly
+```
+
+In the authorized private chat, try `Show me recent email in shop` or
+`Pokaż ostatnie e-maile z konta shop`. The chat receives the result automatically.
+Reply to the list with `Reply to the first email` or `Odpisz na pierwszy e-mail`,
+or select its button. Draft results include review, revise, discard and send controls.
+**Send** opens the exact review preview and still requires a direct `/confirm`.
+Recent reply context is saved for 24 hours of inactivity. Existing Feature 010
+commands are also available. [Feature 011 smoke tests](specs/011-conversational-result-delivery/quickstart.md)
+
 ### Run PostgreSQL integration tests
 
 With the development Compose service running, use a fresh, separate test database, then run

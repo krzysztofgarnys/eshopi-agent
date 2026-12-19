@@ -4,6 +4,7 @@ import re
 import unicodedata
 from datetime import datetime
 from enum import StrEnum
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -112,9 +113,12 @@ class ApprovedEmail(
     reply_draft_id: UUID | None = None
     reply_revision: int | None = Field(default=None, gt=0)
     reply_grant_id: UUID | None = None
+    reply_locale: Literal["en", "pl"] | None = None
 
     @model_validator(mode="after")
     def validate_reply(self) -> "ApprovedEmail":
+        if self.reply_locale is not None and self.reply_draft_id is None:
+            raise ValueError("Invalid reply locale")
         fields = (
             self.reply_draft_id,
             self.reply_revision,

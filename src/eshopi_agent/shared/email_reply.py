@@ -131,6 +131,7 @@ class ReplyOperationRow(ReplySourceColumns, Base):
     uid: Mapped[int | None] = mapped_column(BigInteger)
     draft_id: Mapped[UUID | None]
     draft_revision: Mapped[int | None] = mapped_column(BigInteger)
+    result_draft_revision: Mapped[int | None] = mapped_column(BigInteger)
     safe_reason: Mapped[str | None] = mapped_column(String(40))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     eligible_until: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -212,6 +213,7 @@ class ReplyDraftPayloadRow(Base):
     subject: Mapped[str | None] = mapped_column(Text)
     in_reply_to: Mapped[str | None] = mapped_column(Text)
     references: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+    courtesy_spans: Mapped[list[int] | None] = mapped_column(ARRAY(BigInteger))
 
 
 def source_columns(row: ReplySourceColumns) -> dict[str, object]:

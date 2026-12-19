@@ -185,7 +185,11 @@ class PostgresReplyWorker(PostgresStore):
             await settle(session, row, now, "completed")
 
     async def publish_draft(
-        self, claim: ReplyClaim, body: str, envelope: ReplyEnvelope | None
+        self,
+        claim: ReplyClaim,
+        body: str,
+        envelope: ReplyEnvelope | None,
+        courtesy_spans: tuple[int, ...] = (),
     ) -> None:
         async with self._session.begin() as session:
             row, now = await self._check(session, claim)
@@ -224,6 +228,7 @@ class PostgresReplyWorker(PostgresStore):
                         and existing.reply_ai_grant_id == row.reply_ai_grant_id
                     ):
                         row.draft_id = existing.id
+                        row.result_draft_revision = existing.revision
                         await settle(session, row, now, "completed")
                         return
                     existing.state = "expired"
@@ -249,12 +254,14 @@ class PostgresReplyWorker(PostgresStore):
             draft.expires_at = now + timedelta(days=7)
             draft.safe_reason = None if envelope else "reply_metadata_invalid"
             row.draft_id = draft.id
+            row.result_draft_revision = draft.revision
             await session.flush()
             payload = await session.get(ReplyDraftPayloadRow, draft.id)
             if payload is None:
                 payload = ReplyDraftPayloadRow(draft_id=draft.id)
                 session.add(payload)
             payload.body = body
+            payload.courtesy_spans = list(courtesy_spans) if courtesy_spans else None
             payload.recipient = envelope.recipient if envelope else None
             payload.subject = envelope.subject if envelope else None
             payload.in_reply_to = envelope.thread.parent if envelope else None

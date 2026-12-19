@@ -15,6 +15,7 @@ param(
     [Parameter(ParameterSetName = 'Configure')][bool]$LlmEnabled,
     [Parameter(ParameterSetName = 'Configure')][bool]$EmailClassificationEnabled,
     [Parameter(ParameterSetName = 'Configure')][bool]$EmailReplyEnabled,
+    [Parameter(ParameterSetName = 'Configure')][bool]$ConversationalRepliesEnabled,
     [Parameter(ParameterSetName = 'Configure')][Security.SecureString]$TelegramBotToken,
     [Parameter(ParameterSetName = 'Configure')][Security.SecureString]$DatabasePassword,
     [Parameter(ParameterSetName = 'Configure')][Security.SecureString]$FernetKey,
@@ -172,6 +173,8 @@ function Assert-Profile {
         throw 'Missing or invalid ESHOPI_EMAIL_REPLY_ENABLED.'
     }
     if ($Role -eq 'Bot') {
+        if ($null -ne $Profile.ConversationalRepliesEnabled -and $Profile.ConversationalRepliesEnabled -isnot [bool]) { throw 'Invalid ESHOPI_CONVERSATIONAL_REPLIES_ENABLED.' }
+        if ($Profile.ConversationalRepliesEnabled -and -not $Profile.ReplyGenerationEnabled) { throw 'Conversational replies require Feature 010 reply drafting.' }
         if ($Profile.ReplyGenerationEnabled -and -not $Profile.TasksEnabled) { throw 'Bot reply drafting requires task management.' }
         if ($Profile.LlmEnabled -isnot [bool] -or $Profile.TasksEnabled -isnot [bool]) {
             throw 'Missing or invalid ESHOPI_LLM_ENABLED or ESHOPI_TASKS_ENABLED. Run setup-env.ps1 with -Configure.'
@@ -214,6 +217,7 @@ function Save-Profile {
             $profile.ClassificationEnabled = Read-Flag 'Enable AI email classification' ($existing.ClassificationEnabled -eq $true)
             $profile.ReplyGenerationEnabled = Read-Flag 'Enable AI email reply drafting' ($existing.ReplyGenerationEnabled -eq $true)
         }
+        if ($Role -eq 'Bot') { $profile.ConversationalRepliesEnabled = [bool]($profile.ReplyGenerationEnabled -and $existing.ConversationalRepliesEnabled) }
         if ($profile.LlmEnabled -or ($Role -eq 'Worker' -and ($profile.ClassificationEnabled -or $profile.ReplyGenerationEnabled))) {
             $profile.Model = Read-Setting 'OpenAI Responses model for this role' $existing.Model
             if ($profile.Model -notmatch '^[A-Za-z0-9][A-Za-z0-9._:-]*$') { throw 'Supply a valid OPENAI_MODEL.' }
@@ -393,7 +397,7 @@ function Save-ProfileUpdate {
 
     $profileNames = @()
     if ($Role -ne 'CredentialOperator') { $profileNames += @('AuthorizedUserId', 'ClassificationEnabled', 'ReplyGenerationEnabled', 'Model') }
-    if ($Role -eq 'Bot') { $profileNames += @('LlmEnabled', 'TasksEnabled') }
+    if ($Role -eq 'Bot') { $profileNames += @('LlmEnabled', 'TasksEnabled', 'ConversationalRepliesEnabled') }
     $values = @{}
     foreach ($name in $Options.Settings.Keys) { $values[$name] = $Options.Settings[$name] }
     $profileParameters = @{
@@ -402,6 +406,7 @@ function Save-ProfileUpdate {
         LlmEnabled = 'LlmEnabled'
         EmailClassificationEnabled = 'ClassificationEnabled'
         EmailReplyEnabled = 'ReplyGenerationEnabled'
+        ConversationalRepliesEnabled = 'ConversationalRepliesEnabled'
     }
     foreach ($parameter in $profileParameters.Keys) {
         if ($Options.ContainsKey($parameter)) { $values[$profileParameters[$parameter]] = $Options[$parameter] }
@@ -655,7 +660,7 @@ $profileRoot = Join-Path $env:LOCALAPPDATA 'eshopi-agent\launch'
 if ($Environment -eq 'E2E') { $profileRoot = Join-Path $profileRoot 'e2e' }
 $parameters = $PSBoundParameters
 $scriptedParameters = @(
-    'Settings', 'OpenAIModel', 'TelegramUserId', 'LlmEnabled', 'EmailClassificationEnabled', 'EmailReplyEnabled',
+    'Settings', 'OpenAIModel', 'TelegramUserId', 'LlmEnabled', 'EmailClassificationEnabled', 'EmailReplyEnabled', 'ConversationalRepliesEnabled',
     'TelegramBotToken', 'DatabasePassword', 'FernetKey', 'OpenAIApiKey'
 )
 $scripted = $scriptedParameters | Where-Object { $parameters.ContainsKey($_) }
@@ -706,6 +711,7 @@ if ($Role -ne 'CredentialOperator') {
     $settings.ESHOPI_EMAIL_REPLY_ENABLED = ([bool]$profile.ReplyGenerationEnabled).ToString().ToLowerInvariant()
 }
 if ($Role -eq 'Bot') {
+    $settings.ESHOPI_CONVERSATIONAL_REPLIES_ENABLED = ([bool]$profile.ConversationalRepliesEnabled).ToString().ToLowerInvariant()
     $settings.ESHOPI_TASKS_ENABLED = $profile.TasksEnabled.ToString().ToLowerInvariant()
     $settings.ESHOPI_LLM_ENABLED = $profile.LlmEnabled.ToString().ToLowerInvariant()
 }

@@ -96,4 +96,16 @@ DO $$ BEGIN
     END IF;
 END $$;
 
+DO $$ BEGIN
+    IF to_regclass('public.result_notifications') IS NOT NULL THEN
+        REVOKE ALL ON public.conversation_contexts, public.conversation_views,
+            public.result_notifications
+            FROM PUBLIC, eshopi_bot, eshopi_worker, eshopi_credential_operator;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON public.conversation_contexts, public.conversation_views TO eshopi_bot;
+        GRANT SELECT, INSERT, UPDATE ON public.result_notifications TO eshopi_bot;
+        GRANT UPDATE (result_draft_revision) ON public.email_reply_operations TO eshopi_worker;
+        GRANT UPDATE (courtesy_spans) ON public.email_reply_draft_payloads TO eshopi_bot;
+    END IF;
+END $$;
+
 COMMIT;
