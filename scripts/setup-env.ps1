@@ -14,6 +14,7 @@ param(
     [Parameter(ParameterSetName = 'Configure')][string]$TelegramUserId,
     [Parameter(ParameterSetName = 'Configure')][bool]$LlmEnabled,
     [Parameter(ParameterSetName = 'Configure')][bool]$EmailClassificationEnabled,
+    [Parameter(ParameterSetName = 'Configure')][bool]$EmailReplyEnabled,
     [Parameter(ParameterSetName = 'Configure')][Security.SecureString]$TelegramBotToken,
     [Parameter(ParameterSetName = 'Configure')][Security.SecureString]$DatabasePassword,
     [Parameter(ParameterSetName = 'Configure')][Security.SecureString]$FernetKey,
@@ -167,7 +168,11 @@ function Assert-Profile {
     if ($Profile.ClassificationEnabled -isnot [bool]) {
         throw 'Missing or invalid ESHOPI_EMAIL_CLASSIFICATION_ENABLED. Run setup-env.ps1 with -Configure.'
     }
+    if ($null -ne $Profile.ReplyGenerationEnabled -and $Profile.ReplyGenerationEnabled -isnot [bool]) {
+        throw 'Missing or invalid ESHOPI_EMAIL_REPLY_ENABLED.'
+    }
     if ($Role -eq 'Bot') {
+        if ($Profile.ReplyGenerationEnabled -and -not $Profile.TasksEnabled) { throw 'Bot reply drafting requires task management.' }
         if ($Profile.LlmEnabled -isnot [bool] -or $Profile.TasksEnabled -isnot [bool]) {
             throw 'Missing or invalid ESHOPI_LLM_ENABLED or ESHOPI_TASKS_ENABLED. Run setup-env.ps1 with -Configure.'
         }
@@ -184,7 +189,7 @@ function Get-SecretSources {
     if ($Role -ne 'CredentialOperator') { $sources.TELEGRAM_BOT_TOKEN = 'TELEGRAM_BOT_TOKEN' }
     if ($Role -ne 'Bot' -or $Profile.TasksEnabled) { $sources.ESHOPI_DATABASE_URL = 'ESHOPI_DATABASE_URL' }
     if ($Role -ne 'Bot') { $sources.ESHOPI_CREDENTIAL_KEY = 'ESHOPI_CREDENTIAL_KEY' }
-    if (($Role -eq 'Bot' -and $Profile.LlmEnabled) -or ($Role -eq 'Worker' -and $Classification)) {
+    if (($Role -eq 'Bot' -and $Profile.LlmEnabled) -or ($Role -eq 'Worker' -and ($Classification -or $Profile.ReplyGenerationEnabled))) {
         $sources.OPENAI_API_KEY = 'OPENAI_API_KEY'
         if ($Role -eq 'Worker' -and -not (Test-Path -LiteralPath (Join-Path $profileDirectory 'OPENAI_API_KEY.xml')) -and
             (Test-Path -LiteralPath (Join-Path $profileDirectory 'ESHOPI_EMAIL_CLASSIFICATION_API_KEY.xml'))) {
@@ -207,8 +212,9 @@ function Save-Profile {
         }
         if ($Role -eq 'Worker' -or $profile.TasksEnabled) {
             $profile.ClassificationEnabled = Read-Flag 'Enable AI email classification' ($existing.ClassificationEnabled -eq $true)
+            $profile.ReplyGenerationEnabled = Read-Flag 'Enable AI email reply drafting' ($existing.ReplyGenerationEnabled -eq $true)
         }
-        if ($profile.LlmEnabled -or ($Role -eq 'Worker' -and $profile.ClassificationEnabled)) {
+        if ($profile.LlmEnabled -or ($Role -eq 'Worker' -and ($profile.ClassificationEnabled -or $profile.ReplyGenerationEnabled))) {
             $profile.Model = Read-Setting 'OpenAI Responses model for this role' $existing.Model
             if ($profile.Model -notmatch '^[A-Za-z0-9][A-Za-z0-9._:-]*$') { throw 'Supply a valid OPENAI_MODEL.' }
         }
@@ -386,7 +392,7 @@ function Save-ProfileUpdate {
     }
 
     $profileNames = @()
-    if ($Role -ne 'CredentialOperator') { $profileNames += @('AuthorizedUserId', 'ClassificationEnabled', 'Model') }
+    if ($Role -ne 'CredentialOperator') { $profileNames += @('AuthorizedUserId', 'ClassificationEnabled', 'ReplyGenerationEnabled', 'Model') }
     if ($Role -eq 'Bot') { $profileNames += @('LlmEnabled', 'TasksEnabled') }
     $values = @{}
     foreach ($name in $Options.Settings.Keys) { $values[$name] = $Options.Settings[$name] }
@@ -395,6 +401,7 @@ function Save-ProfileUpdate {
         TelegramUserId = 'AuthorizedUserId'
         LlmEnabled = 'LlmEnabled'
         EmailClassificationEnabled = 'ClassificationEnabled'
+        EmailReplyEnabled = 'ReplyGenerationEnabled'
     }
     foreach ($parameter in $profileParameters.Keys) {
         if ($Options.ContainsKey($parameter)) { $values[$profileParameters[$parameter]] = $Options[$parameter] }
@@ -443,7 +450,7 @@ function Save-ProfileUpdate {
                 throw 'OpenAIApiKey requires Bot OpenAI. Pass -LlmEnabled $true or enable it in the Bot profile.'
             }
             if ($parameter -eq 'OpenAIApiKey' -and $Role -eq 'Worker') {
-                throw 'OpenAIApiKey requires Worker classification. Pass -EmailClassificationEnabled $true or enable it in the Worker profile.'
+                throw 'OpenAIApiKey requires Worker classification or reply drafting. Enable one in the Worker profile.'
             }
             throw "$parameter is unavailable for this role or its enabled features."
         }
@@ -648,7 +655,7 @@ $profileRoot = Join-Path $env:LOCALAPPDATA 'eshopi-agent\launch'
 if ($Environment -eq 'E2E') { $profileRoot = Join-Path $profileRoot 'e2e' }
 $parameters = $PSBoundParameters
 $scriptedParameters = @(
-    'Settings', 'OpenAIModel', 'TelegramUserId', 'LlmEnabled', 'EmailClassificationEnabled',
+    'Settings', 'OpenAIModel', 'TelegramUserId', 'LlmEnabled', 'EmailClassificationEnabled', 'EmailReplyEnabled',
     'TelegramBotToken', 'DatabasePassword', 'FernetKey', 'OpenAIApiKey'
 )
 $scripted = $scriptedParameters | Where-Object { $parameters.ContainsKey($_) }
@@ -696,6 +703,7 @@ foreach ($name in $sources.Keys) { $settings[$name] = Read-EshopiSecret $name $s
 if ($Role -ne 'CredentialOperator') {
     $settings.TELEGRAM_AUTHORIZED_USER_ID = $profile.AuthorizedUserId
     $settings.ESHOPI_EMAIL_CLASSIFICATION_ENABLED = $classification.ToString().ToLowerInvariant()
+    $settings.ESHOPI_EMAIL_REPLY_ENABLED = ([bool]$profile.ReplyGenerationEnabled).ToString().ToLowerInvariant()
 }
 if ($Role -eq 'Bot') {
     $settings.ESHOPI_TASKS_ENABLED = $profile.TasksEnabled.ToString().ToLowerInvariant()

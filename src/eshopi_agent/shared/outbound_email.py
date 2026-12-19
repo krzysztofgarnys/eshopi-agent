@@ -8,6 +8,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from eshopi_agent.shared.email_reply import ReplyThread
+
 
 class EmailState(StrEnum):
     QUEUED = "queued"
@@ -84,6 +86,7 @@ class MessageContent(
     recipients: tuple[str, ...] = Field(min_length=1, max_length=5, repr=False)
     subject: str = Field(min_length=1, max_length=512, repr=False)
     body: str = Field(min_length=1, max_length=4096, repr=False)
+    thread: ReplyThread | None = Field(default=None, repr=False)
 
     @model_validator(mode="after")
     def validate_content(self) -> "MessageContent":
@@ -106,6 +109,24 @@ class ApprovedEmail(
 ):
     sender: SenderIdentity
     content: MessageContent
+    reply_draft_id: UUID | None = None
+    reply_revision: int | None = Field(default=None, gt=0)
+    reply_grant_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def validate_reply(self) -> "ApprovedEmail":
+        fields = (
+            self.reply_draft_id,
+            self.reply_revision,
+            self.reply_grant_id,
+            self.content.thread,
+        )
+        if any(value is not None for value in fields) and (
+            not all(value is not None for value in fields)
+            or len(self.content.recipients) != 1
+        ):
+            raise ValueError("Invalid reply binding")
+        return self
 
 
 class EmailStatus(BaseModel, strict=True, frozen=True):

@@ -362,6 +362,39 @@ outcome from the same chat. Accepted means the SMTP server acknowledged submissi
 An uncertain result requires operator review and the worker does not resubmit it.
 See the [disposable smoke walkthrough](specs/009-smtp-email-sending/quickstart.md).
 
+### Draft a reply to received email
+
+Apply the latest migration and [restricted database grants](docs/credential-store-grants.sql)
+before launching the updated Bot and Worker. With both protected profiles already configured,
+enable reply drafting for each role:
+
+```powershell
+.\scripts\setup-env.ps1 -Role Bot -Environment Local -Configure -EmailReplyEnabled $true
+.\scripts\setup-env.ps1 -Role Worker -Environment Local -Configure -EmailReplyEnabled $true
+```
+
+The Bot uses task management and the Worker uses its protected OpenAI model and key.
+You can provide the Worker's `-OpenAIModel` and secure `-OpenAIApiKey` in the same
+configuration command. The global setting defaults to off and is independent of
+classification. An active INBOX monitor provides mailbox access. In the authorized
+private chat, request `Enable AI reply drafting for shop` and confirm the mailbox
+policy once.
+
+Use `List recent email in shop` and `Show recent email <lookup-id>` to obtain a
+message reference. `Draft a reply to <message-ref>` starts generation immediately
+under the active mailbox grant. Use `Show reply request <request-id>` and
+`Show reply draft <draft-id>` to review the result. Add `Language: en` or
+`Language: pl` on a new line to choose the reply language. Use `Edit reply draft
+<draft-id>` with a separate `Body:` block, `Regenerate reply draft <draft-id>`,
+or `Discard reply draft <draft-id>` to manage the draft.
+
+`Send reply draft <draft-id>` displays the complete preview. Reply directly with
+`/confirm` within five minutes to queue that revision. The queued job then has
+its own 15-minute delivery deadline. Use the existing email delivery status command.
+`Disable AI reply drafting for shop` revokes the grant through the same permission
+controls. Revocation blocks outstanding reply work before SMTP submission.
+See the [Feature 010 walkthrough](specs/010-ai-email-reply-generation/quickstart.md).
+
 ### Run PostgreSQL integration tests
 
 With the development Compose service running, use a fresh, separate test database, then run

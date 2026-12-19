@@ -67,4 +67,33 @@ DO $$ BEGIN
     END IF;
 END $$;
 
+DO $$ BEGIN
+    IF to_regclass('public.email_reply_ai_grants') IS NOT NULL THEN
+        REVOKE ALL ON public.email_reply_ai_grants, public.email_reply_operations,
+            public.email_reply_operation_inputs, public.email_reply_message_refs,
+            public.email_reply_drafts, public.email_reply_draft_payloads
+            FROM PUBLIC, eshopi_bot, eshopi_worker, eshopi_credential_operator;
+        GRANT SELECT, INSERT ON public.email_reply_ai_grants TO eshopi_bot;
+        GRANT UPDATE (revoked_at) ON public.email_reply_ai_grants TO eshopi_bot;
+        GRANT SELECT ON public.email_reply_ai_grants TO eshopi_worker;
+        GRANT SELECT, INSERT ON public.email_reply_operations TO eshopi_bot;
+        GRANT INSERT ON public.email_reply_operation_inputs TO eshopi_bot;
+        GRANT SELECT ON public.email_reply_message_refs TO eshopi_bot;
+        GRANT SELECT ON public.email_reply_drafts TO eshopi_bot;
+        GRANT UPDATE (revision, state, updated_at, expires_at) ON public.email_reply_drafts TO eshopi_bot;
+        GRANT SELECT, DELETE ON public.email_reply_draft_payloads TO eshopi_bot;
+        GRANT UPDATE (body) ON public.email_reply_draft_payloads TO eshopi_bot;
+        GRANT SELECT ON public.email_reply_operations TO eshopi_worker;
+        GRANT UPDATE (state, safe_reason, settled_at, claim_token, lease_until, model_dispatched_at, draft_id)
+            ON public.email_reply_operations TO eshopi_worker;
+        GRANT SELECT, DELETE ON public.email_reply_operation_inputs TO eshopi_worker;
+        GRANT SELECT, INSERT, DELETE ON public.email_reply_message_refs TO eshopi_worker;
+        GRANT SELECT, INSERT ON public.email_reply_drafts TO eshopi_worker;
+        GRANT UPDATE (revision, state, safe_reason, updated_at, expires_at) ON public.email_reply_drafts TO eshopi_worker;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON public.email_reply_draft_payloads TO eshopi_worker;
+        GRANT SELECT (reply_draft_id), INSERT (reply_draft_id) ON public.outbound_email_jobs TO eshopi_bot;
+        GRANT INSERT (in_reply_to, "references") ON public.outbound_email_payloads TO eshopi_bot;
+    END IF;
+END $$;
+
 COMMIT;

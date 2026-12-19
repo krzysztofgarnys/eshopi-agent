@@ -125,6 +125,9 @@ def verify(endpoint: SmtpEndpoint, password: str) -> None:
 
 def mime_message(job_id: UUID, sender: str, content: MessageContent) -> bytes:
     message = EmailMessage(policy=SMTP.clone(refold_source="none"))
+    if content.thread is not None:
+        message.set_raw("In-Reply-To", content.thread.parent)
+        message.set_raw("References", "\r\n ".join(content.thread.references))
     message["From"] = mailbox(sender)
     message["To"] = ", ".join(content.recipients)
     subject = Header(content.subject, "utf-8", header_name="Subject").encode(

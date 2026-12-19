@@ -27,6 +27,7 @@ OUTBOUND_HEADER = (
     "Proposed email. Reply directly with /confirm within five minutes of your request."
 )
 OUTBOUND_META = "\nApproval details\n"
+SEND_REPLY = "send_email_reply"
 type TrustedID = Annotated[int, Field(gt=0, le=2**63 - 1)]
 
 
@@ -105,7 +106,7 @@ class Confirmation:
                 original_request=origin.delivery_key,
                 expires_at=expiry,
             )
-            if body.operation == SEND:
+            if body.operation in {SEND, SEND_REPLY}:
                 signed = _render_outbound(body)
             else:
                 signed = f"{PREVIEW_HEADER}\n{body.model_dump_json(indent=2, ensure_ascii=False)}"
@@ -129,7 +130,7 @@ class Confirmation:
                 body = PreviewBody.model_validate_json(
                     signed.removeprefix(f"{PREVIEW_HEADER}\n")
                 )
-                if body.operation == SEND:
+                if body.operation in {SEND, SEND_REPLY}:
                     return None
             elif signed.startswith(f"{OUTBOUND_HEADER}\n"):
                 display, marker, metadata = signed.rpartition(OUTBOUND_META)
@@ -141,7 +142,10 @@ class Confirmation:
                 data = json.loads(metadata)
                 data["arguments"]["content"]["body"] = message
                 body = PreviewBody.model_validate(data)
-                if body.operation != SEND or _render_outbound(body) != signed:
+                if (
+                    body.operation not in {SEND, SEND_REPLY}
+                    or _render_outbound(body) != signed
+                ):
                     return None
             else:
                 return None

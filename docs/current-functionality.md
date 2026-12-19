@@ -153,7 +153,14 @@ uv run --locked alembic upgrade head
 uv run --locked alembic current
 ```
 
-For IMAP, classification, or SMTP, create the dedicated roles and apply `docs/credential-store-grants.sql` as an administrator after migrations. Expect `0007_smtp_email_sending (head)`. Follow the two-stage credential cutover instructions for a legacy database with existing accounts. [README database setup](../README.md#start-postgresql-and-enable-task-management) · [Credential quickstart](../specs/007-secure-credential-store/quickstart.md) · [Classification quickstart](../specs/008-ai-email-classification/quickstart.md)
+For IMAP, classification, SMTP, or AI replies, create the dedicated roles and apply `docs/credential-store-grants.sql` as an administrator after migrations. Expect `0008_ai_email_reply (head)`. Follow the two-stage credential cutover instructions for a legacy database with existing accounts. [README database setup](../README.md#start-postgresql-and-enable-task-management) · [Credential quickstart](../specs/007-secure-credential-store/quickstart.md) · [Reply quickstart](../specs/010-ai-email-reply-generation/quickstart.md)
+
+Feature 010 lets the authorized private Telegram user select a received INBOX message
+by its scoped reference and request a grounded English or Polish draft. The Bot and
+Worker opt in separately. The user grants and can revoke mailbox reply-AI permission.
+With that grant active, explicit drafting and revision requests proceed directly.
+Sending requires confirmation of the exact reviewed revision and current SMTP authority.
+The existing SMTP status lookup reports the outcome. [Reply commands](../README.md#draft-a-reply-to-received-email)
 
 On Windows, `scripts/setup-env.ps1` selects a role and either the `Local` or `E2E`
 profile. Use `-Configure` to save protected settings, `-ValidateOnly` to check them, or
@@ -192,6 +199,7 @@ On the merged baseline, the default suite was rerun for this inventory and passe
 | 007 Credential store | Migrations and roles, encrypted password storage and monitoring, Telegram delivery, both bot permission probes denied, worker restart, and continued monitoring after replacing the password with the same value. | Replacement with a changed provider password, duplicates after the Feature 007 restart, incorrect/missing key handling live, isolated backup recovery, and legacy cutover drill. [Feature 007 results](../specs/007-secure-credential-store/quickstart.md#manual-smoke-tests) |
 | 008 Classification | Fixture-based and database verification are recorded. | Live IMAP–model–Telegram classification and summary delivery and the configured-model accuracy and summary pilot remain pending. [Feature 008 results](../specs/008-ai-email-classification/quickstart.md#verification-record) |
 | 009 SMTP sending | Authentication-only verification reported for both accounts. PostgreSQL confirms acceptance in both TLS modes, revocation before DATA, terminal cleanup and later IMAP cursor progress. | End-recipient receipt and exact content, live Telegram status and denial checks, and credential rotation walkthroughs. [Feature 009 results](../specs/009-smtp-email-sending/quickstart.md#verification-record) |
+| 010 AI email replies | PostgreSQL recorded shop discovery, drafting, regeneration, and one SMTP-accepted reply with one DATA permit. The recipient confirmed receipt. | Thread headers, live authorization revocation, and the remaining walkthrough checks. [Feature 010 results](../specs/010-ai-email-reply-generation/quickstart.md#verification-record) |
 
 ## Remaining limitations
 

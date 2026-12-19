@@ -13,9 +13,11 @@ from typing import Protocol, Self
 from urllib.parse import quote
 
 from sqlalchemy.engine import URL
+from sqlalchemy.exc import SQLAlchemyError
 from telegram import Bot
 
 from eshopi_agent.shared.database import database_url
+from eshopi_agent.shared.email_reply import REPLY_ENABLED
 from eshopi_agent.shared.tasks import (
     CLASSIFICATION_ENABLED,
     EMAIL_MONITOR,
@@ -30,6 +32,8 @@ from eshopi_agent.worker.credential_crypto import (
 )
 from eshopi_agent.worker.email_classification import classification_preparation
 from eshopi_agent.worker.email_monitor import email_handler, email_preparation
+from eshopi_agent.worker.email_reply_repository import PostgresReplyWorker
+from eshopi_agent.worker.email_reply_service import EmailReplyService
 from eshopi_agent.worker.execution import (
     ExecutionStore,
     Handler,
@@ -39,6 +43,7 @@ from eshopi_agent.worker.execution import (
     reminder_handler,
 )
 from eshopi_agent.worker.openai_email_classification import OpenAIEmailClassifier
+from eshopi_agent.worker.openai_email_reply import OpenAIEmailReply
 from eshopi_agent.worker.outbound_email_repository import PostgresOutboundWorker
 from eshopi_agent.worker.outbound_email_service import LOG as SMTP_LOG
 from eshopi_agent.worker.outbound_email_service import OutboundEmailService
@@ -72,6 +77,7 @@ class WorkerSettings:
     classification_enabled: bool = False
     classification_key: str = field(default="", repr=False)
     classification_model: str = field(default="", repr=False)
+    reply_enabled: bool = False
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Self:
@@ -80,6 +86,15 @@ class WorkerSettings:
         url = database_url(raw_url)
         password = url.password or ""
         key_variable, model_variable = classification_provider_variables(env)
+        reply_enabled = env.get(REPLY_ENABLED, "").strip().lower() == "true"
+        provider_key = env.get(key_variable, "").strip()
+        provider_model = env.get(model_variable, "").strip()
+        if reply_enabled and (
+            not provider_key or not provider_model or not env.get(KEY_ENV, "").strip()
+        ):
+            raise ValueError(
+                "Worker reply drafting requires its protected provider and credential settings."
+            )
         return cls(
             token,
             actor,
@@ -87,8 +102,9 @@ class WorkerSettings:
             (token, raw_url, password, quote(password, safe="")),
             env.get(KEY_ENV, ""),
             env.get(CLASSIFICATION_ENABLED, "").strip().lower() == "true",
-            env.get(key_variable, "").strip(),
-            env.get(model_variable, "").strip(),
+            provider_key,
+            provider_model,
+            reply_enabled,
         )
 
 
@@ -105,6 +121,7 @@ async def run_worker(
     preparations: Mapping[str, Preparation] | None = None,
     maintenance: Callable[[], Awaitable[None]] | None = None,
     outbound: OutboundEmailService | None = None,
+    replies: EmailReplyService | None = None,
 ) -> None:
     maintenance_at = 0.0
     while not stop.is_set():
@@ -122,7 +139,10 @@ async def run_worker(
                 if outbound and not stop.is_set()
                 else False
             )
-            if recovered or materialized or executed or outbound_work:
+            reply_work = (
+                await replies.run_one(stop) if replies and not stop.is_set() else False
+            )
+            if recovered or materialized or executed or outbound_work or reply_work:
                 continue
         except StoreUnavailable:
             LOG.warning(
@@ -181,6 +201,37 @@ async def run(settings: WorkerSettings) -> None:
                 settings.credential_key,
                 settings.classification_key,
             )
+            reply_store = await stack.enter_async_context(
+                PostgresReplyWorker(settings.url)
+            )
+
+            async def maintain() -> None:
+                await store.maintain_classifications()
+                try:
+                    await reply_store.maintain()
+                except SQLAlchemyError:
+                    raise StoreUnavailable from None
+
+            replies = None
+            if (
+                settings.reply_enabled
+                and cipher
+                and settings.classification_key
+                and settings.classification_model
+            ):
+                reply_provider = await stack.enter_async_context(
+                    OpenAIEmailReply(
+                        settings.classification_key, settings.classification_model
+                    )
+                )
+                replies = EmailReplyService(
+                    reply_store,
+                    reply_provider,
+                    cipher,
+                    identity.actor,
+                    identity.bot,
+                    protected,
+                )
             discovery = email_preparation(store)
             prepare = (
                 classification_preparation(
@@ -199,8 +250,9 @@ async def run(settings: WorkerSettings) -> None:
                 },
                 stop,
                 {EMAIL_MONITOR: prepare},
-                store.maintain_classifications,
+                maintain,
                 outbound,
+                replies,
             )
     finally:
         for signum, callback in previous.items():
@@ -219,6 +271,7 @@ def main() -> int:
                 "eshopi_agent.worker.repository",
                 "eshopi_agent.worker.execution",
                 "eshopi_agent.worker.email_repository",
+                "eshopi_agent.worker.email_reply_service",
             }
         )
     )
