@@ -18,6 +18,7 @@ from eshopi_agent.shared.rows import (
     MailboxSyncRow,
     OccurrenceRow,
     ReceiptRow,
+    RecoveryEpisodeRow,
     TaskRow,
     lock_email_account,
     record_local_gap,
@@ -64,9 +65,12 @@ def _task_view(
     grant: GrantRow | None,
     account: EmailAccountRow | None,
     sync: MailboxSyncRow | None,
+    classification_blocked: bool = False,
 ) -> Task:
     delivery = _delivery(grant)
     reason = grant.hold_reason if grant is not None else None
+    if reason is None and classification_blocked:
+        reason = "classification_configuration"
     email = None
     if account is not None:
         reset = sync.observed_uidvalidity if sync is not None else None
@@ -193,8 +197,15 @@ class PostgresTaskStore(PostgresStore):
         )
 
     async def list(self, owner: int) -> tuple[Task, ...]:
+        stopped = exists().where(
+            RecoveryEpisodeRow.task_id == TaskRow.id,
+            RecoveryEpisodeRow.grant_id == GrantRow.id,
+            RecoveryEpisodeRow.operation == "classification",
+            RecoveryEpisodeRow.state == "stopped",
+            RecoveryEpisodeRow.safe_reason == "classification_configuration",
+        )
         statement = (
-            select(TaskRow, GrantRow, EmailAccountRow, MailboxSyncRow)
+            select(TaskRow, GrantRow, EmailAccountRow, MailboxSyncRow, stopped)
             .options(ACCOUNT_METADATA)
             .outerjoin(GrantRow, GrantRow.task_id == TaskRow.id)
             .outerjoin(EmailAccountRow, EmailAccountRow.id == TaskRow.email_account_id)
@@ -208,8 +219,8 @@ class PostgresTaskStore(PostgresStore):
             async with self._session() as session:
                 rows = await session.stream(statement)
                 try:
-                    async for task, grant, account, sync in rows:
-                        tasks.append(_task_view(task, grant, account, sync))
+                    async for task, grant, account, sync, blocked in rows:
+                        tasks.append(_task_view(task, grant, account, sync, blocked))
                 finally:
                     await rows.close()
             return tuple(tasks)

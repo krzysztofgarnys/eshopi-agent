@@ -36,6 +36,20 @@ def test_restricted_roles_preserve_bot_confirmation_and_deny_private_fields() ->
         isolated_database() as (url, connection, _),
         restricted_roles(connection) as roles,
     ):
+        assert connection.exec_driver_sql(
+            "SELECT has_table_privilege(%s, 'email_recovery_episodes', 'SELECT'), "
+            "has_table_privilege(%s, 'email_recovery_episodes', 'UPDATE'), "
+            "has_table_privilege(%s, 'email_recovery_episodes', 'SELECT'), "
+            "has_column_privilege(%s, 'result_notifications', 'source_kind', 'INSERT'), "
+            "has_column_privilege(%s, 'result_notifications', 'state', 'UPDATE')",
+            (
+                roles["bot"],
+                roles["bot"],
+                roles["credential_operator"],
+                roles["worker"],
+                roles["worker"],
+            ),
+        ).one() == (True, False, False, True, False)
 
         async def scenario() -> None:
             async with (

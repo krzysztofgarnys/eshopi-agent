@@ -25,6 +25,8 @@ from eshopi_agent.bot.result_notification_repository import (
     PostgresResultNotifications,
 )
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.shared.conversational_replies import ResultNotificationRow
+from eshopi_agent.shared.email_recovery import ONGOING, SUCCESS, matches
 from eshopi_agent.shared.email_reply import (
     ReplyDraftPayloadRow,
     ReplyDraftRow,
@@ -34,7 +36,14 @@ from eshopi_agent.shared.email_reply import (
 )
 from eshopi_agent.shared.email_reply_authorization import active_grant, locked_source
 from eshopi_agent.shared.outbound_email import LABELS, EmailState
-from eshopi_agent.shared.rows import EmailAccountRow, OutboundJobRow
+from eshopi_agent.shared.rows import (
+    EmailAccountRow,
+    GrantRow,
+    OutboundJobRow,
+    RecoveryEpisodeRow,
+    TaskRow,
+    lock_email_account,
+)
 
 LOG = logging.getLogger(__name__)
 
@@ -212,7 +221,51 @@ async def render_notice(
 ) -> View | None:
     if notice.kind == "reply_operation":
         return await _operation_view(session, notice, now)
-    return await delivery_view(session, notice.scope, notice.source_id, notice.locale)
+    if notice.kind == "reply_delivery":
+        return await delivery_view(
+            session, notice.scope, notice.source_id, notice.locale
+        )
+    return await _recovery_view(session, notice)
+
+
+async def _recovery_view(session: AsyncSession, notice: Notice) -> View | None:
+    episode = await session.get(RecoveryEpisodeRow, notice.source_id)
+    if episode is None or (episode.actor_id, episode.chat_id, episode.bot_id) != (
+        notice.scope.actor,
+        notice.scope.chat,
+        notice.scope.bot,
+    ):
+        return None
+    task = await session.get(TaskRow, episode.task_id, with_for_update=True)
+    grant = await session.get(GrantRow, episode.task_id, with_for_update=True)
+    account = await lock_email_account(session, episode.account_id)
+    await session.refresh(episode)
+    if (
+        task is None
+        or grant is None
+        or account is None
+        or not matches(episode, task, grant, account)
+    ):
+        return None
+    label = "IMAP monitoring" if episode.operation == "imap" else "Email classification"
+    if notice.kind == ONGOING and episode.state == "active":
+        return View(
+            f"{account.alias} · {label} is still failing ({episode.safe_reason}). "
+            "Automatic retries are scheduled."
+        )
+    if notice.kind == SUCCESS and episode.state == "recovered":
+        delivered = await session.scalar(
+            select(ResultNotificationRow.id).where(
+                ResultNotificationRow.source_id == episode.id,
+                ResultNotificationRow.source_kind == ONGOING,
+                ResultNotificationRow.state == "delivered",
+            )
+        )
+        if delivered is not None:
+            return View(
+                f"{account.alias} · {label} recovered. The normal schedule has resumed."
+            )
+    return None
 
 
 async def delivery_view(
@@ -348,13 +401,13 @@ async def notification_loop(
     bot: Bot,
     actor: int,
     protected: tuple[str, ...],
-    context: PostgresConversationContext,
+    context: PostgresConversationContext | None,
 ) -> None:
     post = telegram_poster(bot)
     maintenance_at = 0.0
     while True:
         try:
-            if monotonic() >= maintenance_at:
+            if context is not None and monotonic() >= maintenance_at:
                 await context.expire()
                 maintenance_at = monotonic() + 60
             if await deliver_one(store, actor, bot.id, post, protected):

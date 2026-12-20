@@ -5,7 +5,15 @@ from uuid import uuid4
 
 import pytest
 
-from eshopi_agent.shared.tasks import ReminderScope
+from eshopi_agent.shared.tasks import EMAIL_MONITOR, ReminderScope
+from eshopi_agent.worker.email_classification import (
+    ClassificationStore,
+    Reason,
+    Result,
+    Work,
+    classification_preparation,
+)
+from eshopi_agent.worker.email_imap import Endpoint, MailContent
 from eshopi_agent.worker.execution import (
     Claim,
     DeliveryResult,
@@ -58,6 +66,65 @@ def test_shutdown_finishes_the_inflight_send_without_another_claim() -> None:
         )
         store.finish.assert_awaited_once_with(store.permit.return_value, delivered)
         store.claim.assert_awaited_once()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("cancel", [True, False], ids=["cancel", "graceful-stop"])
+def test_worker_shutdown_during_classification(cancel: bool) -> None:
+    async def scenario() -> None:
+        stop, submitting, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        store = AsyncMock(spec=WorkerStore)
+        store.recover.return_value = store.materialize.return_value = 0
+        claim = Claim(uuid4(), uuid4(), EMAIL_MONITOR, 1, uuid4())
+        store.claim.return_value = claim
+        classifications = AsyncMock(spec=ClassificationStore)
+        work = Work(
+            uuid4(), 7, 42, Endpoint("inbox.example.test", 993, "user"), "fixture", 25
+        )
+        classifications.classification_work.side_effect = [work, None]
+        classifications.begin_classification.return_value = True
+
+        async def model(_: MailContent, budget: float) -> Result:
+            submitting.set()
+            await release.wait()
+            raise RuntimeError("unexpected classifier error")
+
+        prepare = classification_preparation(
+            cast(ClassificationStore, classifications),
+            AsyncMock(),
+            model,
+            reader=AsyncMock(return_value=MailContent("Update", "Example update")),
+        )
+        async with asyncio.timeout(5):
+            worker = asyncio.create_task(
+                run_worker(
+                    cast(WorkerStore, store),
+                    IDENTITY,
+                    {EMAIL_MONITOR: AsyncMock()},
+                    stop,
+                    {EMAIL_MONITOR: prepare},
+                )
+            )
+            await submitting.wait()
+            if cancel:
+                worker.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await worker
+                classifications.finish_classification.assert_not_awaited()
+            else:
+                stop.set()
+                release.set()
+                await worker
+                classifications.finish_classification.assert_awaited_once_with(
+                    claim,
+                    IDENTITY,
+                    work,
+                    Result(reason=Reason.UNCERTAIN),
+                    submitted=True,
+                )
+        store.claim.assert_awaited_once_with(IDENTITY)
+        store.permit.assert_not_awaited()
 
     asyncio.run(scenario())
 

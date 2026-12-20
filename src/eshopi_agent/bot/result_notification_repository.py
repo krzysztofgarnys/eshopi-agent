@@ -6,7 +6,9 @@ from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
 from sqlalchemy import and_, func, or_, select
+from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from eshopi_agent.bot.conversation_context_repository import (
     Presentation,
@@ -18,8 +20,9 @@ from eshopi_agent.bot.conversation_context_repository import (
 from eshopi_agent.bot.tools import Scope
 from eshopi_agent.shared.conversational_replies import ResultNotificationRow
 from eshopi_agent.shared.database import PostgresStore, database_now
+from eshopi_agent.shared.email_recovery import ONGOING, SUCCESS
 from eshopi_agent.shared.email_reply import ReplyOperationRow
-from eshopi_agent.shared.rows import OutboundJobRow
+from eshopi_agent.shared.rows import OutboundJobRow, RecoveryEpisodeRow
 
 NOTICE_LEASE = timedelta(seconds=45)
 
@@ -61,6 +64,10 @@ type RenderResult = Callable[[AsyncSession, Notice, datetime], Awaitable[View | 
 
 
 class PostgresResultNotifications(PostgresStore):
+    def __init__(self, url: URL, *, replies: bool = True) -> None:
+        super().__init__(url)
+        self._replies = replies
+
     async def claim(self, actor: int, bot: int) -> Notice | None:
         row_type = ResultNotificationRow
         operation = (
@@ -79,10 +86,32 @@ class PostgresResultNotifications(PostgresStore):
             )
             .scalar_subquery()
         )
-        ready = func.coalesce(operation, delivery)
+        prior = aliased(ResultNotificationRow)
+        outage = (
+            select(RecoveryEpisodeRow.first_failed_at)
+            .where(
+                RecoveryEpisodeRow.id == row_type.source_id,
+                row_type.source_kind == ONGOING,
+            )
+            .scalar_subquery()
+        )
+        recovery = (
+            select(RecoveryEpisodeRow.recovered_at)
+            .join(prior, prior.source_id == RecoveryEpisodeRow.id)
+            .where(
+                RecoveryEpisodeRow.id == row_type.source_id,
+                row_type.source_kind == SUCCESS,
+                prior.source_kind == ONGOING,
+                prior.state.in_(("delivered", "failed", "uncertain")),
+            )
+            .scalar_subquery()
+        )
+        ready = func.coalesce(operation, delivery, outage, recovery)
         async with self._session.begin() as session:
             now = await database_now(session)
-            scope = (row_type.actor_id == actor, row_type.bot_id == bot)
+            scope = [row_type.actor_id == actor, row_type.bot_id == bot]
+            if not self._replies:
+                scope.append(row_type.source_kind.in_((ONGOING, SUCCESS)))
             expired = (
                 await session.scalars(
                     select(row_type)
@@ -164,7 +193,11 @@ class PostgresResultNotifications(PostgresStore):
             if view is None:
                 self._settle(row, now, "failed", "source_unavailable")
                 return None
-            presentation = prepare_view(session, notice.scope, view, notice.locale, now)
+            presentation = (
+                Presentation(view.text)
+                if notice.kind in {ONGOING, SUCCESS}
+                else prepare_view(session, notice.scope, view, notice.locale, now)
+            )
             row.state, row.dispatch_at, row.view_id = (
                 "dispatching",
                 now,

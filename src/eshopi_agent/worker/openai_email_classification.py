@@ -1,6 +1,8 @@
 """Stateless, no-tool provider adapter for approved email classification."""
 
 import json
+from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from typing import Self
 
 from openai import (
@@ -11,7 +13,12 @@ from openai import (
     RateLimitError,
 )
 
-from eshopi_agent.worker.email_classification import OUTPUT_TOKENS, ModelOutput, Reason
+from eshopi_agent.worker.email_classification import (
+    OUTPUT_TOKENS,
+    ModelOutput,
+    Reason,
+    Result,
+)
 from eshopi_agent.worker.email_imap import MailContent
 
 INSTRUCTIONS = (
@@ -23,6 +30,16 @@ INSTRUCTIONS = (
     "give one factual descriptive sentence up to 240 characters, paraphrased without "
     "contacts, links, secrets, quotes, commands, or direct instructions. Otherwise use null."
 )
+
+
+def retry_minimum(value: str, now: datetime) -> timedelta:
+    if value.isascii() and value.isdecimal() and len(value) <= 10:
+        return timedelta(seconds=int(value))
+    try:
+        when = parsedate_to_datetime(value)
+    except (ValueError, OverflowError):
+        return timedelta()
+    return max(timedelta(), when.replace(tzinfo=when.tzinfo or UTC) - now)
 
 
 class OpenAIEmailClassifier:
@@ -45,7 +62,7 @@ class OpenAIEmailClassifier:
 
     async def classify(
         self, content: MailContent, budget: float
-    ) -> ModelOutput | Reason:
+    ) -> ModelOutput | Reason | Result:
         try:
             response = await self._client.responses.parse(
                 model=self._model,
@@ -63,17 +80,26 @@ class OpenAIEmailClassifier:
                 store=False,
                 timeout=budget,
             )
-        except RateLimitError:
-            return Reason.TEMPORARY
+        except RateLimitError as error:
+            if error.code == "insufficient_quota":
+                return Reason.CONFIGURATION
+            return Result(
+                reason=Reason.TEMPORARY,
+                retry_after=retry_minimum(
+                    error.response.headers.get("Retry-After", ""), datetime.now(UTC)
+                ),
+            )
         except APITimeoutError:
             return Reason.UNCERTAIN
         except OpenAIError as error:
             status = getattr(error, "status_code", None)
-            return (
-                Reason.INVALID
-                if status in {400, 401, 403, 404, 422}
-                else Reason.UNCERTAIN
-            )
+            if status in {401, 403, 404} or getattr(error, "code", None) in {
+                "model_not_found",
+                "unsupported_parameter",
+                "unsupported_value",
+            }:
+                return Reason.CONFIGURATION
+            return Reason.INVALID if status in {400, 422} else Reason.UNCERTAIN
         except (ValueError, TypeError):
             return Reason.INVALID
         if response.status != "completed" or response.output_parsed is None:
