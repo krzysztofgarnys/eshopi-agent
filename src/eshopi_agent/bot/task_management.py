@@ -123,6 +123,10 @@ def _task_entry(task: Task) -> str:
             "email_tls": "Check the IMAP certificate and endpoint.",
             "email_protocol": "Check the mailbox and supported IMAP responses.",
             "classification_unavailable": "Check the worker classification configuration.",
+            "classification_configuration": (
+                "AI classification is paused. Check the classifier configuration. "
+                "Email counts continue while the monitor is authorized."
+            ),
             "email_namespace": "Confirm an inbox baseline reset to resume.",
             "delivery_unknown": "Review the unresolved Telegram send.",
             "dispatch_expired": "Review the unresolved Telegram send.",

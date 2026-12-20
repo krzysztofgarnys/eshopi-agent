@@ -18,11 +18,14 @@ from eshopi_agent.shared.database import PostgresStore, database_now
 from eshopi_agent.shared.rows import (
     AttemptRow,
     EmailAccountRow,
+    EmailClassificationRow,
     GrantRow,
     LockedEmailAccount,
     MailBatchRow,
+    MailboxSyncRow,
     MissedRow,
     OccurrenceRow,
+    RecoveryEpisodeRow,
     TaskRow,
     lock_email_account,
     record_local_gap,
@@ -35,8 +38,10 @@ from eshopi_agent.shared.tasks import (
     State,
     StoreUnavailable,
 )
+from eshopi_agent.worker import email_recovery_repository as recovery
 from eshopi_agent.worker import email_repository, email_work_repository
 from eshopi_agent.worker.credential_crypto import CredentialCipher
+from eshopi_agent.worker.email_classification import Reason as ClassificationReason
 from eshopi_agent.worker.email_classification import Result, Work
 from eshopi_agent.worker.email_imap import FailureKind, MailboxSnapshot
 from eshopi_agent.worker.email_repository import ReadPermit
@@ -300,47 +305,127 @@ class PostgresScheduledStore(PostgresStore):
 
     @asynccontextmanager
     async def _classification_scope(
-        self,
-        claim: Claim,
-        identity: WorkerIdentity,
-    ) -> AsyncIterator[tuple[AsyncSession, email_work_repository.WorkScope] | None]:
+        self, claim: Claim, identity: WorkerIdentity
+    ) -> AsyncIterator[
+        tuple[AsyncSession, email_work_repository.ClassificationClaim] | None
+    ]:
         if not self._classification_enabled:
             yield None
             return
         try:
             async with self._session.begin() as session:
-                task, grant, row = await self._lock_run(
-                    session, claim.task_id, claim.occurrence_id
-                )
+                detached = claim.task_type == recovery.CLASSIFICATION_CLAIM
+                if detached:
+                    task = await session.get(
+                        TaskRow, claim.task_id, with_for_update=True
+                    )
+                    grant = await session.get(
+                        GrantRow, claim.task_id, with_for_update=True
+                    )
+                    row = None
+                else:
+                    task, grant, row = await self._lock_run(
+                        session, claim.task_id, claim.occurrence_id
+                    )
+                account = await self._account(session, task)
                 now = await database_now(session)
                 if (
-                    row is None
-                    or task is None
+                    task is None
                     or grant is None
-                    or grant.action != CLASSIFY_AND_NOTIFY
+                    or account is None
+                    or (
+                        grant.action != CLASSIFY_AND_NOTIFY
+                        or grant.actor_id != identity.actor
+                        or grant.bot_id != identity.bot
+                    )
+                ):
+                    yield None
+                    return
+                if not detached and (
+                    row is None
                     or not self._owns(row, claim, now, "claimed")
+                    or not email_repository.authorized(
+                        task, grant, account, row, identity
+                    )
                 ):
                     yield None
                     return
-                account = await self._account(session, task)
-                if not email_repository.authorized(task, grant, account, row, identity):
-                    yield None
-                    return
-                batch = await email_repository.pending_batch(session, task.id)
-                if (
-                    batch is None
-                    or batch.status != "pending"
-                    or batch.classification_grant_id != grant.id
-                    or batch.account_id != task.email_account_id
-                ):
-                    yield None
-                    return
+                episode = await recovery.active(
+                    session, task, grant, recovery.CLASSIFICATION, now
+                )
+                if detached:
+                    if (
+                        episode is None
+                        or episode.id != claim.occurrence_id
+                        or episode.claim_token != claim.token
+                        or episode.lease_until is None
+                        or episode.lease_until <= now
+                        or not recovery.matches(episode, task, grant, account)
+                    ):
+                        yield None
+                        return
+                    lease = episode.lease_until
+                else:
+                    if episode is not None or await recovery.classification_stopped(
+                        session, task.id, grant.id
+                    ):
+                        yield None
+                        return
+                    assert row is not None and row.claim_until is not None
+                    lease = row.claim_until
                 yield (
                     session,
-                    email_work_repository.WorkScope(task, grant, row, batch, now),
+                    email_work_repository.ClassificationClaim(
+                        task, grant, row, episode, now, lease
+                    ),
                 )
         except SQLAlchemyError:
             raise StoreUnavailable from None
+
+    @staticmethod
+    async def _classification_batches(
+        session: AsyncSession,
+        scope: email_work_repository.ClassificationClaim,
+        work: Work | None = None,
+    ) -> list[MailBatchRow]:
+        task, grant = scope.task, scope.grant
+        batches = []
+        if scope.occurrence is not None:
+            batch = await email_repository.pending_batch(session, task.id)
+            if (
+                batch is not None
+                and batch.status == "pending"
+                and batch.classification_grant_id == grant.id
+                and batch.account_id == task.email_account_id
+                and (work is None or batch.id == work.batch_id)
+            ):
+                batches.append(batch)
+                if work is not None:
+                    return batches
+        return batches + await email_work_repository.deferred_batches(
+            session, task, grant, scope.now, work
+        )
+
+    @classmethod
+    async def _classification_item(
+        cls,
+        session: AsyncSession,
+        scope: email_work_repository.ClassificationClaim,
+        work: Work,
+    ) -> tuple[email_work_repository.WorkScope, EmailClassificationRow] | None:
+        for batch in await cls._classification_batches(session, scope, work):
+            row = scope.occurrence or await session.get(
+                OccurrenceRow, batch.originating_occurrence_id
+            )
+            if row is None:
+                continue
+            bound = email_work_repository.WorkScope(
+                scope.task, scope.grant, row, batch, scope.now, scope.episode
+            )
+            item = await email_work_repository.work_row(session, bound, work)
+            if item is not None:
+                return bound, item
+        return None
 
     async def classification_work(
         self, claim: Claim, identity: WorkerIdentity
@@ -349,36 +434,46 @@ class PostgresScheduledStore(PostgresStore):
             if context is None:
                 return None
             session, scope = context
-            items = await email_work_repository.work_rows(session, scope.batch)
-            item = email_work_repository.find_work(items, claim, scope.now)
-            if item is None:
-                return None
-            endpoint, password = await email_repository.content_connection(
-                session,
-                scope.batch.account_id,
-                scope.occurrence,
-                self._credential_cipher,
-            )
-            assert scope.occurrence.claim_until is not None
-            budget = (scope.occurrence.claim_until - scope.now).total_seconds()
-            return Work(
-                scope.batch.id, item.uidvalidity, item.uid, endpoint, password, budget
-            )
+            for batch in await self._classification_batches(session, scope):
+                items = await email_work_repository.work_rows(session, batch)
+                item = email_work_repository.find_work(items, claim, scope.now)
+                if item is None:
+                    continue
+                row = scope.occurrence or await session.get(
+                    OccurrenceRow, batch.originating_occurrence_id
+                )
+                if row is None:
+                    continue
+                endpoint, password = await email_repository.content_connection(
+                    session,
+                    batch.account_id,
+                    row,
+                    self._credential_cipher,
+                )
+                return Work(
+                    batch.id,
+                    item.uidvalidity,
+                    item.uid,
+                    endpoint,
+                    password,
+                    (scope.lease_until - scope.now).total_seconds(),
+                )
+            return None
 
     async def begin_classification(
-        self,
-        claim: Claim,
-        identity: WorkerIdentity,
-        work: Work,
+        self, claim: Claim, identity: WorkerIdentity, work: Work
     ) -> bool:
         async with self._classification_scope(claim, identity) as context:
             if context is None:
                 return False
             session, scope = context
-            item = await email_work_repository.work_row(session, scope, work)
-            if item is None or not email_work_repository.begin(item, claim, scope.now):
+            pair = await self._classification_item(session, scope, work)
+            if pair is None:
                 return False
-            _audit(scope.occurrence, "classification_submit", "permitted")
+            bound, item = pair
+            if not email_work_repository.begin(item, claim, scope.now):
+                return False
+            _audit(bound.occurrence, "classification_submit", "permitted")
             return True
 
     async def finish_classification(
@@ -395,27 +490,150 @@ class PostgresScheduledStore(PostgresStore):
             if context is None:
                 return
             session, scope = context
-            item = await email_work_repository.work_row(session, scope, work)
-            if item is None or (
-                (item.status, item.attempt_token)
-                != (("submitting", claim.token) if submitted else ("pending", None))
+            pair = await self._classification_item(session, scope, work)
+            if pair is None:
+                return
+            bound, item = pair
+            if (item.status, item.attempt_token) != (
+                ("submitting", claim.token) if submitted else ("pending", None)
             ):
                 return
             if namespace is not None:
-                await email_work_repository.namespace_changed(session, scope, namespace)
-                _audit(scope.occurrence, "classification_read", "email_namespace")
+                await email_work_repository.namespace_changed(session, bound, namespace)
+                if scope.episode is not None:
+                    recovery.close(scope.episode, scope.now, "email_namespace")
+                _audit(bound.occurrence, "classification_read", "email_namespace")
                 return
-            email_work_repository.finish(item, result, scope.now, submitted)
-            _audit(
-                scope.occurrence, "classification_result", item.reason or item.status
+            due = None
+            episode = scope.episode
+            if result.reason in {
+                ClassificationReason.TEMPORARY,
+                ClassificationReason.CONFIGURATION,
+            }:
+                if episode is None:
+                    episode = recovery.make_episode(
+                        scope.task,
+                        scope.grant,
+                        recovery.CLASSIFICATION,
+                        scope.now,
+                        result.reason,
+                    )
+                    session.add(episode)
+                if result.reason == ClassificationReason.TEMPORARY:
+                    due = await recovery.failed(
+                        session, episode, scope.now, result.reason, result.retry_after
+                    )
+                else:
+                    episode.last_failed_at = scope.now
+                    recovery.close(episode, scope.now, result.reason)
+            elif (
+                episode is not None
+                and submitted
+                and result.reason in {None, ClassificationReason.WITHHELD}
+            ):
+                await recovery.recovered(session, episode, scope.now)
+            email_work_repository.finish(
+                item, result, scope.now, submitted, recovery_due=due
             )
+            _audit(
+                bound.occurrence, "classification_result", item.reason or item.status
+            )
+
+    async def claim_classification_recovery(
+        self, identity: WorkerIdentity
+    ) -> Claim | None:
+        if not self._classification_enabled:
+            return None
+        ep = RecoveryEpisodeRow
+        try:
+            async with self._session.begin() as session:
+                now = await database_now(session)
+                candidate = (
+                    await session.execute(
+                        select(ep.id, ep.task_id)
+                        .where(
+                            ep.actor_id == identity.actor,
+                            ep.bot_id == identity.bot,
+                            ep.state == "active",
+                            ep.operation == recovery.CLASSIFICATION,
+                            ep.next_retry_at <= now,
+                            or_(ep.lease_until.is_(None), ep.lease_until <= now),
+                            recovery.live_scope(),
+                            exists(
+                                select(MailBatchRow.id)
+                                .join(
+                                    MailboxSyncRow,
+                                    MailboxSyncRow.task_id == MailBatchRow.task_id,
+                                )
+                                .where(
+                                    MailBatchRow.task_id == ep.task_id,
+                                    MailBatchRow.account_id == ep.account_id,
+                                    MailBatchRow.classification_grant_id == ep.grant_id,
+                                    MailBatchRow.uidvalidity
+                                    == MailboxSyncRow.uidvalidity,
+                                    MailboxSyncRow.reset_uidvalidity.is_(None),
+                                    MailBatchRow.status == "delivered",
+                                    email_work_repository.has_due_item(now),
+                                )
+                                .correlate(ep)
+                            ),
+                        )
+                        .order_by(ep.next_retry_at, ep.id)
+                        .limit(1)
+                    )
+                ).one_or_none()
+                if candidate is None:
+                    return None
+                episode_id, task_id = candidate
+                task = await session.get(TaskRow, task_id, with_for_update=True)
+                grant = await session.get(GrantRow, task_id, with_for_update=True)
+                account = await self._account(session, task)
+                episode = await session.get(ep, episode_id, with_for_update=True)
+                now = await database_now(session)
+                if (
+                    task is None
+                    or grant is None
+                    or account is None
+                    or episode is None
+                    or not recovery.matches(episode, task, grant, account)
+                    or episode.state != "active"
+                    or episode.next_retry_at is None
+                    or episode.next_retry_at > now
+                    or (episode.lease_until is not None and episode.lease_until > now)
+                ):
+                    return None
+                token = uuid4()
+                episode.claim_token = token
+                episode.lease_until = now + LEASE
+                episode.retry_count += 1
+                return Claim(
+                    episode.id,
+                    task.id,
+                    recovery.CLASSIFICATION_CLAIM,
+                    identity.actor,
+                    token,
+                )
+        except SQLAlchemyError:
+            raise StoreUnavailable from None
+
+    async def release_classification_recovery(self, claim: Claim) -> None:
+        try:
+            async with self._session.begin() as session:
+                row = await session.get(
+                    RecoveryEpisodeRow, claim.occurrence_id, with_for_update=True
+                )
+                if row is not None and row.claim_token == claim.token:
+                    row.claim_token = None
+                    row.lease_until = None
+        except SQLAlchemyError:
+            raise StoreUnavailable from None
 
     async def maintain_classifications(self) -> None:
         try:
             async with self._session.begin() as session:
-                await email_work_repository.maintain(
-                    session, await database_now(session)
-                )
+                now = await database_now(session)
+                await recovery.maintain(session, now)
+                await email_work_repository.maintain(session, now)
         except SQLAlchemyError:
             raise StoreUnavailable from None
 

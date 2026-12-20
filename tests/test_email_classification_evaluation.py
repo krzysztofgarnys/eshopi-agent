@@ -1,13 +1,24 @@
+import asyncio
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
+
+import httpx2 as httpx
 import pytest
+from openai import APIStatusError, APITimeoutError, RateLimitError
 
 from eshopi_agent.worker.email_classification import (
     Category,
     ModelOutput,
     Reason,
+    Result,
     minimize,
     validate,
 )
 from eshopi_agent.worker.email_imap import MailContent
+from eshopi_agent.worker.openai_email_classification import (
+    OpenAIEmailClassifier,
+    retry_minimum,
+)
 
 PILOT = {
     Category.IMPORTANT: (
@@ -70,3 +81,45 @@ def test_unsafe_input_abstains_and_generated_instructions_are_withheld() -> None
         )
         assert result.category == Category.IMPORTANT
         assert result.summary is None and result.reason == Reason.WITHHELD
+
+
+def test_classifier_differentiates_permanent_rejection_from_uncertainty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        request = httpx.Request("POST", "https://example.test")
+        limit = httpx.Response(429, request=request, headers={"Retry-After": "1100"})
+        denied = httpx.Response(401, request=request)
+        invalid = httpx.Response(422, request=request)
+        server = httpx.Response(503, request=request)
+        mock = AsyncMock(
+            side_effect=[
+                RateLimitError("fixture", response=limit, body={}),
+                RateLimitError(
+                    "fixture", response=limit, body={"code": "insufficient_quota"}
+                ),
+                APIStatusError("fixture", response=denied, body={}),
+                APIStatusError("fixture", response=invalid, body={}),
+                APIStatusError("fixture", response=server, body={}),
+                APITimeoutError(request),
+            ]
+        )
+        async with OpenAIEmailClassifier("fixture-key", "fixture-model") as classifier:
+            monkeypatch.setattr(classifier._client.responses, "parse", mock)
+            content = MailContent("Fixture", "Fixture body")
+            assert await classifier.classify(content, 1) == Result(
+                reason=Reason.TEMPORARY, retry_after=timedelta(seconds=1100)
+            )
+            for expected in (
+                Reason.CONFIGURATION,
+                Reason.CONFIGURATION,
+                Reason.INVALID,
+                Reason.UNCERTAIN,
+                Reason.UNCERTAIN,
+            ):
+                assert await classifier.classify(content, 1) == expected
+
+    asyncio.run(scenario())
+    now = datetime(2026, 12, 19, 12, tzinfo=UTC)
+    assert retry_minimum("Sat, 19 Dec 2026 12:20:00 GMT", now) == timedelta(minutes=20)
+    assert retry_minimum("invalid", now) == timedelta()

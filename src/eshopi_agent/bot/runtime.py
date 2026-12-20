@@ -449,6 +449,7 @@ async def run(settings: BotSettings) -> int:
             conversation = Conversation(settings.llm, settings.token, provider)
             task_mode = None
             notices = None
+            context = None
             if settings.tasks_enabled:
                 task_mode = TaskMode(bot.id, None)
                 try:
@@ -459,6 +460,11 @@ async def run(settings: BotSettings) -> int:
                     )
                 else:
                     store = await stack.enter_async_context(PostgresTaskStore(url))
+                    notices = await stack.enter_async_context(
+                        PostgresResultNotifications(
+                            url, replies=settings.conversational_replies
+                        )
+                    )
                     protected = (
                         settings.token,
                         settings.llm.api_key,
@@ -484,9 +490,6 @@ async def run(settings: BotSettings) -> int:
                             context = await stack.enter_async_context(
                                 PostgresConversationContext(url)
                             )
-                            notices = await stack.enter_async_context(
-                                PostgresResultNotifications(url)
-                            )
                             flow = ConversationalReplies(
                                 context, requests, outbound, protected
                             )
@@ -509,14 +512,13 @@ async def run(settings: BotSettings) -> int:
             if notices is None:
                 await _poll(bot, settings.authorized_user_id, conversation, task_mode)
             else:
-                assert task_mode is not None and task_mode.conversational is not None
                 notifier = asyncio.create_task(
                     notification_loop(
                         notices,
                         bot,
                         settings.authorized_user_id,
                         protected,
-                        task_mode.conversational.context,
+                        context,
                     )
                 )
                 try:

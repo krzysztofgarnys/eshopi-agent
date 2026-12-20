@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eshopi_agent.shared.rows import (
@@ -18,6 +18,7 @@ from eshopi_agent.shared.rows import (
     MailBatchRow,
     MailboxSyncRow,
     OccurrenceRow,
+    RecoveryEpisodeRow,
     TaskRow,
 )
 from eshopi_agent.shared.scheduling import InvalidSchedule, due_slots
@@ -28,6 +29,7 @@ from eshopi_agent.shared.tasks import (
     ReminderScope,
     State,
 )
+from eshopi_agent.worker import email_recovery_repository as recovery
 from eshopi_agent.worker.credential_crypto import (
     Binding,
     CredentialCipher,
@@ -124,7 +126,7 @@ async def prepare_read(
     now: datetime,
     cipher: CredentialCipher | None,
 ) -> ReadPermit | None:
-    sync = await session.get(MailboxSyncRow, task.id, with_for_update=True)
+    episode = await recovery.active(session, task, grant, recovery.IMAP, now)
     if await pending_batch(session, task.id) is not None:
         return None
     try:
@@ -133,9 +135,21 @@ async def prepare_read(
         hold(task, grant, now, Reason.SCHEDULE_INVALID)
         transition(row, "failed", now, Reason.SCHEDULE_INVALID)
         return None
-    if due != row.due_at:
+    if episode is not None and episode.occurrence_id == row.id:
+        assert episode.next_retry_at is not None
+        if episode.next_retry_at > now:
+            transition(
+                row,
+                "retry_wait",
+                now,
+                ready_at=episode.next_retry_at,
+            )
+            return None
+        episode.retry_count += 1
+    elif due != row.due_at:
         transition(row, "missed", now, Reason.SUPERSEDED)
         return None
+    sync = await session.get(MailboxSyncRow, task.id, with_for_update=True)
     endpoint, password = await content_connection(session, account.id, row, cipher)
     assert row.claim_until is not None
     budget = (row.claim_until - now).total_seconds()
@@ -192,21 +206,39 @@ async def record_read(
     result: MailboxSnapshot | FailureKind,
     now: datetime,
 ) -> None:
+    episode = await recovery.active(session, task, grant, recovery.IMAP, now)
     sync = await session.get(MailboxSyncRow, task.id, with_for_update=True)
     if permit.revision != (sync.revision if sync is not None else 0):
         return
-    if isinstance(result, FailureKind):
-        if result != FailureKind.TEMPORARY:
-            hold(task, grant, now, result)
+    if result == FailureKind.TEMPORARY:
+        if episode is None:
+            episode = recovery.make_episode(
+                task, grant, recovery.IMAP, now, result, row.id
+            )
+            session.add(episode)
+        due = await recovery.failed(session, episode, now, result)
+        transition(row, "retry_wait", now, ready_at=due)
+    elif isinstance(result, FailureKind):
+        if episode is not None:
+            episode.last_failed_at = now
+            recovery.close(episode, now, result)
+        hold(task, grant, now, result)
         transition(row, "failed", now, result)
     else:
         await _record_snapshot(session, task, grant, row, sync, result, now)
+        if episode is not None and episode.occurrence_id == row.id:
+            if row.status in {"failed", "review_required"}:
+                episode.last_failed_at = now
+                recovery.close(episode, now, row.reason or "email_protocol")
+            else:
+                task.next_due_at = due_slots(task.schedule(), row.due_at, now).next_due
+                await recovery.recovered(session, episode, now)
     LOG.info(
         "actor=%s task=%s occurrence=%s operation=email_read result=%s",
         row.actor_id,
         row.task_id,
         row.id,
-        row.reason or "batch_prepared",
+        result if isinstance(result, FailureKind) else row.reason or "batch_prepared",
     )
 
 
@@ -264,7 +296,10 @@ async def _record_snapshot(
         )
         session.add(sync)
     sync.uidvalidity = result.uidvalidity
-    classify = grant.action == CLASSIFY_AND_NOTIFY
+    authorized_classification = grant.action == CLASSIFY_AND_NOTIFY
+    classify = authorized_classification and not await recovery.classification_stopped(
+        session, task.id, grant.id
+    )
     selected = result.uids[:BATCH_SIZE] if classify else result.uids
     scanned_through = (
         selected[-1] if len(selected) < len(result.uids) else result.scanned_through
@@ -283,7 +318,7 @@ async def _record_snapshot(
     session.add(
         MailBatchRow(
             id=batch_id,
-            classification_grant_id=grant.id if classify else None,
+            classification_grant_id=grant.id if authorized_classification else None,
             task_id=task.id,
             account_id=task.email_account_id,
             originating_occurrence_id=row.id,
@@ -399,12 +434,17 @@ async def permit_send(
             settle_batch(batch, "canceled", now, Reason.GRANT_REVOKED)
             transition(row, "canceled", now, Reason.GRANT_REVOKED)
             return None
-        classified = await _classification_notice(
-            session, batch, row, account.alias, now
-        )
-        if classified is None:
-            return None
-        notice = classified
+        if await recovery.active(
+            session, task, grant, recovery.CLASSIFICATION, now
+        ) is None and not await recovery.classification_stopped(
+            session, task.id, grant.id
+        ):
+            classified = await _classification_notice(
+                session, batch, row, account.alias, now
+            )
+            if classified is None:
+                return None
+            notice = classified
     elif grant.action == CLASSIFY_AND_NOTIFY:
         transition(row, "canceled", now, Reason.GRANT_REVOKED)
         return None
@@ -416,7 +456,22 @@ async def permit_send(
             hold(task, grant, now, Reason.SCHEDULE_INVALID)
             transition(row, "failed", now, Reason.SCHEDULE_INVALID)
             return None
-        if due != row.due_at and batch.classification_grant_id is None:
+        if (
+            due != row.due_at
+            and batch.classification_grant_id is None
+            and not (
+                batch.originating_occurrence_id == row.id
+                and await session.scalar(
+                    select(
+                        exists().where(
+                            RecoveryEpisodeRow.occurrence_id == row.id,
+                            RecoveryEpisodeRow.grant_id == grant.id,
+                            RecoveryEpisodeRow.state == "recovered",
+                        )
+                    )
+                )
+            )
+        ):
             transition(row, "missed", now, Reason.SUPERSEDED)
             return None
     else:

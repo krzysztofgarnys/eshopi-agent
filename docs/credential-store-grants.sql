@@ -108,4 +108,15 @@ DO $$ BEGIN
     END IF;
 END $$;
 
+DO $$ BEGIN
+    IF to_regclass('public.email_recovery_episodes') IS NOT NULL THEN
+        REVOKE ALL ON public.email_recovery_episodes
+            FROM PUBLIC, eshopi_bot, eshopi_worker, eshopi_credential_operator;
+        GRANT SELECT, INSERT, UPDATE ON public.email_recovery_episodes TO eshopi_worker;
+        GRANT SELECT ON public.email_recovery_episodes TO eshopi_bot;
+        GRANT INSERT (id, source_kind, source_id, actor_id, bot_id, chat_id, locale, state, created_at)
+            ON public.result_notifications TO eshopi_worker;
+    END IF;
+END $$;
+
 COMMIT;

@@ -35,6 +35,7 @@ from eshopi_agent.worker.email_monitor import email_handler, email_preparation
 from eshopi_agent.worker.email_reply_repository import PostgresReplyWorker
 from eshopi_agent.worker.email_reply_service import EmailReplyService
 from eshopi_agent.worker.execution import (
+    Claim,
     ExecutionStore,
     Handler,
     Preparation,
@@ -122,6 +123,7 @@ async def run_worker(
     maintenance: Callable[[], Awaitable[None]] | None = None,
     outbound: OutboundEmailService | None = None,
     replies: EmailReplyService | None = None,
+    retry_classification: Callable[[], Awaitable[bool]] | None = None,
 ) -> None:
     maintenance_at = 0.0
     while not stop.is_set():
@@ -142,7 +144,19 @@ async def run_worker(
             reply_work = (
                 await replies.run_one(stop) if replies and not stop.is_set() else False
             )
-            if recovered or materialized or executed or outbound_work or reply_work:
+            classification_work = (
+                await retry_classification()
+                if retry_classification is not None and not stop.is_set()
+                else False
+            )
+            if (
+                recovered
+                or materialized
+                or executed
+                or outbound_work
+                or reply_work
+                or classification_work
+            ):
                 continue
         except StoreUnavailable:
             LOG.warning(
@@ -240,6 +254,30 @@ async def run(settings: WorkerSettings) -> None:
                 if classifier is not None
                 else discovery
             )
+
+            async def no_discovery(claim: Claim, identity: WorkerIdentity) -> None:
+                pass
+
+            recovery_prepare = (
+                classification_preparation(
+                    store, no_discovery, classifier.classify, protected
+                )
+                if classifier is not None
+                else None
+            )
+
+            async def retry_classification() -> bool:
+                if recovery_prepare is None:
+                    return False
+                claim = await store.claim_classification_recovery(identity)
+                if claim is None:
+                    return False
+                try:
+                    await recovery_prepare(claim, identity)
+                finally:
+                    await store.release_classification_recovery(claim)
+                return True
+
             LOG.info("actor=%s operation=worker_start result=ready", identity.actor)
             await run_worker(
                 store,
@@ -253,6 +291,7 @@ async def run(settings: WorkerSettings) -> None:
                 maintain,
                 outbound,
                 replies,
+                retry_classification if recovery_prepare is not None else None,
             )
     finally:
         for signum, callback in previous.items():

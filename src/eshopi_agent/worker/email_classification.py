@@ -5,6 +5,7 @@ import re
 import unicodedata
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import timedelta
 from enum import StrEnum
 from time import monotonic
 from typing import Protocol
@@ -62,6 +63,7 @@ class Category(StrEnum):
 
 
 class Reason(StrEnum):
+    CONFIGURATION = "classification_configuration"
     INVALID = "classification_invalid"
     UNSAFE = "classification_unsafe_input"
     WITHHELD = "classification_summary_withheld"
@@ -83,6 +85,7 @@ class Result:
     category: Category = Category.UNCLASSIFIED
     summary: str | None = field(default=None, repr=False)
     reason: Reason | None = None
+    retry_after: timedelta = timedelta()
 
 
 def minimize(content: MailContent, protected: tuple[str, ...]) -> MailContent | None:
@@ -145,7 +148,7 @@ class Work:
     budget: float
 
 
-type Model = Callable[[MailContent, float], Awaitable[ModelOutput | Reason]]
+type Model = Callable[[MailContent, float], Awaitable[ModelOutput | Reason | Result]]
 type Reader = Callable[[Endpoint, str, int, int, float], Awaitable[MailContent]]
 
 
@@ -189,7 +192,7 @@ def classification_preparation(
                 return
             if work.password is None:
                 await store.finish_classification(
-                    claim, identity, work, Result(reason=Reason.UNSAFE)
+                    claim, identity, work, Result(reason=Reason.CONFIGURATION)
                 )
                 continue
             try:
@@ -197,11 +200,11 @@ def classification_preparation(
                     work.endpoint, work.password, work.uidvalidity, work.uid, remaining
                 )
             except ImapFailure as error:
-                reason = (
-                    Reason.TEMPORARY
-                    if error.kind == FailureKind.TEMPORARY
-                    else Reason.UNSAFE
-                )
+                reason = Reason.UNSAFE
+                if error.kind == FailureKind.TEMPORARY:
+                    reason = Reason.TEMPORARY
+                elif error.kind in {FailureKind.CREDENTIALS, FailureKind.TLS}:
+                    reason = Reason.CONFIGURATION
                 await store.finish_classification(
                     claim,
                     identity,
@@ -229,13 +232,17 @@ def classification_preparation(
                 try:
                     async with asyncio.timeout(remaining):
                         output = await model(content, remaining)
-                    result = (
-                        Result(reason=output)
-                        if isinstance(output, Reason)
-                        else validate(output, raw, protected_here)
-                    )
-                except TimeoutError:
+                except Exception:
+                    # The provider may have accepted the request. Settle the
+                    # existing intent as uncertain without retrying.
                     pass
+                else:
+                    if isinstance(output, Result):
+                        result = output
+                    elif isinstance(output, Reason):
+                        result = Result(reason=output)
+                    else:
+                        result = validate(output, raw, protected_here)
             await store.finish_classification(
                 claim, identity, work, result, submitted=True
             )

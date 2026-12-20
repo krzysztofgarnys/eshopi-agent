@@ -381,6 +381,16 @@ class MailBatchRow(Base):
             "account_id",
             postgresql_where=text("status = 'dispatching'"),
         ),
+        Index(
+            "ix_mail_batches_deferred_classification",
+            "task_id",
+            "classification_grant_id",
+            "uidvalidity",
+            "scan_from",
+            postgresql_where=text(
+                "status = 'delivered' AND classification_grant_id IS NOT NULL"
+            ),
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
@@ -430,6 +440,75 @@ class EmailClassificationRow(Base):
     ready_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     attempt_token: Mapped[UUID | None] = mapped_column(Uuid)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RecoveryEpisodeRow(Base):
+    __tablename__ = "email_recovery_episodes"
+    __table_args__ = (
+        CheckConstraint(
+            "account_generation > 0 AND actor_id > 0 AND bot_id > 0 AND chat_id > 0",
+            name="ck_email_recovery_scope",
+        ),
+        CheckConstraint(
+            "operation IN ('imap', 'classification') AND "
+            "(operation = 'imap') = (occurrence_id IS NOT NULL)",
+            name="ck_email_recovery_operation",
+        ),
+        CheckConstraint(
+            "state IN ('active', 'recovered', 'stopped') AND "
+            "(state = 'active') = (next_retry_at IS NOT NULL) AND "
+            "(state = 'active') = (closed_at IS NULL) AND "
+            "(state = 'recovered') = (recovered_at IS NOT NULL) AND "
+            "(recovered_at IS NULL OR recovered_at = closed_at) AND "
+            "first_failed_at <= last_failed_at AND "
+            "(closed_at IS NULL OR closed_at >= last_failed_at) AND "
+            "failure_count >= 0 AND retry_count >= 0 AND "
+            "(state = 'stopped' OR failure_count > 0)",
+            name="ck_email_recovery_state",
+        ),
+        CheckConstraint(
+            "(claim_token IS NULL) = (lease_until IS NULL) AND "
+            "(claim_token IS NULL OR (state = 'active' AND operation = 'classification'))",
+            name="ck_email_recovery_claim",
+        ),
+        Index(
+            "uq_email_recovery_active",
+            "task_id",
+            "operation",
+            unique=True,
+            postgresql_where=text("state = 'active'"),
+        ),
+        Index(
+            "ix_email_recovery_due",
+            "actor_id",
+            "bot_id",
+            "next_retry_at",
+            postgresql_where=text("state = 'active' AND operation = 'classification'"),
+        ),
+        Index("ix_email_recovery_binding", "task_id", "grant_id", "operation"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    occurrence_id: Mapped[UUID | None]
+    task_id: Mapped[UUID]
+    account_id: Mapped[UUID]
+    grant_id: Mapped[UUID]
+    account_generation: Mapped[int] = mapped_column(BigInteger)
+    actor_id: Mapped[int] = mapped_column(BigInteger)
+    bot_id: Mapped[int] = mapped_column(BigInteger)
+    chat_id: Mapped[int] = mapped_column(BigInteger)
+    operation: Mapped[str] = mapped_column(String(16))
+    state: Mapped[str] = mapped_column(String(12))
+    safe_reason: Mapped[str] = mapped_column(String(40))
+    failure_count: Mapped[int] = mapped_column(BigInteger)
+    retry_count: Mapped[int] = mapped_column(BigInteger)
+    first_failed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_failed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    recovered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    claim_token: Mapped[UUID | None]
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class MissedRow(Base):

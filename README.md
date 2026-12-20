@@ -222,6 +222,20 @@ AI summaries. The application stores no raw email content and expires summary te
 after 30 days. The provider, database backups and Telegram history have their own
 retention.
 
+### Recover from temporary email failures
+
+Authorized inbox monitors and AI classification retry eligible transient failures automatically.
+Retry timing survives a Worker restart. The nominal delay starts at 30 seconds and doubles
+with jitter to a 15-minute cap. A longer verified provider minimum takes precedence.
+The Bot sends one notice after three consecutive transient failures and one recovery notice
+if the outage notice was delivered. Counts can continue during classification recovery.
+
+Review `List my tasks` for holds and classifier configuration issues, correct the cause,
+then use the existing confirmed task or classification controls to restore authorization.
+Paused, revoked and previously held monitors require operator action. Uncertain external
+deliveries and SMTP retain their existing handling.
+[Feature 012 verification guide](specs/012-automatic-error-recovery/quickstart.md)
+
 ### Set up and launch a role on Windows
 
 Apply the migrations and role grants as an administrator before enabling database-backed

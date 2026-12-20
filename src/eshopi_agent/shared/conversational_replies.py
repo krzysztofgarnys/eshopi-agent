@@ -87,7 +87,8 @@ class ResultNotificationRow(ConversationScope, Base):
     __table_args__ = (
         CheckConstraint(SCOPE_CHECK, name="ck_result_notification_scope"),
         CheckConstraint(
-            "source_kind IN ('reply_operation','reply_delivery') AND locale IN ('en','pl')",
+            "source_kind IN ('reply_operation','reply_delivery','recovery_ongoing','recovery_success') "
+            "AND locale IN ('en','pl')",
             name="ck_result_notification_source",
         ),
         CheckConstraint(

@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
@@ -19,6 +20,7 @@ from eshopi_agent.shared.rows import (
     MailBatchRow,
     MailboxSyncRow,
     OccurrenceRow,
+    RecoveryEpisodeRow,
     TaskRow,
 )
 from eshopi_agent.shared.tasks import (
@@ -50,7 +52,7 @@ from eshopi_agent.worker.execution import (
     execute_one,
 )
 from eshopi_agent.worker.repository import PostgresScheduledStore
-from tests.fixtures.credential_store import TEST_KEY
+from tests.fixtures.credential_store import TEST_KEY, scoped_store
 from tests.test_scheduled_repository import identity, key, run
 from tests.test_scheduled_repository import url as url
 
@@ -59,7 +61,16 @@ pytestmark = pytest.mark.postgres
 
 async def provision_monitor(url: URL, who: WorkerIdentity, frequency: Schedule) -> UUID:
     suffix = uuid4().hex[:12]
-    async with PostgresEmailAccounts(url) as accounts, PostgresTaskStore(url) as tasks:
+    accounts_store, task_store = PostgresEmailAccounts(url), PostgresTaskStore(url)
+    accounts_context: AbstractAsyncContextManager[PostgresEmailAccounts]
+    task_context: AbstractAsyncContextManager[PostgresTaskStore]
+    if "options" in url.query:
+        accounts_context = scoped_store(accounts_store, url)
+        task_context = scoped_store(task_store, url)
+    else:
+        accounts_context = accounts_store
+        task_context = task_store
+    async with accounts_context as accounts, task_context as tasks:
         config = AccountConfig.parse(
             f"shop-{suffix}", f"{suffix}.example.test", None, "user"
         )
@@ -444,7 +455,28 @@ def test_daily_and_weekly_mailboxes_progress_independently(url: URL) -> None:
                         )
                     ).all()
                 )
-                assert outcomes == {"failed", "delivered"}
+                assert outcomes == {"retry_wait", "delivered"}
+                clock = datetime.now(UTC) - timedelta(seconds=1)
+                await session.execute(
+                    update(OccurrenceRow)
+                    .where(OccurrenceRow.task_id == daily)
+                    .values(ready_at=clock)
+                )
+                await session.execute(
+                    update(RecoveryEpisodeRow)
+                    .where(RecoveryEpisodeRow.task_id == daily)
+                    .values(next_retry_at=clock)
+                )
+                await session.commit()
+                retry = await worker.claim(who)
+                assert retry is not None and retry.task_id == daily
+                read = await worker.prepare_email_read(retry, who)
+                assert read is not None
+                await worker.finish_email_read(retry, who, read, MailboxSnapshot(9, 3))
+                assert await session.scalar(
+                    select(TaskRow.next_due_at).where(TaskRow.id == daily)
+                ) == due_at + timedelta(days=1)
+                sender.assert_awaited_once()
         finally:
             await engine.dispose()
 

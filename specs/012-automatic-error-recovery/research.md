@@ -1,0 +1,10 @@
+# Research — Automatic Error Recovery and Retry
+
+| Decision | Rationale and alternatives |
+| --- | --- |
+| Reuse one scheduled occurrence for an IMAP recovery episode. | The occurrence already supports `retry_wait`, restart-safe readiness, and claims. Ordinary materialization excludes tasks with an open occurrence. Repeatedly creating retry occurrences would mix failed recovery attempts with normal scheduled slots. |
+| Honor typed transient outcomes only. | IMAP already distinguishes temporary, credentials, TLS and protocol outcomes. The classifier currently recognizes rate limiting and treats timeouts and unknown provider errors as uncertain. Keep generic timeouts and unspecified server errors out of automatic model replay. Give typed policy/auth/configuration rejection its own safe outcome. |
+| Give the affected classification episode one bounded recovery claim within the existing Worker iteration. | A classification batch currently holds the mail occurrence while work is pending. Reusing the batch for counts and its per-message rows for detached classification avoids a second scheduler or queue while allowing later IMAP checks. Count delivery and model submission each retain their own attempt evidence. |
+| Retain the existing per-message attempt and age limits. | A capped outage can outlive an individual message's eligibility. Continue with the next eligible item or leave the episode waiting without a provider call. New eligible work can wake an episode whose saved due time has passed. An empty queue or successful IMAP probe alone cannot establish classifier recovery. |
+| Extend the existing result notice queue and Bot consumer. | It already deduplicates by source and records intent before transport. Use two safe source kinds carrying the episode ID. Dispatch eligibility checks both the source state and live scope. This avoids separate Telegram senders and preserves uncertain-send behavior. |
+| Preserve existing held tasks during rollout. | A stored legacy reason may describe a permanent issue or uncertainty. An additive migration with no enrollment is safer than treating past holds as retryable. |
