@@ -40,3 +40,13 @@ def test_reply_migration_preserves_an_existing_manual_delivery() -> None:
         assert (
             connection.scalar(text("SELECT count(*) FROM email_reply_ai_grants")) == 0
         )
+        for table in ("email_classifications", "email_reply_operations"):
+            columns = {
+                column["name"]: column
+                for column in inspect(connection).get_columns(table)
+            }
+            assert columns["model_id"]["nullable"]
+            assert columns["model_duration_ms"]["nullable"]
+        assert inspect(connection).get_pk_constraint("email_draft_feedback")[
+            "constrained_columns"
+        ] == ["draft_id", "draft_revision"]

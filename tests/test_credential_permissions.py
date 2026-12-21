@@ -50,6 +50,22 @@ def test_restricted_roles_preserve_bot_confirmation_and_deny_private_fields() ->
                 roles["worker"],
             ),
         ).one() == (True, False, False, True, False)
+        assert connection.exec_driver_sql(
+            "SELECT has_column_privilege(%s, 'email_draft_feedback', 'comment', 'INSERT'), "
+            "has_column_privilege(%s, 'email_draft_feedback', 'draft_id', 'SELECT'), "
+            "has_column_privilege(%s, 'email_draft_feedback', 'comment', 'UPDATE'), "
+            "has_column_privilege(%s, 'email_draft_feedback', 'comment', 'SELECT'), "
+            "has_column_privilege(%s, 'email_draft_feedback', 'rating', 'UPDATE'), "
+            "has_column_privilege(%s, 'email_draft_feedback', 'draft_id', 'SELECT')",
+            (
+                roles["bot"],
+                roles["bot"],
+                roles["worker"],
+                roles["worker"],
+                roles["worker"],
+                roles["credential_operator"],
+            ),
+        ).one() == (True, True, True, False, False, False)
 
         async def scenario() -> None:
             async with (

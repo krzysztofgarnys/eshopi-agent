@@ -18,6 +18,7 @@ from eshopi_agent.shared.email_reply import (
     ReplyDraftPayloadRow,
     ReplyDraftRow,
     ReplyThread,
+    clear_feedback_comment,
 )
 from eshopi_agent.shared.email_reply_authorization import active_grant, locked_source
 from eshopi_agent.shared.outbound_email import (
@@ -267,6 +268,7 @@ class PostgresOutboundQueue(PostgresStore):
                     )
                 )
                 if draft is not None:
+                    await clear_feedback_comment(session, draft.id, draft.revision)
                     if self._notifications:
                         enroll(
                             session,

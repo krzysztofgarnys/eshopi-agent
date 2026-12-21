@@ -9,6 +9,7 @@ from typing import Literal, Self
 from openai import AsyncOpenAI, DefaultAsyncHttpxClient, OpenAIError
 from pydantic import BaseModel, ConfigDict
 
+from eshopi_agent.shared.email_execution import ProviderResult, safe_model_id
 from eshopi_agent.worker.email_imap import MailContent
 
 type Language = Literal["en", "pl"]
@@ -147,6 +148,18 @@ class OpenAIEmailReply:
         language: Language | None,
         budget: float,
     ) -> RenderedReply | None:
+        return (
+            await self.draft_observed(content, facts, instructions, language, budget)
+        ).value
+
+    async def draft_observed(
+        self,
+        content: MailContent,
+        facts: tuple[str, ...],
+        instructions: str,
+        language: Language | None,
+        budget: float,
+    ) -> ProviderResult[RenderedReply | None]:
         data = {
             "email": {"subject": content.subject, "body": content.body},
             "facts": dict(enumerate(facts)),
@@ -178,9 +191,11 @@ class OpenAIEmailReply:
                     timeout=budget,
                 )
         except (OpenAIError, TimeoutError, ValueError, TypeError):
-            return None
-        if result.status != "completed" or result.output_parsed is None:
-            return None
-        return render_draft(
-            result.output_parsed, facts, language, allow_questions=allow_questions
+            return ProviderResult(None)
+        choice = result.output_parsed if result.status == "completed" else None
+        return ProviderResult(
+            render_draft(choice, facts, language, allow_questions=allow_questions)
+            if choice is not None
+            else None,
+            safe_model_id(result.model, (self._client.api_key,)),
         )

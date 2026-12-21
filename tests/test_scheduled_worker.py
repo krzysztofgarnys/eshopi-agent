@@ -1,6 +1,6 @@
 import asyncio
 from typing import cast
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -120,7 +120,7 @@ def test_worker_shutdown_during_classification(cancel: bool) -> None:
                     claim,
                     IDENTITY,
                     work,
-                    Result(reason=Reason.UNCERTAIN),
+                    Result(reason=Reason.UNCERTAIN, observation=ANY),
                     submitted=True,
                 )
         store.claim.assert_awaited_once_with(IDENTITY)

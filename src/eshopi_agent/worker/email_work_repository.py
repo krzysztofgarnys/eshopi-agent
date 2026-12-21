@@ -155,6 +155,7 @@ def find_work(
     for item in items:
         if item.status == "submitting" and item.attempt_token != claim.token:
             # A prior claim may have sent the content. Recover without repeating it.
+            item.model_id = item.model_duration_ms = None
             terminal(item, Result(reason=Reason.UNCERTAIN), now)
         if item.status != "pending":
             continue
@@ -195,6 +196,9 @@ def finish(
             item.first_attempt_at = None
         item.ready_at = None
         return
+    observation = result.observation
+    item.model_id = observation.model_id if observation else None
+    item.model_duration_ms = observation.duration_ms if observation else None
     if result.reason == Reason.TEMPORARY:
         if not submitted:
             item.attempt_count += 1
@@ -286,6 +290,8 @@ async def maintain(session: AsyncSession, now: datetime) -> None:
         )
     ).all()
     for item in canceled:
+        if item.status == "submitting":
+            item.model_id = item.model_duration_ms = None
         item.reason = (
             Reason.UNCERTAIN if item.status == "submitting" else Reason.CANCELED
         )

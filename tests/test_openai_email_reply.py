@@ -114,6 +114,14 @@ def test_revision_renders_all_operator_facts_and_suppresses_model_questions(
             )
             actual = await provider.draft(content, facts, instructions, None, 2)
             assert actual == "\n\n".join(facts)
+            request.return_value.model = "reported-draft-model"
+            assert (
+                await provider.draft_observed(content, facts, instructions, None, 2)
+            ).model_id == "reported-draft-model"
+            request.return_value.model = "fixture-key"
+            assert (
+                await provider.draft_observed(content, facts, instructions, None, 2)
+            ).model_id is None
             call = request.await_args
             assert call is not None
             assert (

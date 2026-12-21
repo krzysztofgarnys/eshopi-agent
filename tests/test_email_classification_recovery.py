@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import select, update
 
 from eshopi_agent.bot.task_repository import PostgresTaskStore
+from eshopi_agent.shared.email_execution import ModelObservation, ProviderResult
 from eshopi_agent.shared.rows import (
     EmailClassificationRow,
     MailBatchRow,
@@ -54,15 +55,25 @@ def test_retry_budget_and_ambiguous_intent() -> None:
     owner = claim()
     assert begin(item, owner, now)
     finish(item, Result(reason=Reason.DEFERRED), now, submitted=True)
+    assert item.model_id is None and item.model_duration_ms is None
     assert item.attempt_count == 0 and item.first_attempt_at is None
     assert item.status == "pending" and item.ready_at is None
     assert begin(item, owner, now)
-    finish(item, Result(reason=Reason.TEMPORARY), now, submitted=True)
+    finish(
+        item,
+        Result(
+            reason=Reason.TEMPORARY, observation=ModelObservation("first-model", 10)
+        ),
+        now,
+        submitted=True,
+    )
+    assert item.model_id == "first-model" and item.model_duration_ms == 10
     assert item.ready_at == now + timedelta(seconds=30)
     assert not begin(item, owner, now + timedelta(seconds=29))
     assert begin(item, owner, now + timedelta(seconds=30))
     assert find_work([item], claim(), now + timedelta(seconds=61)) is None
     assert item.status == "unclassified" and item.reason == Reason.UNCERTAIN
+    assert item.model_id is None and item.model_duration_ms is None
 
 
 def test_provider_delay_cannot_extend_existing_item_retry_window() -> None:
@@ -147,12 +158,16 @@ def test_worker_continues_monitoring_after_unexpected_classifier_error() -> None
                 ) -> MailContent:
                     return MailContent(str(uid), "Example update")
 
-                async def model(content: MailContent, budget: float) -> Result:
+                async def model(
+                    content: MailContent, budget: float
+                ) -> ProviderResult[Result]:
                     uid = int(content.subject)
                     submissions.append(uid)
                     if uid == 43:
                         raise RuntimeError("unexpected classifier error")
-                    return Result(Category.INFORMATIONAL)
+                    return ProviderResult(
+                        Result(Category.INFORMATIONAL), "reported-classifier"
+                    )
 
                 delivered: list[UUID] = []
                 subsequent_tasks = iter((independent, affected))
@@ -196,6 +211,15 @@ def test_worker_continues_monitoring_after_unexpected_classifier_error() -> None
                         1,
                     )
                     assert item.ready_at is None and item.attempt_token is None
+                    assert item.model_id is None and item.model_duration_ms is not None
+                    later = await session.get(
+                        EmailClassificationRow, (affected, email.id, 7, 44)
+                    )
+                    assert later is not None and later.model_id == "reported-classifier"
+                    assert (
+                        later.model_duration_ms is not None
+                        and later.model_duration_ms >= 0
+                    )
                     assert await session.scalar(select(RecoveryEpisodeRow.id)) is None
                     batches = (
                         await session.execute(

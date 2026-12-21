@@ -25,7 +25,11 @@ from eshopi_agent.bot.task_management import TaskManagement, TaskReply
 from eshopi_agent.bot.task_repository import PostgresTaskStore
 from eshopi_agent.bot.tools import Scope
 from eshopi_agent.shared.conversational_replies import ResultNotificationRow
-from eshopi_agent.shared.email_reply import ReplyOperationInputRow, ReplyOperationRow
+from eshopi_agent.shared.email_reply import (
+    DraftFeedbackRow,
+    ReplyOperationInputRow,
+    ReplyOperationRow,
+)
 from eshopi_agent.shared.tasks import Definition, Frequency, ReminderScope, Schedule
 from eshopi_agent.worker import email_reply_service
 from eshopi_agent.worker.email_imap import MailContent, RecentMessage, reply_envelope
@@ -155,14 +159,61 @@ def test_private_reply_flow_has_automatic_results_and_revision_bound_controls(
                     (0, 8),
                 )
                 assert await deliver_one(notifications, SCOPE.actor, SCOPE.bot, post)
-                assert posts[-1].buttons[-1].label == "Wyślij"
-                stale_button = posts[-1].buttons[-1].token
+                assert posts[-1].buttons[3].label == "Wyślij"
+                stale_button = posts[-1].buttons[3].token
+                assert [button.label for button in posts[-1].buttons[4:]] == [
+                    "Pomocna",
+                    "Niepomocna",
+                ]
+                positive = posts[-1].buttons[4].token
+                assert (
+                    "zapisana"
+                    in (
+                        await flow.callback(
+                            origin(), positive, update_id, 1002, confirmation
+                        )
+                    ).text
+                )
+                assert (
+                    "już"
+                    in (
+                        await flow.callback(
+                            origin(), positive, update_id, 1002, confirmation
+                        )
+                    ).text
+                )
 
                 # The next Bot instance reads focus from PostgreSQL.
                 flow = ConversationalReplies(context, requests, outbound, ())
+                shortened = await say("Make it shorter")
+                assert "Please share your order number." in shortened.text
+                assert shortened.view_id is not None
+                await context.bind(shortened.view_id, SCOPE, 1100)
+                choices = await flow.callback(
+                    origin(), shortened.buttons[5].token, update_id, 1100, confirmation
+                )
+                assert choices.view_id is not None and len(choices.buttons) == 5
+                await context.bind(choices.view_id, SCOPE, 1101)
+                comment = await flow.callback(
+                    origin(), choices.buttons[3].token, update_id, 1101, confirmation
+                )
+                assert comment.view_id is not None
+                await context.bind(comment.view_id, SCOPE, 1102)
                 assert (
-                    "Please share your order number."
-                    in (await say("Make it shorter")).text
+                    "without email text"
+                    in (
+                        await flow.feedback_reply(
+                            SCOPE, 1102, "From: fixture@example.test", "en"
+                        )
+                    ).text
+                )
+                assert (
+                    "saved"
+                    in (
+                        await flow.feedback_reply(
+                            SCOPE, 1102, "I expected more detail.", "en"
+                        )
+                    ).text
                 )
                 event = origin()
                 stale = await flow.callback(
@@ -250,6 +301,12 @@ def test_private_reply_flow_has_automatic_results_and_revision_bound_controls(
                     await handle_update(bot, update, SCOPE.actor, task_mode=mode)
                     service.propose.assert_not_awaited()
                     async with worker._session() as session:
+                        request_id = await session.scalar(
+                            select(ReplyOperationRow.id).where(
+                                ReplyOperationRow.state == "queued"
+                            )
+                        )
+                        assert request_id is not None
                         operation = (
                             await session.execute(
                                 select(
@@ -284,6 +341,7 @@ def test_private_reply_flow_has_automatic_results_and_revision_bound_controls(
                             parse = AsyncMock(
                                 return_value=Mock(
                                     status="completed",
+                                    model="reported-reply-model",
                                     output_parsed=ReplyChoice(
                                         language=language,
                                         phrases=["order_number", "details"],
@@ -300,6 +358,24 @@ def test_private_reply_flow_has_automatic_results_and_revision_bound_controls(
                                 (),
                             )
                             assert await processor.run_one(asyncio.Event())
+                            async with worker._session() as session:
+                                observed = await session.get(
+                                    ReplyOperationRow, request_id
+                                )
+                                assert observed is not None
+                                assert observed.model_id == "reported-reply-model"
+                                assert observed.model_duration_ms is not None
+                                assert observed.model_duration_ms >= 0
+                            assert conn.execute(
+                                select(
+                                    DraftFeedbackRow.draft_revision,
+                                    DraftFeedbackRow.rating,
+                                    DraftFeedbackRow.comment,
+                                ).order_by(DraftFeedbackRow.draft_revision)
+                            ).tuples().all()[:2] == [
+                                (1, "positive", None),
+                                (2, "negative", None),
+                            ]
                             parse.assert_awaited_once()
                             assert parse.await_args is not None
                             model_input = parse.await_args.kwargs
@@ -328,6 +404,23 @@ def test_private_reply_flow_has_automatic_results_and_revision_bound_controls(
                             not facts
                         )
                     assert all(fact in posts[-1].text for fact in facts)
+                    result = posts[-1]
+                    menu = await flow.callback(
+                        origin(),
+                        result.buttons[5].token,
+                        update_id,
+                        1000 + len(posts),
+                        confirmation,
+                    )
+                    assert menu.view_id is not None
+                    await context.bind(menu.view_id, SCOPE, 2200 + index)
+                    await flow.callback(
+                        origin(),
+                        menu.buttons[0 if index == 0 else 4].token,
+                        update_id,
+                        2200 + index,
+                        confirmation,
+                    )
 
                 origin()
                 unrelated = Message(
@@ -345,6 +438,11 @@ def test_private_reply_flow_has_automatic_results_and_revision_bound_controls(
                 )
                 service.propose.assert_awaited_once()
 
+                assert conn.execute(
+                    select(DraftFeedbackRow.draft_revision, DraftFeedbackRow.reason)
+                    .where(DraftFeedbackRow.draft_revision >= 3)
+                    .order_by(DraftFeedbackRow.draft_revision)
+                ).tuples().all() == [(3, "factual_issue"), (4, None)]
                 preview = await say("Send this reply")
                 assert "/confirm" in preview.text
                 assert await smtp.claim(SCOPE.actor, SCOPE.bot) is None

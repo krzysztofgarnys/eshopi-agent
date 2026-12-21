@@ -10,10 +10,14 @@ from telegram.error import BadRequest
 from eshopi_agent.bot import runtime
 from eshopi_agent.bot.conversation import Conversation, LLMSettings
 from eshopi_agent.bot.conversation_context_repository import Presentation
-from eshopi_agent.bot.conversational_email_replies import ConversationalReplies
+from eshopi_agent.bot.conversational_email_replies import (
+    FEEDBACK_COMMENT_PROMPT,
+    ConversationalReplies,
+)
 from eshopi_agent.bot.runtime import TaskMode, handle_update
 from eshopi_agent.bot.task_confirmation import Confirmation
 from eshopi_agent.bot.task_management import TaskManagement
+from eshopi_agent.bot.tools import Scope
 
 
 def test_callback_uses_clicker_identity_and_does_not_confirm() -> None:
@@ -118,5 +122,45 @@ def test_poller_finishes_revise_callback_before_fast_followup(
                 TaskMode(102, None, flow),
             )
         assert completed == [20, 21]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "text", ["/confirm", "Send reply draft otherwise", "Discard this draft"]
+)
+def test_feedback_prompt_reply_is_consumed_before_command_routing(text: str) -> None:
+    async def scenario() -> None:
+        bot = MagicMock(spec=Bot)
+        bot.send_message = AsyncMock()
+        chat = Chat(101, "private")
+        feedback = Message(
+            20,
+            datetime.now(UTC),
+            chat,
+            from_user=User(102, "Reply Bot", True),
+            text=FEEDBACK_COMMENT_PROMPT["pl"],
+        )
+        user = Message(
+            21,
+            datetime.now(UTC),
+            chat,
+            from_user=User(100, "Operator", False),
+            reply_to_message=feedback,
+            text=text,
+        )
+        flow = MagicMock(spec=ConversationalReplies)
+        flow.feedback_reply = AsyncMock(return_value=Presentation("Unavailable"))
+        service = MagicMock(spec=TaskManagement)
+        mode = TaskMode(
+            102, cast(TaskManagement, service), cast(ConversationalReplies, flow)
+        )
+        await handle_update(bot, Update(1, message=user), 100, task_mode=mode)
+        flow.feedback_reply.assert_awaited_once_with(
+            Scope(100, 101, 102), 20, text, "pl"
+        )
+        flow.text.assert_not_called()
+        service.confirm.assert_not_called()
+        service.propose.assert_not_called()
 
     asyncio.run(scenario())

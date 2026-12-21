@@ -13,8 +13,10 @@ from openai import (
     RateLimitError,
 )
 
+from eshopi_agent.shared.email_execution import ProviderResult, safe_model_id
 from eshopi_agent.worker.email_classification import (
     OUTPUT_TOKENS,
+    ClassificationOutput,
     ModelOutput,
     Reason,
     Result,
@@ -62,7 +64,13 @@ class OpenAIEmailClassifier:
 
     async def classify(
         self, content: MailContent, budget: float
-    ) -> ModelOutput | Reason | Result:
+    ) -> ClassificationOutput:
+        result = await self.classify_observed(content, budget)
+        return result.value if isinstance(result, ProviderResult) else result
+
+    async def classify_observed(
+        self, content: MailContent, budget: float
+    ) -> ClassificationOutput | ProviderResult[ClassificationOutput]:
         try:
             response = await self._client.responses.parse(
                 model=self._model,
@@ -102,6 +110,8 @@ class OpenAIEmailClassifier:
             return Reason.INVALID if status in {400, 422} else Reason.UNCERTAIN
         except (ValueError, TypeError):
             return Reason.INVALID
-        if response.status != "completed" or response.output_parsed is None:
-            return Reason.INVALID
-        return response.output_parsed
+        output = response.output_parsed if response.status == "completed" else None
+        return ProviderResult(
+            output if output is not None else Reason.INVALID,
+            safe_model_id(response.model, (self._client.api_key,)),
+        )

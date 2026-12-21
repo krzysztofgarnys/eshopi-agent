@@ -119,4 +119,16 @@ DO $$ BEGIN
     END IF;
 END $$;
 
+DO $$ BEGIN
+    IF to_regclass('public.email_draft_feedback') IS NOT NULL THEN
+        REVOKE ALL ON public.email_draft_feedback
+            FROM PUBLIC, eshopi_bot, eshopi_worker, eshopi_credential_operator;
+        GRANT INSERT ON public.email_draft_feedback TO eshopi_bot;
+        GRANT SELECT (draft_id, draft_revision), UPDATE (comment)
+            ON public.email_draft_feedback TO eshopi_bot, eshopi_worker;
+        GRANT UPDATE (model_id, model_duration_ms)
+            ON public.email_reply_operations TO eshopi_worker;
+    END IF;
+END $$;
+
 COMMIT;

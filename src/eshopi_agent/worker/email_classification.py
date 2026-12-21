@@ -4,7 +4,7 @@ import asyncio
 import re
 import unicodedata
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from enum import StrEnum
 from time import monotonic
@@ -13,6 +13,11 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
+from eshopi_agent.shared.email_execution import (
+    ModelObservation,
+    ProviderResult,
+    safe_model_id,
+)
 from eshopi_agent.worker.email_imap import (
     READ_SECONDS,
     Endpoint,
@@ -86,6 +91,7 @@ class Result:
     summary: str | None = field(default=None, repr=False)
     reason: Reason | None = None
     retry_after: timedelta = timedelta()
+    observation: ModelObservation | None = None
 
 
 def minimize(content: MailContent, protected: tuple[str, ...]) -> MailContent | None:
@@ -148,7 +154,11 @@ class Work:
     budget: float
 
 
-type Model = Callable[[MailContent, float], Awaitable[ModelOutput | Reason | Result]]
+type ClassificationOutput = ModelOutput | Reason | Result
+type Model = Callable[
+    [MailContent, float],
+    Awaitable[ClassificationOutput | ProviderResult[ClassificationOutput]],
+]
 type Reader = Callable[[Endpoint, str, int, int, float], Awaitable[MailContent]]
 
 
@@ -229,20 +239,28 @@ def classification_preparation(
                 reason=Reason.DEFERRED if remaining <= 0 else Reason.UNCERTAIN
             )
             if remaining > 0:
+                model_id = None
+                submitted_at = monotonic()
                 try:
                     async with asyncio.timeout(remaining):
                         output = await model(content, remaining)
                 except Exception:
                     # The provider may have accepted the request. Settle the
                     # existing intent as uncertain without retrying.
-                    pass
+                    output = Reason.UNCERTAIN
+                duration_ms = round((monotonic() - submitted_at) * 1000)
+                if isinstance(output, ProviderResult):
+                    model_id = safe_model_id(output.model_id, protected_here)
+                    output = output.value
+                if isinstance(output, Result):
+                    result = output
+                elif isinstance(output, Reason):
+                    result = Result(reason=output)
                 else:
-                    if isinstance(output, Result):
-                        result = output
-                    elif isinstance(output, Reason):
-                        result = Result(reason=output)
-                    else:
-                        result = validate(output, raw, protected_here)
+                    result = validate(output, raw, protected_here)
+                result = replace(
+                    result, observation=ModelObservation(model_id, duration_ms)
+                )
             await store.finish_classification(
                 claim, identity, work, result, submitted=True
             )

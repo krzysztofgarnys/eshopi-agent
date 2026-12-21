@@ -8,6 +8,7 @@ from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eshopi_agent.shared.database import PostgresStore, database_now
+from eshopi_agent.shared.email_execution import ModelObservation
 from eshopi_agent.shared.email_reply import (
     ReplyDraftPayloadRow,
     ReplyDraftRow,
@@ -15,6 +16,7 @@ from eshopi_agent.shared.email_reply import (
     ReplyOperationInputRow,
     ReplyOperationRow,
     ReplyReferenceRow,
+    clear_feedback_comment,
     source_columns,
 )
 from eshopi_agent.shared.email_reply_authorization import active_grant, locked_source
@@ -45,12 +47,17 @@ async def settle(
     now: datetime,
     state: str,
     reason: str | None = None,
+    *,
+    observation: ModelObservation | None = None,
 ) -> None:
     operation.state = state
     operation.safe_reason = reason
     operation.settled_at = now
     operation.claim_token = None
     operation.lease_until = None
+    if observation is not None:
+        operation.model_id = observation.model_id
+        operation.model_duration_ms = observation.duration_ms
     await session.execute(
         delete(ReplyOperationInputRow).where(
             ReplyOperationInputRow.operation_id == operation.id
@@ -156,11 +163,18 @@ class PostgresReplyWorker(PostgresStore):
             row.model_dispatched_at = now
             return inputs
 
-    async def fail(self, claim: ReplyClaim, reason: str) -> None:
+    async def fail(
+        self,
+        claim: ReplyClaim,
+        reason: str,
+        observation: ModelObservation | None = None,
+    ) -> None:
         async with self._session.begin() as session:
             row, now = await self._check(session, claim)
             if row is not None:
-                await settle(session, row, now, "failed", reason)
+                await settle(
+                    session, row, now, "failed", reason, observation=observation
+                )
 
     async def publish_recent(
         self, claim: ReplyClaim, namespace: int, messages: list[RecentMessage]
@@ -190,6 +204,8 @@ class PostgresReplyWorker(PostgresStore):
         body: str,
         envelope: ReplyEnvelope | None,
         courtesy_spans: tuple[int, ...] = (),
+        *,
+        observation: ModelObservation | None = None,
     ) -> None:
         async with self._session.begin() as session:
             row, now = await self._check(session, claim)
@@ -205,7 +221,14 @@ class PostgresReplyWorker(PostgresStore):
                     or draft.revision != row.draft_revision
                     or draft.expires_at <= now
                 ):
-                    await settle(session, row, now, "failed", "draft_changed")
+                    await settle(
+                        session,
+                        row,
+                        now,
+                        "failed",
+                        "draft_changed",
+                        observation=observation,
+                    )
                     return
             else:
                 existing = await session.scalar(
@@ -229,9 +252,14 @@ class PostgresReplyWorker(PostgresStore):
                     ):
                         row.draft_id = existing.id
                         row.result_draft_revision = existing.revision
-                        await settle(session, row, now, "completed")
+                        await settle(
+                            session, row, now, "completed", observation=observation
+                        )
                         return
                     existing.state = "expired"
+                    await clear_feedback_comment(
+                        session, existing.id, existing.revision
+                    )
                     await session.execute(
                         delete(ReplyDraftPayloadRow).where(
                             ReplyDraftPayloadRow.draft_id == existing.id
@@ -249,6 +277,8 @@ class PostgresReplyWorker(PostgresStore):
                     reply_ai_grant_id=row.reply_ai_grant_id,
                 )
                 session.add(draft)
+            if row.kind == "regenerate":
+                await clear_feedback_comment(session, draft.id, draft.revision)
             draft.revision += 1
             draft.updated_at = now
             draft.expires_at = now + timedelta(days=7)
@@ -266,7 +296,7 @@ class PostgresReplyWorker(PostgresStore):
             payload.subject = envelope.subject if envelope else None
             payload.in_reply_to = envelope.thread.parent if envelope else None
             payload.references = list(envelope.thread.references) if envelope else None
-            await settle(session, row, now, "completed")
+            await settle(session, row, now, "completed", observation=observation)
 
     async def maintain(self) -> None:
         async with self._session.begin() as session:
@@ -312,6 +342,7 @@ class PostgresReplyWorker(PostgresStore):
             for draft in drafts:
                 draft.state = "expired"
                 draft.updated_at = now
+                await clear_feedback_comment(session, draft.id, draft.revision)
                 await session.execute(
                     delete(ReplyDraftPayloadRow).where(
                         ReplyDraftPayloadRow.draft_id == draft.id

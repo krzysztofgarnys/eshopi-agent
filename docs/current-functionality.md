@@ -93,6 +93,8 @@ The scheduler handles time, identity, claims, authorization and outcomes. Worker
 
 **Automatic recovery.** Known transient IMAP failures reuse the existing occurrence and preserve the cursor. Classification backoff lets authorized counts continue while eligible model work waits. Retry state survives restart, and a validated recovery returns the affected operation to its usual cadence. The Bot issues one ongoing-failure notice after three failures and a recovery notice when the ongoing notice was delivered. Permanent classifier configuration failures appear in the task list while authorized counts can continue. Pauses, revocations, existing holds and uncertain deliveries still require their existing handling. [Feature 012 contract](../specs/012-automatic-error-recovery/contracts/recovery.md)
 
+**Execution evidence and draft feedback.** Classification and AI reply-generation records keep a safe provider-reported model identifier and measured call duration when available. Telegram draft results accept one rating per authorized revision. Negative feedback supports a reason or a short private comment. The application purges comments with the associated draft content. Accepted AI revisions, completed discards, and confirmed outbound handoffs are traceable through the existing records. [Feature 013 data model](../specs/013-execution-evaluation-feedback/data-model.md)
+
 ## One-time outbound email
 
 An authorized private Telegram user can review and confirm a one-time plain-text email
