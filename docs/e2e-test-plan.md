@@ -4,6 +4,19 @@ This Windows PowerShell runbook covers Features 001–008. Run manual tests agai
 
 Use a disposable Telegram bot, your authorized test user, a second Telegram account for denial tests, two test IMAP inboxes, and an approved OpenAI test project. The inboxes must support password or app-password authentication over trusted implicit TLS. Use synthetic mail only and review the project's provider data controls before enabling AI. Run from the repository root in normal VS Code **PowerShell** terminals. Keep transcripts, secret logging, and database query parameter logging off. Do not copy tokens, credentials, preview signatures, mailbox contents, or summaries into test evidence.
 
+## Debug in VS Code
+
+On Windows, install the Microsoft Python and Python Debugger extensions and run
+`uv sync --locked` from the repository root with the pinned `uv` on PATH. Start the
+isolated PostgreSQL instance and configure the protected E2E profiles for the roles
+you want to run, using the same Windows account that runs VS Code.
+
+In **Run and Debug**, select **Debug Bot (E2E)**, **Debug Worker (E2E)**, or
+**Debug Bot + Worker (E2E)** and press **F5**. Each session loads and validates
+its own protected profile through `setup-env.ps1`. Startup output appears in the
+integrated terminal. Stop any terminal-started instance of the same role before debugging.
+Stopping one session in the combined configuration stops both.
+
 ## 1. Start an isolated PostgreSQL server
 
 Use one PostgreSQL 18 container dedicated to this run. The separate container, volume, and host port avoid the existing Compose instance, database roles, and storage. Use `setup-env.ps1 -Environment E2E` for application roles. It stores their protected profiles under `%LOCALAPPDATA%\eshopi-agent\launch\e2e`. Keep the existing `eshopi007_smoke` database, Local profiles, Feature 007 key file, and local `.env` untouched.

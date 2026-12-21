@@ -10,6 +10,45 @@
             "cwd": "${workspaceFolder}",
             "envFile": "${workspaceFolder}/.env",
             "justMyCode": true
+        },
+        {
+            "name": "Debug Bot (E2E)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "eshopi_agent.bot",
+            "cwd": "${workspaceFolder}",
+            "console": "internalConsole",
+            "envFile": "",
+            "python": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+            "pythonArgs": [
+                "-NoProfile", "-NonInteractive", "-File", "${workspaceFolder}/.vscode/debug-e2e.ps1", "Bot"
+            ],
+            "debugAdapterPython": "${workspaceFolder}/.venv/Scripts/python.exe",
+            "debugLauncherPython": "${workspaceFolder}/.venv/Scripts/python.exe",
+            "justMyCode": true
+        },
+        {
+            "name": "Debug Worker (E2E)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "eshopi_agent.worker",
+            "cwd": "${workspaceFolder}",
+            "console": "internalConsole",
+            "envFile": "",
+            "python": "${env:SystemRoot}/System32/WindowsPowerShell/v1.0/powershell.exe",
+            "pythonArgs": [
+                "-NoProfile", "-NonInteractive", "-File", "${workspaceFolder}/.vscode/debug-e2e.ps1", "Worker"
+            ],
+            "debugAdapterPython": "${workspaceFolder}/.venv/Scripts/python.exe",
+            "debugLauncherPython": "${workspaceFolder}/.venv/Scripts/python.exe",
+            "justMyCode": true
+        }
+    ],
+    "compounds": [
+        {
+            "name": "Debug Bot + Worker (E2E)",
+            "configurations": ["Debug Bot (E2E)", "Debug Worker (E2E)"],
+            "stopAll": true
         }
     ]
 }
