@@ -37,7 +37,10 @@ from eshopi_agent.bot.conversation_context_repository import (
     PostgresConversationContext,
     Presentation,
 )
-from eshopi_agent.bot.conversational_email_replies import ConversationalReplies
+from eshopi_agent.bot.conversational_email_replies import (
+    FEEDBACK_COMMENT_PROMPT,
+    ConversationalReplies,
+)
 from eshopi_agent.bot.email_reply_commands import COMMAND as LITERAL_REPLY
 from eshopi_agent.bot.email_reply_commands import ReplyCommands
 from eshopi_agent.bot.email_reply_repository import PostgresReplyRequests
@@ -333,6 +336,27 @@ async def handle_update(
     _update_log(correlation_id, sender_id, "authorize", "allowed")
 
     raw_text = message.text if isinstance(message.text, str) else ""
+    original = message.reply_to_message
+    if (
+        original is not None
+        and original.text in FEEDBACK_COMMENT_PROMPT.values()
+        and original.from_user is not None
+        and original.from_user.id == (task_mode.bot_id if task_mode else bot.id)
+        and original.chat.id == chat.id
+    ):
+        flow = task_mode.conversational if task_mode else None
+        if flow is not None:
+            assert sender_id is not None and task_mode is not None
+            scope = Scope(sender_id, chat.id, task_mode.bot_id)
+            locale = "pl" if original.text == FEEDBACK_COMMENT_PROMPT["pl"] else "en"
+            result = (
+                await flow.feedback_reply(scope, original.message_id, raw_text, locale)
+                if _preview_reply(message, scope) is not None
+                and message.forward_origin is None
+                else flow.unavailable(locale)
+            )
+            await _present(bot, flow, scope, result)
+        return
     text = raw_text.strip()
     supported_command = text == "/start" or (
         task_mode is not None and text == "/confirm"

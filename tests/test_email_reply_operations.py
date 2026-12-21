@@ -7,15 +7,26 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import select, update
 
+from eshopi_agent.bot.conversation_context_repository import (
+    PostgresConversationContext,
+    Target,
+    View,
+)
 from eshopi_agent.bot.email_reply_commands import ReplyCommands
 from eshopi_agent.bot.email_reply_repository import NO_MATCH, PostgresReplyRequests
 from eshopi_agent.bot.task_confirmation import Origin, PreviewReply
 from eshopi_agent.bot.task_management import BAD_CONFIRMATION, TaskManagement
 from eshopi_agent.bot.task_repository import PostgresTaskStore
 from eshopi_agent.bot.tools import Scope
-from eshopi_agent.shared.email_reply import ReplyDraftPayloadRow, ReplyOperationRow
+from eshopi_agent.shared.email_execution import ModelObservation
+from eshopi_agent.shared.email_reply import (
+    DraftFeedbackRow,
+    ReplyDraftPayloadRow,
+    ReplyDraftRow,
+    ReplyOperationRow,
+)
 from eshopi_agent.shared.outbound_email import EmailState
-from eshopi_agent.shared.rows import OutboundAttemptRow
+from eshopi_agent.shared.rows import OutboundAttemptRow, OutboundJobRow
 from eshopi_agent.shared.tasks import (
     Definition,
     Frequency,
@@ -42,6 +53,18 @@ def test_user_requested_reply_lifecycle_and_revocation() -> None:
         restricted_roles(connection) as roles,
     ):
 
+        def conn_feedback(draft_id: UUID, revision: int) -> tuple[str, str | None]:
+            return (
+                connection.execute(
+                    select(DraftFeedbackRow.rating, DraftFeedbackRow.comment).where(
+                        DraftFeedbackRow.draft_id == draft_id,
+                        DraftFeedbackRow.draft_revision == revision,
+                    )
+                )
+                .tuples()
+                .one()
+            )
+
         async def scenario() -> None:
             async with (
                 configured_queue(url, roles["credential_operator"], roles["bot"]) as (
@@ -52,6 +75,9 @@ def test_user_requested_reply_lifecycle_and_revocation() -> None:
                 scoped_store(PostgresTaskStore(url), url, roles["bot"]) as task_store,
                 scoped_store(PostgresReplyRequests(url), url, roles["bot"]) as requests,
                 scoped_store(PostgresReplyWorker(url), url, roles["worker"]) as worker,
+                scoped_store(
+                    PostgresConversationContext(url), url, roles["bot"]
+                ) as context,
                 scoped_store(
                     PostgresOutboundWorker(url), url, roles["worker"]
                 ) as delivery,
@@ -145,6 +171,29 @@ def test_user_requested_reply_lifecycle_and_revocation() -> None:
                     outbound=queue,
                     replies=ReplyCommands(requests, queue),
                 )
+
+                async def add_comment(
+                    draft_id: UUID, revision: int, anchor: int
+                ) -> None:
+                    target = Target("feedback_comment", draft_id, revision)
+                    view = await context.prepare(
+                        SCOPE, View("Fixture prompt", (target,)), "en"
+                    )
+                    assert view.view_id is not None
+                    await context.bind(view.view_id, SCOPE, anchor)
+                    assert (
+                        await requests.save_feedback(
+                            SCOPE,
+                            view.view_id,
+                            anchor,
+                            target,
+                            "feedback_comment",
+                            comment="Please make this clearer.",
+                        )
+                        == "saved"
+                    )
+
+                await add_comment(draft, 1, 2001)
                 assert "Thank you" in await ask(f"Show reply draft {draft}")
                 preview = await ask(f"Send reply draft {draft}")
                 assert "/confirm" in preview
@@ -153,11 +202,30 @@ def test_user_requested_reply_lifecycle_and_revocation() -> None:
                     f"Edit reply draft {draft}\nBody:\nCould you share your order number?"
                 )
                 assert await confirm(preview) == NO_MATCH
+                assert conn_feedback(draft, 1) == ("negative", None)
+                await add_comment(draft, 2, 2002)
                 regen = UUID((await ask(f"Regenerate reply draft {draft}")).split()[-1])
                 regen_claim = await worker.claim(SCOPE.actor, SCOPE.bot)
                 assert regen_claim and regen_claim.id == regen
                 assert await worker.dispatch(regen_claim) is not None
-                await worker.fail(regen_claim, "draft_unavailable")
+                await worker.fail(
+                    regen_claim,
+                    "draft_unavailable",
+                    ModelObservation("reported-model", 41),
+                )
+                async with worker._session() as session:
+                    revision = await session.get(ReplyOperationRow, regen)
+                    assert revision is not None
+                    assert (
+                        revision.kind,
+                        revision.draft_id,
+                        revision.draft_revision,
+                    ) == ("regenerate", draft, 2)
+                    assert (
+                        revision.state,
+                        revision.model_id,
+                        revision.model_duration_ms,
+                    ) == ("failed", "reported-model", 41)
                 assert "order number" in await ask(f"Show reply draft {draft}")
                 preview = await ask(f"Send reply draft {draft}")
                 clock += 301
@@ -169,6 +237,14 @@ def test_user_requested_reply_lifecycle_and_revocation() -> None:
                 )
                 assert first_queue == second_queue
                 queued = UUID(first_queue.split()[-1])
+                assert conn_feedback(draft, 2) == ("negative", None)
+                assert connection.execute(
+                    select(OutboundJobRow.id, ReplyDraftRow.revision)
+                    .join(
+                        ReplyDraftRow, ReplyDraftRow.id == OutboundJobRow.reply_draft_id
+                    )
+                    .where(OutboundJobRow.reply_draft_id == draft)
+                ).tuples().all() == [(queued, 2)]
                 assert await confirm(preview) == BAD_CONFIRMATION
                 async with worker._session() as session:
                     assert await session.get(ReplyDraftPayloadRow, draft) is None
@@ -237,10 +313,17 @@ def test_user_requested_reply_lifecycle_and_revocation() -> None:
                 new_draft = UUID(
                     (await ask(f"Show reply request {new_id}")).split()[-1]
                 )
+                await add_comment(new_draft, 1, 2003)
                 assert (
                     await confirm(await ask(f"Discard reply draft {new_draft}"))
                     == "Reply draft discarded."
                 )
+                assert conn_feedback(new_draft, 1) == ("negative", None)
+                assert connection.execute(
+                    select(ReplyDraftRow.state, ReplyDraftRow.revision).where(
+                        ReplyDraftRow.id == new_draft
+                    )
+                ).one() == ("discarded", 1)
                 assert await ask(f"Send reply draft {new_draft}") == NO_MATCH
                 async with worker._session() as session:
                     assert await session.get(ReplyDraftPayloadRow, new_draft) is None

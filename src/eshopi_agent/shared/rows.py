@@ -440,6 +440,8 @@ class EmailClassificationRow(Base):
     ready_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     attempt_token: Mapped[UUID | None] = mapped_column(Uuid)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    model_id: Mapped[str | None] = mapped_column(String(128))
+    model_duration_ms: Mapped[int | None] = mapped_column(BigInteger)
 
 
 class RecoveryEpisodeRow(Base):

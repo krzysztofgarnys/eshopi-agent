@@ -7,6 +7,7 @@ from uuid import UUID
 
 from sqlalchemy import (
     BigInteger,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -14,13 +15,17 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     text,
+    update,
 )
 from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
 from eshopi_agent.shared.rows import Base
 
 REPLY_ENABLED = "ESHOPI_EMAIL_REPLY_ENABLED"
+FEEDBACK_COMMENT_LIMIT = 400
+FEEDBACK_REASONS = ("factual_issue", "missing_context", "tone_or_wording")
 MAILBOX_SCOPE = (
     "actor_id",
     "chat_id",
@@ -141,6 +146,8 @@ class ReplyOperationRow(ReplySourceColumns, Base):
     model_dispatched_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True)
     )
+    model_id: Mapped[str | None] = mapped_column(String(128))
+    model_duration_ms: Mapped[int | None] = mapped_column(BigInteger)
 
 
 class ReplyOperationInputRow(Base):
@@ -200,6 +207,46 @@ class ReplyDraftRow(ReplySourceColumns, Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class DraftFeedbackRow(Base):
+    __tablename__ = "email_draft_feedback"
+    __table_args__ = (
+        CheckConstraint(
+            "draft_revision > 0 AND rating IN ('positive', 'negative')",
+            name="ck_email_draft_feedback_rating",
+        ),
+        CheckConstraint(
+            "(reason IS NULL OR (rating = 'negative' AND comment IS NULL "
+            "AND reason IN ('factual_issue', 'missing_context', 'tone_or_wording'))) "
+            "AND (comment IS NULL OR (rating = 'negative' "
+            "AND length(btrim(comment)) BETWEEN 1 AND 400 AND comment = btrim(comment)))",
+            name="ck_email_draft_feedback_detail",
+        ),
+    )
+
+    draft_id: Mapped[UUID] = mapped_column(
+        ForeignKey("email_reply_drafts.id"), primary_key=True
+    )
+    draft_revision: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    rating: Mapped[str] = mapped_column(String(8))
+    reason: Mapped[str | None] = mapped_column(String(16))
+    comment: Mapped[str | None] = mapped_column(String(400), deferred=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+async def clear_feedback_comment(
+    session: AsyncSession, draft_id: UUID, revision: int
+) -> None:
+    await session.execute(
+        update(DraftFeedbackRow)
+        .where(
+            DraftFeedbackRow.draft_id == draft_id,
+            DraftFeedbackRow.draft_revision == revision,
+        )
+        .values(comment=None)
+        .execution_options(synchronize_session=False)
+    )
 
 
 class ReplyDraftPayloadRow(Base):

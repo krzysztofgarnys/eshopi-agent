@@ -2,9 +2,11 @@
 
 import asyncio
 import logging
+from time import monotonic
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from eshopi_agent.shared.email_execution import ModelObservation, safe_model_id
 from eshopi_agent.shared.outbound_email import safe_content
 from eshopi_agent.shared.reply_facts import TRACKING_REFERENCE
 from eshopi_agent.shared.tasks import StoreUnavailable
@@ -126,18 +128,28 @@ class EmailReplyService:
                 ):
                     await self._store.fail(claim, "unsafe_reply_inputs")
                     return True
-                result = await self._provider.draft_result(
+                submitted_at = monotonic()
+                response = await self._provider.draft_observed(
                     cleaned,
                     tuple(operation.facts),
                     operation.instructions,
                     language,
                     20.0,
                 )
+                observation = ModelObservation(
+                    safe_model_id(response.model_id, protected),
+                    round((monotonic() - submitted_at) * 1000),
+                )
+                result = response.value
                 if result is None or not safe_content(result.body, multiline=True):
-                    await self._store.fail(claim, "draft_unavailable")
+                    await self._store.fail(claim, "draft_unavailable", observation)
                 else:
                     await self._store.publish_draft(
-                        claim, result.body, envelope, result.courtesy_spans
+                        claim,
+                        result.body,
+                        envelope,
+                        result.courtesy_spans,
+                        observation=observation,
                     )
                 LOG.info(
                     "request=%s actor=%s operation=%s result=processed",

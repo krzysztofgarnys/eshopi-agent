@@ -19,6 +19,7 @@ from eshopi_agent.bot.conversation_context_repository import (
 )
 from eshopi_agent.bot.email_reply_repository import (
     NO_MATCH,
+    FeedbackOutcome,
     PostgresReplyRequests,
     has_scope,
 )
@@ -34,14 +35,25 @@ from eshopi_agent.bot.task_confirmation import (
     Origin,
 )
 from eshopi_agent.bot.tools import Intent, Prepared, Scope
+from eshopi_agent.shared.conversational_replies import ConversationViewRow
 from eshopi_agent.shared.database import database_now
-from eshopi_agent.shared.email_reply import ReplyDraftRow, ReplyOperationRow
+from eshopi_agent.shared.email_reply import (
+    FEEDBACK_COMMENT_LIMIT,
+    FEEDBACK_REASONS,
+    ReplyDraftRow,
+    ReplyOperationRow,
+)
 from eshopi_agent.shared.outbound_email import safe_content
 from eshopi_agent.shared.reply_facts import parcel_facts
 from eshopi_agent.shared.rows import EmailAccountRow, OutboundJobRow
 from eshopi_agent.shared.tasks import StoreUnavailable
 
 type Language = Literal["en", "pl"]
+
+FEEDBACK_COMMENT_PROMPT = {
+    "en": f"Reply to this message with draft feedback (up to {FEEDBACK_COMMENT_LIMIT} characters). Do not include email text or credentials.",
+    "pl": f"Odpowiedz na tę wiadomość z opinią o szkicu (do {FEEDBACK_COMMENT_LIMIT} znaków). Nie wklejaj treści e-maila ani danych logowania.",
+}
 
 EN_ORDINALS = (
     "first",
@@ -306,16 +318,136 @@ class ConversationalReplies:
                     target = action.get("target")
                     if action["token"] == token and isinstance(target, dict):
                         locale: Language = "pl" if view.locale == "pl" else "en"
+                        name = str(action["action"])
+                        selected = Target.parse(target)
+                        if name.startswith("feedback_") or name in FEEDBACK_REASONS:
+                            return await self._feedback_action(
+                                origin.scope, view, message_id, selected, name, token
+                            )
                         return await self._interact(
                             origin,
-                            ReplyIntent(str(action["action"]), locale),
+                            ReplyIntent(name, locale),
                             update_id,
                             confirmation,
-                            selected=Target.parse(target),
+                            selected=selected,
                         )
         except (SQLAlchemyError, StoreUnavailable, ValueError):
             pass
         return self.unavailable("en")
+
+    async def _feedback_action(
+        self,
+        scope: Scope,
+        view: ConversationViewRow,
+        message_id: int,
+        target: Target,
+        action: str,
+        token: str,
+    ) -> Presentation:
+        locale = view.locale
+        if action in {"feedback_negative", "feedback_comment"}:
+            expected = "draft" if action == "feedback_negative" else "feedback_choices"
+            if target.kind != expected or target.revision is None:
+                return self.unavailable(locale)
+            checked = await self._requests.draft(
+                scope, target.id, expected_revision=target.revision
+            )
+            if checked is None or checked[1] is None:
+                return self.unavailable(locale)
+            deadline = min(view.expires_at, checked[0].expires_at)
+            if action == "feedback_comment":
+                prompt = Target("feedback_comment", target.id, target.revision)
+                return await self.context.prepare(
+                    scope,
+                    View(
+                        FEEDBACK_COMMENT_PROMPT["pl" if locale == "pl" else "en"],
+                        (prompt,),
+                        deadline=deadline,
+                    ),
+                    locale,
+                )
+            choices = Target("feedback_choices", target.id, target.revision)
+            actions = (
+                (
+                    local(locale, "Factual issue", "Błąd rzeczowy"),
+                    FEEDBACK_REASONS[0],
+                    choices,
+                ),
+                (
+                    local(locale, "Missing context", "Brak kontekstu"),
+                    FEEDBACK_REASONS[1],
+                    choices,
+                ),
+                (
+                    local(locale, "Tone or wording", "Ton lub sformułowanie"),
+                    FEEDBACK_REASONS[2],
+                    choices,
+                ),
+                (local(locale, "Comment", "Komentarz"), "feedback_comment", choices),
+                (
+                    local(locale, "Submit without detail", "Zapisz bez szczegółów"),
+                    "feedback_skip",
+                    choices,
+                ),
+            )
+            return await self.context.prepare(
+                scope,
+                View(
+                    local(locale, "What was unhelpful?", "Co było niepomocne?"),
+                    (choices,),
+                    actions,
+                    deadline,
+                ),
+                locale,
+            )
+        outcome = await self._requests.save_feedback(
+            scope, view.id, message_id, target, action, token=token
+        )
+        return self._feedback_ack(outcome, locale)
+
+    async def feedback_reply(
+        self, scope: Scope, message_id: int, text: str, locale: str
+    ) -> Presentation:
+        try:
+            view = await self.context.anchor(scope, message_id)
+            if view is not None and len(view.references) == 1:
+                target = Target.parse(view.references[0])
+                if target.kind == "feedback_comment":
+                    outcome = await self._requests.save_feedback(
+                        scope,
+                        view.id,
+                        message_id,
+                        target,
+                        "feedback_comment",
+                        comment=text,
+                        protected=self._protected,
+                    )
+                    return self._feedback_ack(outcome, view.locale)
+        except (SQLAlchemyError, StoreUnavailable, ValueError):
+            pass
+        return self.unavailable(locale)
+
+    @classmethod
+    def _feedback_ack(cls, outcome: FeedbackOutcome, locale: str) -> Presentation:
+        if outcome == "saved":
+            return Presentation(
+                local(locale, "Feedback saved.", "Opinia została zapisana.")
+            )
+        if outcome == "recorded":
+            return Presentation(
+                local(
+                    locale, "Feedback already recorded.", "Opinia została już zapisana."
+                )
+            )
+        if outcome == "invalid":
+            return Presentation(
+                local(
+                    locale,
+                    "Enter a shorter comment without email text or credentials, or choose Submit without detail.",
+                    "Wpisz krótszy komentarz bez treści e-maila i danych logowania albo wybierz Zapisz bez szczegółów.",
+                )
+            )
+        return cls.unavailable(locale)
 
     async def _interact(
         self,

@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from eshopi_agent.shared.email_execution import ProviderResult
 from eshopi_agent.worker.email_classification import Category, ModelOutput, Reason
 from eshopi_agent.worker.email_imap import MailContent
 from eshopi_agent.worker.openai_email_classification import OpenAIEmailClassifier
@@ -44,5 +45,16 @@ def test_request_has_only_bounded_message_fields_and_no_tools(
                 )
                 == Reason.INVALID
             )
+            request.return_value.model = "reported-model-2026"
+            observed = await classifier.classify_observed(
+                MailContent("Subject", "Untrusted fixture"), 7
+            )
+            assert isinstance(observed, ProviderResult)
+            assert observed.model_id == "reported-model-2026"
+            request.return_value.model = "synthetic-key"
+            observed = await classifier.classify_observed(
+                MailContent("Subject", "Untrusted fixture"), 7
+            )
+            assert isinstance(observed, ProviderResult) and observed.model_id is None
 
     asyncio.run(scenario())

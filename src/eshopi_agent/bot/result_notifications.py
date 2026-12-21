@@ -90,19 +90,25 @@ def draft_view(
         + local(locale, "Subject", "Temat")
         + f": {payload.subject or '—'}\n\n{payload.body}"
     )
-    if len(text.encode("utf-16-le")) // 2 > 4000:
+    visible = len(text.encode("utf-16-le")) // 2 <= 4000
+    if not visible:
         text = local(
             locale,
             "Shorten this draft to review it here.",
             "Skróć wersję roboczą, aby ją tutaj sprawdzić.",
         )
     target = Target("draft", draft.id, draft.revision)
-    actions = (
+    actions: tuple[tuple[str, str, Target], ...] = (
         (local(locale, "Review", "Pokaż"), "review", target),
         (local(locale, "Revise", "Zmień"), "revise", target),
         (local(locale, "Discard", "Odrzuć"), "discard", target),
         (local(locale, "Send", "Wyślij"), "send", target),
     )
+    if visible:
+        actions += (
+            (local(locale, "Helpful", "Pomocna"), "feedback_positive", target),
+            (local(locale, "Not helpful", "Niepomocna"), "feedback_negative", target),
+        )
     return View(text, (target,), actions, draft.expires_at)
 
 

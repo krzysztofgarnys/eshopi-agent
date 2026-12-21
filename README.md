@@ -419,6 +419,19 @@ setting in an existing profile with Feature 010 enabled.
 .\scripts\setup-env.ps1 -Role Bot -Environment Local -ValidateOnly
 ```
 
+In the authorized private chat, use **Helpful** or **Not helpful** on an eligible
+draft result. A negative rating can include a reason or a short comment. Reply
+directly to the feedback prompt with up to 400 characters and omit email text and
+credentials. The first accepted rating belongs to that draft revision. Its
+optional comment is cleared when the revision's draft content is replaced or
+removed.
+
+The existing classification and AI reply-generation records retain measured
+model-call duration and the reported model when available. Accepted AI revisions,
+completed discards, and confirmed sends are distinguishable through their
+existing records. Sending still requires confirmation. See the
+[Feature 013 verification guide](specs/013-execution-evaluation-feedback/quickstart.md).
+
 In the authorized private chat, try `Show me recent email in shop` or
 `Pokaż ostatnie e-maile z konta shop`. The chat receives the result automatically.
 Reply to the list with `Reply to the first email` or `Odpisz na pierwszy e-mail`,
