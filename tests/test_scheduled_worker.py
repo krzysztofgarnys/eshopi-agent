@@ -83,9 +83,9 @@ def test_worker_shutdown_during_classification(cancel: bool) -> None:
             uuid4(), 7, 42, Endpoint("inbox.example.test", 993, "user"), "fixture", 25
         )
         classifications.classification_work.side_effect = [work, None]
-        classifications.begin_classification.return_value = True
+        classifications.begin_classification.return_value = "Baseline instructions"
 
-        async def model(_: MailContent, budget: float) -> Result:
+        async def model(_: MailContent, budget: float, instructions: str) -> Result:
             submitting.set()
             await release.wait()
             raise RuntimeError("unexpected classifier error")

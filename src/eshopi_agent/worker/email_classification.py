@@ -55,6 +55,10 @@ _DIRECTIVE = re.compile(
 )
 
 
+def has_sensitive_content(value: str) -> bool:
+    return _SENSITIVE.search(value) is not None
+
+
 class Category(StrEnum):
     IMPORTANT = "important"
     RESPONSE = "requires_response"
@@ -107,7 +111,7 @@ def minimize(content: MailContent, protected: tuple[str, ...]) -> MailContent | 
     subject = _CONTACT.sub("[omitted]", subject)
     body = _CONTACT.sub("[omitted]", body)
     if not body or any(
-        _SENSITIVE.search(value)
+        has_sensitive_content(value)
         or any(secret and secret in value for secret in protected)
         or any(unicodedata.category(char).startswith("C") for char in value)
         for value in (subject, body)
@@ -134,7 +138,7 @@ def validate(
         or any(char in text for char in '<>`"“”')
         or len(re.findall(r"[.!?](?:\s|$)", text)) > 1
         or _CONTACT.search(text)
-        or _SENSITIVE.search(text)
+        or has_sensitive_content(text)
         or _DIRECTIVE.search(text)
         or any(secret and secret in text for secret in protected)
         or folded in sources
@@ -156,7 +160,7 @@ class Work:
 
 type ClassificationOutput = ModelOutput | Reason | Result
 type Model = Callable[
-    [MailContent, float],
+    [MailContent, float, str],
     Awaitable[ClassificationOutput | ProviderResult[ClassificationOutput]],
 ]
 type Reader = Callable[[Endpoint, str, int, int, float], Awaitable[MailContent]]
@@ -168,7 +172,7 @@ class ClassificationStore(Protocol):
     ) -> Work | None: ...
     async def begin_classification(
         self, claim: Claim, identity: WorkerIdentity, work: Work
-    ) -> bool: ...
+    ) -> str | None: ...
     async def finish_classification(
         self,
         claim: Claim,
@@ -232,7 +236,8 @@ def classification_preparation(
                 continue
             if deadline - monotonic() <= 1:
                 return
-            if not await store.begin_classification(claim, identity, work):
+            selection = await store.begin_classification(claim, identity, work)
+            if not selection:
                 return
             remaining = min(REQUEST_SECONDS, deadline - monotonic())
             result = Result(
@@ -243,7 +248,7 @@ def classification_preparation(
                 submitted_at = monotonic()
                 try:
                     async with asyncio.timeout(remaining):
-                        output = await model(content, remaining)
+                        output = await model(content, remaining, selection)
                 except Exception:
                     # The provider may have accepted the request. Settle the
                     # existing intent as uncertain without retrying.

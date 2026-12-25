@@ -20,6 +20,7 @@ from eshopi_agent.shared.email_reply import (
     source_columns,
 )
 from eshopi_agent.shared.email_reply_authorization import active_grant, locked_source
+from eshopi_agent.shared.prompt_versions import selected_prompt
 from eshopi_agent.shared.rows import EmailAccountRow
 from eshopi_agent.worker.credential_crypto import Binding, CredentialCipher
 from eshopi_agent.worker.credential_store import read_password
@@ -63,6 +64,12 @@ async def settle(
             ReplyOperationInputRow.operation_id == operation.id
         )
     )
+
+
+@dataclass(frozen=True)
+class DispatchInput:
+    inputs: ReplyOperationInputRow
+    prompt: str = field(repr=False)
 
 
 class PostgresReplyWorker(PostgresStore):
@@ -147,7 +154,7 @@ class PostgresReplyWorker(PostgresStore):
                 row.uid,
             )
 
-    async def dispatch(self, claim: ReplyClaim) -> ReplyOperationInputRow | None:
+    async def dispatch(self, claim: ReplyClaim) -> DispatchInput | None:
         async with self._session.begin() as session:
             row, now = await self._check(session, claim)
             if (
@@ -160,8 +167,13 @@ class PostgresReplyWorker(PostgresStore):
             if inputs is None:
                 await settle(session, row, now, "failed", "generation_unavailable")
                 return None
+            prompt = await selected_prompt(session, "reply", row.prompt_version_id)
+            if prompt is None:
+                await settle(session, row, now, "failed", "generation_unavailable")
+                return None
+            row.prompt_version_id = prompt.id
             row.model_dispatched_at = now
-            return inputs
+            return DispatchInput(inputs, prompt.instructions)
 
     async def fail(
         self,

@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Load')]
     [Parameter(Mandatory, ParameterSetName = 'Validate')]
     [Parameter(Mandatory, ParameterSetName = 'Start')]
+    [Parameter(Mandatory, ParameterSetName = 'EvalProvider')]
     [ValidateSet('Bot', 'Worker', 'CredentialOperator', 'All')][string]$Role = 'All',
     [Parameter(Mandatory)][ValidateSet('Local', 'E2E')][string]$Environment,
     [Parameter(Mandatory, ParameterSetName = 'Configure')][switch]$Configure,
@@ -22,6 +23,7 @@ param(
     [Parameter(ParameterSetName = 'Configure')][Security.SecureString]$OpenAIApiKey,
     [Parameter(Mandatory, ParameterSetName = 'Validate')][switch]$ValidateOnly,
     [Parameter(Mandatory, ParameterSetName = 'Start')][switch]$Start,
+    [Parameter(Mandatory, ParameterSetName = 'EvalProvider')][switch]$EvalProviderOnly,
     [Parameter(ParameterSetName = 'Load')]
     [Parameter(ParameterSetName = 'Validate')]
     [Parameter(ParameterSetName = 'Start')][switch]$DisableClassification
@@ -691,6 +693,18 @@ if ($Start -and $Role -eq 'CredentialOperator') {
 }
 
 $profile = Read-Profile
+if ($EvalProviderOnly) {
+    if ($Role -ne 'Worker') { throw 'Evaluation provider settings require the Worker profile.' }
+    if ($profile.Model -isnot [string] -or $profile.Model -notmatch '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$') {
+        throw 'Missing or invalid Worker OPENAI_MODEL. Run setup-env.ps1 with -Configure.'
+    }
+    $sources = Get-SecretSources $profile $true
+    $providerKey = Read-EshopiSecret 'OPENAI_API_KEY' $sources.OPENAI_API_KEY
+    [System.Environment]::SetEnvironmentVariable('OPENAI_API_KEY', $providerKey, 'Process')
+    [System.Environment]::SetEnvironmentVariable('OPENAI_MODEL', $profile.Model, 'Process')
+    Write-Host "Loaded protected evaluation provider settings for $Environment."
+    return
+}
 Assert-Profile $profile
 $classification = $Role -ne 'CredentialOperator' -and $profile.ClassificationEnabled -and -not $DisableClassification
 $sources = Get-SecretSources $profile $classification

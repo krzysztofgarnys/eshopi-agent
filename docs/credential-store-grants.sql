@@ -131,4 +131,14 @@ DO $$ BEGIN
     END IF;
 END $$;
 
+DO $$ BEGIN
+    IF to_regclass('public.email_prompt_versions') IS NOT NULL THEN
+        REVOKE ALL ON public.email_prompt_versions, public.email_prompt_active,
+            public.email_prompt_evaluation_runs, public.email_prompt_activations
+            FROM PUBLIC, eshopi_bot, eshopi_worker, eshopi_credential_operator;
+        GRANT SELECT ON public.email_prompt_versions, public.email_prompt_active TO eshopi_worker;
+        GRANT UPDATE (prompt_version_id) ON public.email_reply_operations TO eshopi_worker;
+    END IF;
+END $$;
+
 COMMIT;

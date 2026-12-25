@@ -9,6 +9,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Identity,
     Index,
     Integer,
     LargeBinary,
@@ -18,6 +19,7 @@ from sqlalchemy import (
     Time,
     UniqueConstraint,
     Uuid,
+    func,
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY
@@ -413,6 +415,20 @@ class MailBatchRow(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class PromptVersionRow(Base):
+    __tablename__ = "email_prompt_versions"
+    __table_args__ = (UniqueConstraint("capability", "version"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    capability: Mapped[str] = mapped_column(String(14))
+    version: Mapped[str] = mapped_column(String(64))
+    instructions: Mapped[str] = mapped_column(Text)
+    actor: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.clock_timestamp()
+    )
+
+
 class EmailClassificationRow(Base):
     __tablename__ = "email_classifications"
     __table_args__ = (
@@ -442,6 +458,9 @@ class EmailClassificationRow(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     model_id: Mapped[str | None] = mapped_column(String(128))
     model_duration_ms: Mapped[int | None] = mapped_column(BigInteger)
+    prompt_version_id: Mapped[int | None] = mapped_column(
+        ForeignKey("email_prompt_versions.id")
+    )
 
 
 class RecoveryEpisodeRow(Base):

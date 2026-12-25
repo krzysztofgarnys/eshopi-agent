@@ -31,3 +31,7 @@ class ProviderResult[T]:
 class ModelObservation:
     model_id: str | None
     duration_ms: int
+
+
+class EvaluationUnavailable(Exception):
+    """The provider did not return a generation result that can be scored."""

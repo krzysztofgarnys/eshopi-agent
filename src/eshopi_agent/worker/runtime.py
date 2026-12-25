@@ -249,7 +249,10 @@ async def run(settings: WorkerSettings) -> None:
             discovery = email_preparation(store)
             prepare = (
                 classification_preparation(
-                    store, discovery, classifier.classify_observed, protected
+                    store,
+                    discovery,
+                    classifier.classify_observed,
+                    protected,
                 )
                 if classifier is not None
                 else discovery
@@ -260,7 +263,10 @@ async def run(settings: WorkerSettings) -> None:
 
             recovery_prepare = (
                 classification_preparation(
-                    store, no_discovery, classifier.classify_observed, protected
+                    store,
+                    no_discovery,
+                    classifier.classify_observed,
+                    protected,
                 )
                 if classifier is not None
                 else None

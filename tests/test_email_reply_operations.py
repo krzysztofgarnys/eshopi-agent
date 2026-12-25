@@ -36,6 +36,7 @@ from eshopi_agent.shared.tasks import (
 )
 from eshopi_agent.worker.email_imap import RecentMessage, reply_envelope
 from eshopi_agent.worker.email_reply_repository import PostgresReplyWorker
+from eshopi_agent.worker.openai_email_reply import INSTRUCTIONS
 from eshopi_agent.worker.outbound_email_repository import PostgresOutboundWorker
 from eshopi_agent.worker.smtp_transport import mime_message
 from tests.fixtures.credential_store import restricted_roles, scoped_store
@@ -150,7 +151,14 @@ def test_user_requested_reply_lifecycle_and_revocation() -> None:
                     and (first is None or second is None)
                 )
                 assert await worker.prepare(claim, cipher) is not None
-                assert await worker.dispatch(claim) is not None
+                dispatch = await worker.dispatch(claim)
+                assert dispatch is not None and dispatch.prompt == INSTRUCTIONS
+                async with worker._session() as session:
+                    operation = await session.get(ReplyOperationRow, request)
+                    assert (
+                        operation is not None
+                        and operation.prompt_version_id is not None
+                    )
                 assert await worker.dispatch(claim) is None
                 envelope = reply_envelope(
                     b"From: buyer@example.test\r\nMessage-ID: <parent@example.test>\r\n\r\n",

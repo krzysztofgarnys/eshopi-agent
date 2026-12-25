@@ -9,7 +9,11 @@ from typing import Literal, Self
 from openai import AsyncOpenAI, DefaultAsyncHttpxClient, OpenAIError
 from pydantic import BaseModel, ConfigDict
 
-from eshopi_agent.shared.email_execution import ProviderResult, safe_model_id
+from eshopi_agent.shared.email_execution import (
+    EvaluationUnavailable,
+    ProviderResult,
+    safe_model_id,
+)
 from eshopi_agent.worker.email_imap import MailContent
 
 type Language = Literal["en", "pl"]
@@ -55,6 +59,19 @@ class ReplyChoice(BaseModel):
 
     language: Language | None
     phrases: list[Phrase]
+
+
+class JudgeVerdicts(BaseModel, strict=True, extra="forbid", frozen=True):
+    correctness: Literal["pass", "fail"]
+    completeness: Literal["pass", "fail"]
+    relevance: Literal["pass", "fail"]
+
+    @property
+    def passed(self) -> bool:
+        return all(
+            verdict == "pass"
+            for verdict in (self.correctness, self.completeness, self.relevance)
+        )
 
 
 @dataclass(frozen=True)
@@ -159,6 +176,9 @@ class OpenAIEmailReply:
         instructions: str,
         language: Language | None,
         budget: float,
+        *,
+        prompt: str = INSTRUCTIONS,
+        evaluation: bool = False,
     ) -> ProviderResult[RenderedReply | None]:
         data = {
             "email": {"subject": content.subject, "body": content.body},
@@ -167,7 +187,7 @@ class OpenAIEmailReply:
             "language_override": language,
         }
         allow_questions = NO_QUESTIONS.search(instructions) is None
-        system_instructions = INSTRUCTIONS
+        system_instructions = prompt
         if not allow_questions:
             system_instructions += (
                 " The operator prohibits asking for information. "
@@ -190,12 +210,38 @@ class OpenAIEmailReply:
                     store=False,
                     timeout=budget,
                 )
-        except (OpenAIError, TimeoutError, ValueError, TypeError):
+        except (OpenAIError, TimeoutError):
+            if evaluation:
+                raise EvaluationUnavailable from None
+            return ProviderResult(None)
+        except (ValueError, TypeError):
             return ProviderResult(None)
         choice = result.output_parsed if result.status == "completed" else None
         return ProviderResult(
             render_draft(choice, facts, language, allow_questions=allow_questions)
             if choice is not None
             else None,
+            safe_model_id(result.model, (self._client.api_key,)),
+        )
+
+    async def judge(
+        self, model: str, prompt: str, payload: str, budget: float
+    ) -> ProviderResult[JudgeVerdicts | None]:
+        try:
+            async with asyncio.timeout(budget):
+                result = await self._client.responses.parse(
+                    model=model,
+                    instructions=prompt,
+                    input=[{"role": "user", "content": payload}],
+                    text_format=JudgeVerdicts,
+                    max_output_tokens=256,
+                    store=False,
+                    timeout=budget,
+                )
+        except (OpenAIError, TimeoutError, ValueError, TypeError):
+            return ProviderResult(None)
+        verdicts = result.output_parsed if result.status == "completed" else None
+        return ProviderResult(
+            verdicts if isinstance(verdicts, JudgeVerdicts) else None,
             safe_model_id(result.model, (self._client.api_key,)),
         )
