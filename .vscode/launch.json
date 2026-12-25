@@ -35,9 +35,26 @@
             "cwd": "${workspaceFolder}",
             "console": "internalConsole",
             "envFile": "",
-            "python": "${env:SystemRoot}/System32/WindowsPowerShell/v1.0/powershell.exe",
+            "python": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
             "pythonArgs": [
                 "-NoProfile", "-NonInteractive", "-File", "${workspaceFolder}/.vscode/debug-e2e.ps1", "Worker"
+            ],
+            "debugAdapterPython": "${workspaceFolder}/.venv/Scripts/python.exe",
+            "debugLauncherPython": "${workspaceFolder}/.venv/Scripts/python.exe",
+            "justMyCode": true
+        },
+        {
+            "name": "Debug Classification Eval (E2E)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "eshopi_agent.prompt_ops",
+            "args": ["evaluate", "--capability", "classification"],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "envFile": "",
+            "python": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+            "pythonArgs": [
+                "-NoProfile", "-File", "${workspaceFolder}/.vscode/debug-classification-eval.ps1"
             ],
             "debugAdapterPython": "${workspaceFolder}/.venv/Scripts/python.exe",
             "debugLauncherPython": "${workspaceFolder}/.venv/Scripts/python.exe",

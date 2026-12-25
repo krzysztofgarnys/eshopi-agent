@@ -114,9 +114,10 @@ class EmailReplyService:
                 if cleaned is None:
                     await self._store.fail(claim, "source_unavailable")
                     return True
-                operation = await self._store.dispatch(claim)
-                if operation is None:
+                dispatch = await self._store.dispatch(claim)
+                if dispatch is None:
                     return True
+                operation = dispatch.inputs
                 language: Language | None = None
                 if operation.language == "en":
                     language = "en"
@@ -135,6 +136,7 @@ class EmailReplyService:
                     operation.instructions,
                     language,
                     20.0,
+                    prompt=dispatch.prompt,
                 )
                 observation = ModelObservation(
                     safe_model_id(response.model_id, protected),

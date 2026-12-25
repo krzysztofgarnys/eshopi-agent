@@ -166,12 +166,18 @@ def find_work(
     return selected
 
 
-def begin(item: EmailClassificationRow, claim: Claim, now: datetime) -> bool:
+def begin(
+    item: EmailClassificationRow, claim: Claim, now: datetime, prompt_id: int | None
+) -> bool:
     if item.status != "pending" or (item.ready_at is not None and item.ready_at > now):
         return False
     if expired(item, now):
         terminal(item, Result(reason=Reason.EXHAUSTED), now)
         return False
+    if prompt_id is None:
+        terminal(item, Result(reason=Reason.CONFIGURATION), now)
+        return False
+    item.prompt_version_id = prompt_id
     item.attempt_count += 1
     item.first_attempt_at = item.first_attempt_at or now
     item.attempt_token = claim.token

@@ -13,9 +13,18 @@ you want to run, using the same Windows account that runs VS Code.
 
 In **Run and Debug**, select **Debug Bot (E2E)**, **Debug Worker (E2E)**, or
 **Debug Bot + Worker (E2E)** and press **F5**. Each session loads and validates
-its own protected profile through `setup-env.ps1`. Startup output appears in the
-integrated terminal. Stop any terminal-started instance of the same role before debugging.
+its own protected profile through `setup-env.ps1`. Bot and Worker startup output appears in the
+Debug Console. Stop any terminal-started instance of the same role before debugging.
 Stopping one session in the combined configuration stops both.
+
+To step through a synthetic classification evaluation, select **Debug Classification
+Eval (E2E)** and press **F5**. Use an existing migrated E2E database and an approved
+test provider project. Enter the existing E2E PostgreSQL administrator password at
+the masked prompt in the integrated terminal. The launcher loads the E2E Worker's
+protected provider settings and resolves the active classification prompt and
+packaged dataset before starting the evaluation. Set a breakpoint in
+`run_evaluation` in [prompt_ops.py](../src/eshopi_agent/prompt_ops.py) or in
+`classify_case` in [prompt_eval.py](../src/eshopi_agent/prompt_eval.py).
 
 ## 1. Start an isolated PostgreSQL server
 

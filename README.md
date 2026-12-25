@@ -440,6 +440,25 @@ or select its button. Draft results include review, revise, discard and send con
 Recent reply context is saved for 24 hours of inactivity. Existing Feature 010
 commands are also available. [Feature 011 smoke tests](specs/011-conversational-result-delivery/quickstart.md)
 
+### Evaluate and activate email prompts
+
+Apply the current migrations and [restricted database grants](docs/credential-store-grants.sql)
+before starting the updated Worker. The current classification and reply prompts
+become the active baselines. Feature 013 execution records identify the prompt
+version selected for new model work, including classification retries.
+
+Use the protected database-owner context and the
+[Feature 014 quickstart](specs/014-prompt-versioning-ai-evals/quickstart.md) to
+register a reviewed candidate, evaluate it on packaged synthetic cases, compare
+it with the active version, and explicitly activate or restore a prompt. Reply
+evaluation takes a separate judge model and reuses the Worker provider key in
+the operator process. Dataset and judge prompt revisions identify their exact
+content by SHA-256.
+
+Use permitted production feedback metadata to select regression themes. Review
+the synthetic expectations independently and keep production mail, drafts,
+and comments out of the datasets.
+
 ### Run PostgreSQL integration tests
 
 With the development Compose service running, use a fresh, separate test database, then run

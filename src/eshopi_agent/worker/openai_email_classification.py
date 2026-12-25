@@ -69,12 +69,17 @@ class OpenAIEmailClassifier:
         return result.value if isinstance(result, ProviderResult) else result
 
     async def classify_observed(
-        self, content: MailContent, budget: float
+        self,
+        content: MailContent,
+        budget: float,
+        instructions: str = INSTRUCTIONS,
+        *,
+        evaluation: bool = False,
     ) -> ClassificationOutput | ProviderResult[ClassificationOutput]:
         try:
             response = await self._client.responses.parse(
                 model=self._model,
-                instructions=INSTRUCTIONS,
+                instructions=instructions,
                 input=[
                     {
                         "role": "user",
@@ -107,7 +112,11 @@ class OpenAIEmailClassifier:
                 "unsupported_value",
             }:
                 return Reason.CONFIGURATION
-            return Reason.INVALID if status in {400, 422} else Reason.UNCERTAIN
+            return (
+                Reason.INVALID
+                if not evaluation and status in {400, 422}
+                else Reason.UNCERTAIN
+            )
         except (ValueError, TypeError):
             return Reason.INVALID
         output = response.output_parsed if response.status == "completed" else None

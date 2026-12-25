@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
 from eshopi_agent.shared.database import PostgresStore, database_now
+from eshopi_agent.shared.prompt_versions import selected_prompt
 from eshopi_agent.shared.rows import (
     AttemptRow,
     EmailAccountRow,
@@ -462,19 +463,27 @@ class PostgresScheduledStore(PostgresStore):
 
     async def begin_classification(
         self, claim: Claim, identity: WorkerIdentity, work: Work
-    ) -> bool:
+    ) -> str | None:
         async with self._classification_scope(claim, identity) as context:
             if context is None:
-                return False
+                return None
             session, scope = context
             pair = await self._classification_item(session, scope, work)
             if pair is None:
-                return False
+                return None
             bound, item = pair
-            if not email_work_repository.begin(item, claim, scope.now):
-                return False
+            prompt = await selected_prompt(
+                session, "classification", item.prompt_version_id
+            )
+            if (
+                not email_work_repository.begin(
+                    item, claim, scope.now, prompt.id if prompt else None
+                )
+                or prompt is None
+            ):
+                return None
             _audit(bound.occurrence, "classification_submit", "permitted")
-            return True
+            return prompt.instructions
 
     async def finish_classification(
         self,

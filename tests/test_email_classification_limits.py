@@ -14,9 +14,11 @@ def test_deadline_leaves_unprocessed_work_pending(
 ) -> None:
     now = 0.0
 
-    async def classify(content: MailContent, budget: float) -> triage.ModelOutput:
+    async def classify(
+        content: MailContent, budget: float, instructions: str
+    ) -> triage.ModelOutput:
         nonlocal now
-        assert budget <= 8
+        assert budget <= 8 and instructions == "Baseline instructions"
         now = 25.0
         return triage.ModelOutput(category=triage.Category.SPAM, summary=None)
 
@@ -32,7 +34,7 @@ def test_deadline_leaves_unprocessed_work_pending(
                 30,
             )
         ),
-        begin_classification=AsyncMock(return_value=True),
+        begin_classification=AsyncMock(return_value="Baseline instructions"),
         finish_classification=AsyncMock(),
     )
     reader = AsyncMock(return_value=MailContent("Update", "Synthetic message body."))
@@ -64,7 +66,7 @@ def test_model_call_count_is_bounded_even_if_more_work_is_available() -> None:
                     30,
                 )
             ),
-            begin_classification=AsyncMock(return_value=True),
+            begin_classification=AsyncMock(return_value="Baseline instructions"),
             finish_classification=AsyncMock(),
         )
         reader = AsyncMock(

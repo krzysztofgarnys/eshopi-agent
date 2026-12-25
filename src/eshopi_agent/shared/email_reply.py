@@ -148,6 +148,9 @@ class ReplyOperationRow(ReplySourceColumns, Base):
     )
     model_id: Mapped[str | None] = mapped_column(String(128))
     model_duration_ms: Mapped[int | None] = mapped_column(BigInteger)
+    prompt_version_id: Mapped[int | None] = mapped_column(
+        ForeignKey("email_prompt_versions.id")
+    )
 
 
 class ReplyOperationInputRow(Base):
