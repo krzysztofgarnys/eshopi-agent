@@ -73,6 +73,46 @@ class PromptActivationRow(Base):
     )
 
 
+class ImprovementRow(Base):
+    __tablename__ = "email_prompt_improvements"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    actor: Mapped[str] = mapped_column(Text)
+    capability: Mapped[str] = mapped_column(String(14))
+    operation: Mapped[str] = mapped_column(Text, server_default="improve")
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.clock_timestamp()
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    baseline_id: Mapped[int | None] = mapped_column(
+        ForeignKey("email_prompt_versions.id")
+    )
+    activation_id: Mapped[int | None] = mapped_column(
+        ForeignKey("email_prompt_activations.id")
+    )
+    candidate_id: Mapped[int | None] = mapped_column(
+        ForeignKey("email_prompt_versions.id"), unique=True
+    )
+    baseline_run_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("email_prompt_evaluation_runs.id"), unique=True
+    )
+    candidate_run_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("email_prompt_evaluation_runs.id"), unique=True
+    )
+    stage: Mapped[str] = mapped_column(Text)
+    outcome: Mapped[str | None] = mapped_column(Text)
+    reason: Mapped[str | None] = mapped_column(Text)
+
+
+async def improvement_request(
+    session: AsyncSession, request_id: UUID, actor: str
+) -> ImprovementRow:
+    row = await session.get(ImprovementRow, request_id, with_for_update=True)
+    if row is None or row.actor != actor or row.finished_at is not None:
+        raise ValueError("The improvement request is unavailable.")
+    return row
+
+
 async def selected_prompt(
     session: AsyncSession, capability: Capability, pinned_id: int | None
 ) -> PromptVersionRow | None:
@@ -151,6 +191,49 @@ class PromptStore(PostgresStore):
         async with self._session() as session:
             await require_owner(session)
 
+    async def start_improvement(self, request_id: UUID, capability: Capability) -> None:
+        async with self._session.begin() as session:
+            actor = await require_owner(session)
+            session.add(
+                ImprovementRow(
+                    id=request_id, actor=actor, capability=capability, stage="requested"
+                )
+            )
+
+    async def capture_baseline(
+        self, request_id: UUID, capability: Capability
+    ) -> tuple[int, PromptVersionRow]:
+        async with self._session.begin() as session:
+            actor = await require_owner(session)
+            row = await improvement_request(session, request_id, actor)
+            if row.stage != "requested" or row.capability != capability:
+                raise ValueError("The improvement cannot capture a baseline.")
+            active = await current_activation(session, capability)
+            prompt = await selected_prompt(session, capability, active.version_id)
+            if prompt is None:
+                raise ValueError("The active prompt version is unavailable.")
+            row.baseline_id = prompt.id
+            row.activation_id = active.id
+            row.stage = "captured"
+            return active.id, prompt
+
+    async def finish_improvement(
+        self, request_id: UUID, outcome: str, reason: str | None
+    ) -> None:
+        async with self._session.begin() as session:
+            actor = await require_owner(session)
+            row = await improvement_request(session, request_id, actor)
+            if outcome in {
+                "consider_activation",
+                "no_improvement",
+                "keep_baseline",
+            } and (row.stage != "candidate_run" or row.candidate_run_id is None):
+                raise ValueError("The improvement pair is unavailable.")
+            row.stage = "finished"
+            row.outcome = outcome
+            row.reason = reason
+            row.finished_at = await session.scalar(select(func.clock_timestamp()))
+
     async def inventory(self, capability: Capability) -> dict[str, object]:
         async with self._session() as session:
             await require_owner(session)
@@ -168,18 +251,29 @@ class PromptStore(PostgresStore):
             }
 
     async def register(
-        self, capability: Capability, version: str, instructions: str
+        self,
+        capability: Capability,
+        version: str,
+        instructions: str,
+        *,
+        improvement_id: UUID | None = None,
     ) -> None:
         async with self._session.begin() as session:
             actor = await require_owner(session)
-            session.add(
-                PromptVersionRow(
-                    capability=capability,
-                    version=version,
-                    instructions=instructions,
-                    actor=actor,
-                )
+            prompt = PromptVersionRow(
+                capability=capability,
+                version=version,
+                instructions=instructions,
+                actor=actor,
             )
+            session.add(prompt)
+            if improvement_id is not None:
+                row = await improvement_request(session, improvement_id, actor)
+                if row.stage != "captured" or row.capability != capability:
+                    raise ValueError("The improvement cannot register a candidate.")
+                await session.flush()
+                row.candidate_id = prompt.id
+                row.stage = "registered"
 
     async def begin_run(
         self,
@@ -190,11 +284,25 @@ class PromptStore(PostgresStore):
         judge_id: str | None,
         model: str,
         judge_model: str | None,
+        *,
+        improvement_id: UUID | None = None,
     ) -> tuple[UUID, str]:
         async with self._session.begin() as session:
             actor = await require_owner(session)
             prompt = await named_version(session, capability, version)
             id_ = uuid4()
+            if improvement_id is not None:
+                row = await improvement_request(session, improvement_id, actor)
+                if row.capability != capability:
+                    raise ValueError("The improvement has a different capability.")
+                if row.stage == "registered" and row.baseline_id == prompt.id:
+                    row.baseline_run_id = id_
+                    row.stage = "baseline_run"
+                elif row.stage == "baseline_run" and row.candidate_id == prompt.id:
+                    row.candidate_run_id = id_
+                    row.stage = "candidate_run"
+                else:
+                    raise ValueError("The improvement cannot link this evaluation.")
             session.add(
                 EvaluationRunRow(
                     id=id_,
@@ -230,6 +338,31 @@ class PromptStore(PostgresStore):
         async with self._session() as session:
             await require_owner(session)
             return await report_pair(session, baseline_id, candidate_id)
+
+    async def recent_failure_evidence(
+        self,
+        version_id: int,
+        model: str,
+        judge_model: str | None,
+        revisions: tuple[str, ...],
+    ) -> list[EvaluationRunRow]:
+        async with self._session() as session:
+            await require_owner(session)
+            rows = await session.scalars(
+                select(EvaluationRunRow)
+                .where(
+                    EvaluationRunRow.version_id == version_id,
+                    EvaluationRunRow.model == model,
+                    EvaluationRunRow.judge_model == judge_model,
+                    EvaluationRunRow.dataset_revision_id.in_(revisions),
+                    EvaluationRunRow.state == "complete",
+                )
+                .order_by(
+                    EvaluationRunRow.finished_at.desc(), EvaluationRunRow.id.desc()
+                )
+                .limit(10)
+            )
+            return list(rows)
 
     async def transition(
         self,
@@ -292,6 +425,22 @@ class PromptStore(PostgresStore):
                 ):
                     raise ValueError(
                         "The reports do not match the current capability and baseline."
+                    )
+                improvement = await session.scalar(
+                    select(ImprovementRow).where(
+                        ImprovementRow.candidate_id == candidate.version_id
+                    )
+                )
+                if improvement is not None and (
+                    improvement.finished_at is None
+                    or improvement.outcome
+                    not in {"consider_activation", "no_improvement", "keep_baseline"}
+                    or improvement.activation_id != current.id
+                    or improvement.baseline_run_id != source_id
+                    or improvement.candidate_run_id != candidate_id
+                ):
+                    raise ValueError(
+                        "The improvement evidence is ineligible for activation."
                     )
                 verify(baseline, candidate)
                 target = candidate_version

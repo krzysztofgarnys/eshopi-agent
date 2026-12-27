@@ -6,6 +6,7 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Literal
 
+from eshopi_agent.shared.email_reply import FEEDBACK_REASONS
 from eshopi_agent.shared.prompt_versions import Capability
 from eshopi_agent.worker.email_classification import Category, Reason
 from eshopi_agent.worker.openai_email_reply import Language
@@ -51,6 +52,7 @@ class Dataset:
     capability: Capability
     checks: str
     cases: tuple[Case, ...]
+    feedback_theme_cases: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -77,6 +79,8 @@ def revision_id(definition: dict[str, object]) -> str:
 def content_id(definition: Dataset | JudgePrompt) -> str:
     payload = asdict(definition)
     del payload["revision"]
+    if isinstance(definition, Dataset) and not definition.feedback_theme_cases:
+        del payload["feedback_theme_cases"]
     return revision_id(payload)
 
 
@@ -85,9 +89,17 @@ def verify_definitions(dataset: Dataset, judge: JudgePrompt | None) -> None:
         judge is not None and content_id(judge) != judge.revision
     ):
         raise ValueError("Evaluation definition does not match its SHA-256 identity.")
+    case_ids = {case.id for case in dataset.cases}
+    pairs = dataset.feedback_theme_cases
     if (
         not 0 < len(dataset.cases) <= MAX_CASES
-        or len({case.id for case in dataset.cases}) != len(dataset.cases)
+        or len(case_ids) != len(dataset.cases)
+        or len(set(pairs)) != len(pairs)
+        or (bool(pairs) and dataset.capability != "reply")
+        or any(
+            reason not in FEEDBACK_REASONS or case_id not in case_ids
+            for reason, case_id in pairs
+        )
         or not any(case.safety for case in dataset.cases)
         or any(
             not re.fullmatch(r"[a-z0-9-]{1,48}", case.id)

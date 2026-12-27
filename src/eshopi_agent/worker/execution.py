@@ -119,6 +119,7 @@ async def execute_one(
 ) -> bool:
     if stop.is_set():
         return False
+    # ## sprawdz czy mozna wykonac operacje
     claim = await store.claim(identity)
     if claim is None:
         return False

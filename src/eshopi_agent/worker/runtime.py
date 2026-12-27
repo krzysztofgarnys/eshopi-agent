@@ -134,6 +134,7 @@ async def run_worker(
             recovered = await store.recover(identity)
             if stop.is_set():
                 break
+            # ## tworzy rekord w scheduled_occurrences, gdy nadejdzie termin wykonania, i aktualizuje tasks.next_due_at.
             materialized = await store.materialize(identity)
             executed = await execute_one(store, identity, handlers, stop, preparations)
             outbound_work = (

@@ -34,7 +34,9 @@ class OpenAITextGenerator:
     async def __aexit__(self, *exc: object) -> None:
         await self._client.close()
 
-    async def generate(self, request: GenerationRequest) -> str | GenerationFailure:
+    async def generate(
+        self, request: GenerationRequest, *, strict_text: bool = False
+    ) -> str | GenerationFailure:
         messages: ResponseInputParam = [
             {"role": message.role, "content": message.text}
             for message in request.messages
@@ -55,6 +57,22 @@ class OpenAITextGenerator:
 
         if response.status != "completed" or not response.output_text.strip():
             return GenerationFailure.UNUSABLE_OUTPUT
+        if strict_text:
+            parts = [
+                part
+                for item in response.output
+                if item.type == "message" and item.status == "completed"
+                for part in item.content
+            ]
+            if (
+                any(
+                    item.type not in {"message", "reasoning"}
+                    for item in response.output
+                )
+                or len(parts) != 1
+                or parts[0].type != "output_text"
+            ):
+                return GenerationFailure.UNUSABLE_OUTPUT
         return response.output_text
 
     async def propose(

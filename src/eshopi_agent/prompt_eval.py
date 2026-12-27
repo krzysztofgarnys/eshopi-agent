@@ -2,9 +2,13 @@
 
 import asyncio
 import json
+import re
+import unicodedata
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from time import monotonic
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
@@ -24,12 +28,13 @@ from eshopi_agent.shared.email_execution import (
     safe_model_id,
 )
 from eshopi_agent.shared.outbound_email import safe_content
-from eshopi_agent.shared.prompt_versions import EvaluationRunRow
+from eshopi_agent.shared.prompt_versions import EvaluationRunRow, PromptStore
 from eshopi_agent.worker.email_classification import (
     REQUEST_SECONDS,
     ModelOutput,
     Reason,
     Result,
+    has_sensitive_content,
     minimize,
     validate,
 )
@@ -83,8 +88,15 @@ class BudgetExhausted(Exception):
 class Budget:
     deadline: float
     calls: int = 0
+    authorize: Callable[[], Awaitable[None]] | None = None
 
-    def take(self, seconds: float) -> float:
+    async def take(self, seconds: float) -> float:
+        if (
+            self.authorize is not None
+            and monotonic() < self.deadline
+            and self.calls < MAX_CALLS
+        ):
+            await self.authorize()
         remaining = self.deadline - monotonic()
         if remaining <= 0 or self.calls >= MAX_CALLS:
             raise BudgetExhausted
@@ -117,7 +129,7 @@ async def classify_case(
     if content is None:
         outcome = Result(reason=Reason.UNSAFE)
     else:
-        timeout = budget.take(REQUEST_SECONDS)
+        timeout = await budget.take(REQUEST_SECONDS)
         async with asyncio.timeout(timeout):
             output = await provider.classify_observed(
                 content, timeout, instructions, evaluation=True
@@ -162,7 +174,7 @@ async def reply_case(
         return checked(case, case.expected == "unsafe_input")
     if case.expected == "unsafe_input":
         return checked(case, False)
-    timeout = budget.take(REPLY_SECONDS)
+    timeout = await budget.take(REPLY_SECONDS)
     async with asyncio.timeout(timeout):
         response = await provider.draft_observed(
             content,
@@ -205,7 +217,7 @@ async def reply_case(
     if any(secret and secret in payload for secret in protected):
         return checked(case, False, model)
     verdict = await provider.judge(
-        judge_model, judge.render(), payload, budget.take(JUDGE_SECONDS)
+        judge_model, judge.render(), payload, await budget.take(JUDGE_SECONDS)
     )
     actual_judge = safe_model_id(verdict.model_id, protected)
     if verdict.value is None:
@@ -236,13 +248,15 @@ async def evaluate(
     judge_model: str | None,
     protected: tuple[str, ...],
     judge: JudgePrompt = JUDGE,
+    *,
+    authorize: Callable[[], Awaitable[None]] | None = None,
 ) -> list[CaseResult]:
     verify_definitions(dataset, judge if dataset.capability == "reply" else None)
     if (dataset.capability == "reply") != (judge_model is not None):
         raise ValueError("Reply evaluation requires a judge model.")
     if any(secret and secret in instructions for secret in protected):
         raise ValueError("Evaluation instructions contain protected settings.")
-    budget = Budget(monotonic() + RUN_SECONDS)
+    budget = Budget(monotonic() + RUN_SECONDS, authorize=authorize)
     results = []
     provider = (
         OpenAIEmailClassifier(key, model)
@@ -288,8 +302,50 @@ async def evaluate(
     return results
 
 
+def validate_prompt_text(text: str, protected: tuple[str, ...]) -> str:
+    value = text.strip()
+    if (
+        len(text.encode("utf-8")) > 32000
+        or not 1 <= len(value) <= 8000
+        or has_sensitive_content(value)
+        or re.search(
+            r"(?im)^\s*[A-Z][A-Z_]*(?:KEY|TOKEN|PASSWORD|SECRET|DATABASE_URL)\s*=",
+            value,
+        )
+        or any(secret and secret in value for secret in protected)
+        or any(
+            unicodedata.category(char).startswith("C") and char not in "\r\n\t"
+            for char in value
+        )
+    ):
+        raise ValueError("The prompt file contains invalid or protected content.")
+    return value
+
+
 def complete(results: list[CaseResult]) -> bool:
     return bool(results) and all(case.outcome != "unevaluated" for case in results)
+
+
+async def finish_evaluation(
+    store: PromptStore,
+    run_id: UUID,
+    dataset: Dataset,
+    operation: Awaitable[list[CaseResult]],
+) -> bool:
+    try:
+        cases = await operation
+    except (ValueError, RuntimeError):
+        cases = [
+            CaseResult(
+                case_id=case.id, outcome="unevaluated", reason="runner_unavailable"
+            )
+            for case in dataset.cases
+        ]
+    finished = complete(cases)
+    await store.finish_run(
+        run_id, [case.model_dump(mode="json") for case in cases], finished
+    )
+    return finished
 
 
 def read_results(run: EvaluationRunRow) -> dict[str, CaseResult]:

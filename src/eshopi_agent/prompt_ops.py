@@ -6,15 +6,21 @@ import json
 import os
 import re
 import sys
-import unicodedata
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Never, cast
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from eshopi_agent.prompt_eval import CaseResult, compare, complete, evaluate
+from eshopi_agent.prompt_eval import (
+    compare,
+    evaluate,
+    finish_evaluation,
+    validate_prompt_text,
+)
 from eshopi_agent.prompt_eval_cases import DATASETS, JUDGE, Dataset, verify_definitions
+from eshopi_agent.prompt_improvement import improve
 from eshopi_agent.shared.database import database_url
 from eshopi_agent.shared.email_execution import safe_model_id
 from eshopi_agent.shared.prompt_versions import (
@@ -22,7 +28,6 @@ from eshopi_agent.shared.prompt_versions import (
     EvaluationRunRow,
     PromptStore,
 )
-from eshopi_agent.worker.email_classification import has_sensitive_content
 
 
 class CommandParser(argparse.ArgumentParser):
@@ -35,7 +40,15 @@ class CommandParser(argparse.ArgumentParser):
 def parser() -> argparse.ArgumentParser:
     root = CommandParser(description=__doc__)
     commands = root.add_subparsers(dest="command", required=True)
-    for name in ("list", "register", "evaluate", "compare", "activate", "restore"):
+    for name in (
+        "list",
+        "register",
+        "evaluate",
+        "compare",
+        "activate",
+        "restore",
+        "improve",
+    ):
         command = commands.add_parser(name)
         if name != "compare":
             command.add_argument(
@@ -45,9 +58,12 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("--version", required=True)
         if name == "register":
             command.add_argument("--instructions-file", type=Path, required=True)
-        if name == "evaluate":
+        if name in {"evaluate", "improve"}:
             command.add_argument("--dataset", required=True)
             command.add_argument("--judge-model")
+        if name == "improve":
+            command.add_argument("--feedback-grant", type=UUID)
+            command.add_argument("--approve-provider-processing", action="store_true")
         if name in {"compare", "activate"}:
             command.add_argument("--baseline-run", type=UUID, required=True)
             command.add_argument("--candidate-run", type=UUID, required=True)
@@ -71,23 +87,7 @@ def reviewed_prompt(path: Path, protected: tuple[str, ...]) -> str:
             text = stream.read(32001).decode("utf-8")
     except (OSError, UnicodeError):
         raise ValueError("A readable UTF-8 prompt file is required.") from None
-    value = text.strip()
-    if (
-        len(text.encode("utf-8")) > 32000
-        or not 1 <= len(value) <= 8000
-        or has_sensitive_content(value)
-        or re.search(
-            r"(?im)^\s*[A-Z][A-Z_]*(?:KEY|TOKEN|PASSWORD|SECRET|DATABASE_URL)\s*=",
-            value,
-        )
-        or any(secret and secret in value for secret in protected)
-        or any(
-            unicodedata.category(char).startswith("C") and char not in "\r\n\t"
-            for char in value
-        )
-    ):
-        raise ValueError("The prompt file contains invalid or protected content.")
-    return value
+    return validate_prompt_text(text, protected)
 
 
 def verify_activation(baseline: EvaluationRunRow, candidate: EvaluationRunRow) -> None:
@@ -101,7 +101,25 @@ async def run(args: argparse.Namespace) -> int:
     key = os.environ.get("OPENAI_API_KEY", "").strip()
     protected = (key, raw_url, url.password or "")
     async with PromptStore(url) as store:
-        await store.authorize()
+        try:
+            await store.authorize()
+        except ValueError:
+            if args.command != "improve":
+                raise
+            print(
+                json.dumps(
+                    {
+                        "request_id": str(uuid4()),
+                        "capability": args.capability,
+                        "operation": "improve",
+                        "outcome": "denied",
+                        "reason": "operator_authority_required",
+                        "recorded_at": datetime.now(UTC).isoformat(),
+                    }
+                ),
+                file=sys.stderr,
+            )
+            return 1
         if args.command == "compare":
             reports = await store.reports(args.baseline_run, args.candidate_run)
             output = compare(*reports)
@@ -129,6 +147,30 @@ async def run(args: argparse.Namespace) -> int:
                     output = {"version": args.version}
                 case "evaluate":
                     return await run_evaluation(store, args, capability, key, protected)
+                case "improve":
+                    try:
+                        dataset = dataset_for(capability, args.dataset)
+                    except ValueError:
+                        dataset = None
+                    model = safe_model_id(
+                        os.environ.get("OPENAI_MODEL", "").strip(), protected
+                    )
+                    judge_model = safe_model_id(args.judge_model, protected)
+                    if capability == "classification" and args.judge_model is not None:
+                        dataset = None
+                    output, status = await improve(
+                        store,
+                        capability,
+                        dataset,
+                        key,
+                        model,
+                        judge_model,
+                        protected,
+                        args.feedback_grant,
+                        args.approve_provider_processing,
+                    )
+                    print(json.dumps(output))
+                    return status
                 case "activate":
                     output = await store.transition(
                         capability,
@@ -176,20 +218,11 @@ async def run_evaluation(
         judge_model,
     )
     try:
-        results = await evaluate(
-            dataset, instructions, key, model, judge_model, protected
-        )
-    except (ValueError, RuntimeError):
-        results = [
-            CaseResult(
-                case_id=case.id, outcome="unevaluated", reason="runner_unavailable"
-            )
-            for case in dataset.cases
-        ]
-    finished = complete(results)
-    try:
-        await store.finish_run(
-            run_id, [case.model_dump(mode="json") for case in results], finished
+        finished = await finish_evaluation(
+            store,
+            run_id,
+            dataset,
+            evaluate(dataset, instructions, key, model, judge_model, protected),
         )
     except (SQLAlchemyError, ValueError):
         print(json.dumps({"run_id": str(run_id), "state": "unverified"}))

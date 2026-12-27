@@ -459,6 +459,13 @@ Use permitted production feedback metadata to select regression themes. Review
 the synthetic expectations independently and keep production mail, drafts,
 and comments out of the datasets.
 
+Use `prompt_ops improve` to propose one inactive candidate and compare it with
+the current prompt on the same reviewed dataset. The protected command requires
+explicit provider opt-in. Reply improvement can use retained structured ratings
+when the original grants and exact prompt attribution still hold. Review the
+result before deciding whether to run Feature 014's separate activation
+command. [Feature 015 verification](specs/015-prompt-improvement-agent/quickstart.md)
+
 ### Run PostgreSQL integration tests
 
 With the development Compose service running, use a fresh, separate test database, then run
