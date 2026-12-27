@@ -371,6 +371,7 @@ async def handle_update(
     task_reply = kind == "text" and task_mode is not None
     if kind == "text" and task_mode is not None:
         assert sender_id is not None
+        # aktualizacja kontekstu rozmowy
         if await _contextual_text(bot, update, task_mode, message, sender_id, raw_text):
             return
         task_result = await _task_reply(

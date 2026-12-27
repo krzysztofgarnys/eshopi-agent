@@ -315,6 +315,7 @@ async def _record_snapshot(
         )
         return
     batch_id = uuid4()
+    # ## dodanie rekordu mail_notification_batches
     session.add(
         MailBatchRow(
             id=batch_id,
@@ -335,6 +336,7 @@ async def _record_snapshot(
 
     if classify:
         await session.flush()
+        # ## dodanie rekordu email_classifications
         session.add_all(
             EmailClassificationRow(
                 task_id=task.id,
