@@ -16,6 +16,37 @@
 - Prefer the simplest maintainable solution. Keep changes in scope and avoid editing unrelated files.
 - Never expose credentials or secrets. Follow the constitution's rules for credential handling.
 
+## Code readability and persistence
+
+- Name modules for the capability they own and functions for the action or decision
+  they perform. Include the subject and make writes, locks, enqueueing, dispatch
+  intent and provider calls clear at the call site. Use names such as
+  `draft_revision` and `claim_token` where `revision`, `id` or `row` is ambiguous.
+- Keep entry points and transport handlers responsible for wiring, validation at
+  ingress, and presentation. Put business rules with the capability and provider
+  protocol details in the applicable adapter. Keep database-role ownership visible.
+- Put SQLAlchemy mappings, query construction, ORM row mutations, and locked
+  authorization queries in the owning persistence module. Locate the transaction
+  owner before moving a query or a write. A helper participating in an existing
+  atomic operation receives the caller's session.
+- Preserve lock order, isolation, authorization rechecks, idempotency keys,
+  fenced writes, rollback, ambiguous-commit verification, and retention.
+  Keep external calls outside open write transactions according to the existing
+  protocol. For example, commit and verify a dispatch intent before submission,
+  then record its outcome using the existing claim.
+- Keep a workflow readable in its execution order. Use straightforward branches,
+  guard clauses where they clarify exits, and descriptive local names. Extract a
+  function when it represents a meaningful step, repeated rule, or side-effect
+  boundary. Keep a coherent operation together when a split would hide its flow.
+- Prefer existing concrete types and ordinary Python values. Use a protocol,
+  generic, or extra class when it clarifies a real contract used by current
+  callers. Reuse an existing rule only when its inputs, meaning, and transaction
+  assumptions match. Keep comments focused on invariants and reasons.
+- Keep mechanical moves and behavior changes in separate reviewable diffs.
+  Preserve public entry points, contracts, tests, and unrelated work.
+  Report the affected workflow, its transaction owner, the applicable regression
+  checks, and any unverified behavior in the delivery summary.
+
 ## Verification and delivery
 
 - Run applicable automated checks before reporting implementation as complete.

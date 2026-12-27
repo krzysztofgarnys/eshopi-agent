@@ -9,11 +9,13 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, func, or_, select, tuple_
 from sqlalchemy.exc import SQLAlchemyError
 
 from eshopi_agent.bot.llm import GenerationFailure, GenerationRequest, TextMessage
 from eshopi_agent.bot.openai_llm import OpenAITextGenerator
+from eshopi_agent.persistence.prompts.feedback_evidence import (
+    load_authorized_negative_ratings,
+)
 from eshopi_agent.prompt_eval import (
     compare,
     complete,
@@ -24,23 +26,15 @@ from eshopi_agent.prompt_eval import (
     validate_prompt_text,
 )
 from eshopi_agent.prompt_eval_cases import DATASETS, JUDGE, Dataset, verify_definitions
-from eshopi_agent.shared.email_reply import (
-    FEEDBACK_REASONS,
-    DraftFeedbackRow,
-    ReplyDraftRow,
-    ReplyOperationRow,
-)
-from eshopi_agent.shared.email_reply_authorization import active_grant, locked_source
+from eshopi_agent.shared.email_reply import FEEDBACK_REASONS
 from eshopi_agent.shared.prompt_versions import (
     Capability,
     EvaluationRunRow,
     PromptStore,
-    require_owner,
 )
 
 WORK_SECONDS = 660
 PROPOSAL_SECONDS = 10
-FEEDBACK_LIMIT = 100
 FEEDBACK_RESULT_FIELDS = (
     "feedback_counts",
     "uncovered_feedback_themes",
@@ -60,7 +54,6 @@ OUT_OF_SCOPE = re.compile(
     re.IGNORECASE,
 )
 Proposal = Literal["classification", "reply"]
-type Feedback = dict[tuple[UUID, int], str]
 
 
 class Addendum(BaseModel, strict=True, extra="forbid"):
@@ -70,118 +63,6 @@ class Addendum(BaseModel, strict=True, extra="forbid"):
 
 class EvidenceChanged(Exception):
     pass
-
-
-async def feedback(
-    store: PromptStore,
-    grant: UUID,
-    baseline_id: int,
-    keys: tuple[tuple[UUID, int], ...] | None = None,
-) -> Feedback:
-    """Read structured ratings and recheck original source grants under existing locks."""
-    # A draft operation that merely returned an existing revision did not produce it.
-    producer = (
-        select(
-            DraftFeedbackRow.draft_id,
-            DraftFeedbackRow.draft_revision,
-            DraftFeedbackRow.reason,
-            DraftFeedbackRow.created_at,
-            ReplyOperationRow.prompt_version_id.label("prompt_version_id"),
-            func.count()
-            .over(
-                partition_by=(
-                    DraftFeedbackRow.draft_id,
-                    DraftFeedbackRow.draft_revision,
-                )
-            )
-            .label("producers"),
-        )
-        .join(ReplyDraftRow, ReplyDraftRow.id == DraftFeedbackRow.draft_id)
-        .join(
-            ReplyOperationRow,
-            and_(
-                ReplyOperationRow.draft_id == DraftFeedbackRow.draft_id,
-                ReplyOperationRow.result_draft_revision
-                == DraftFeedbackRow.draft_revision,
-                ReplyOperationRow.reply_ai_grant_id == grant,
-                ReplyOperationRow.task_id == ReplyDraftRow.task_id,
-                ReplyOperationRow.monitor_grant_id == ReplyDraftRow.monitor_grant_id,
-                ReplyOperationRow.actor_id == ReplyDraftRow.actor_id,
-                ReplyOperationRow.chat_id == ReplyDraftRow.chat_id,
-                ReplyOperationRow.bot_id == ReplyDraftRow.bot_id,
-                ReplyOperationRow.account_id == ReplyDraftRow.account_id,
-                ReplyOperationRow.account_generation
-                == ReplyDraftRow.account_generation,
-                ReplyOperationRow.mailbox == ReplyDraftRow.mailbox,
-                ReplyOperationRow.uidvalidity == ReplyDraftRow.uidvalidity,
-                ReplyOperationRow.uid == ReplyDraftRow.uid,
-                ReplyOperationRow.state == "completed",
-                ReplyOperationRow.model_dispatched_at.is_not(None),
-                ReplyOperationRow.settled_at <= DraftFeedbackRow.created_at,
-                or_(
-                    and_(
-                        ReplyOperationRow.kind == "draft",
-                        DraftFeedbackRow.draft_revision == 1,
-                        ReplyOperationRow.settled_at == ReplyDraftRow.created_at,
-                    ),
-                    and_(
-                        ReplyOperationRow.kind == "regenerate",
-                        ReplyOperationRow.draft_revision + 1
-                        == DraftFeedbackRow.draft_revision,
-                    ),
-                ),
-            ),
-        )
-        .where(
-            DraftFeedbackRow.rating == "negative",
-            ReplyDraftRow.reply_ai_grant_id == grant,
-        )
-    )
-    if keys is not None:
-        if not keys:
-            return {}
-        producer = producer.where(
-            tuple_(DraftFeedbackRow.draft_id, DraftFeedbackRow.draft_revision).in_(keys)
-        )
-    source = producer.subquery()
-    statement = (
-        select(source.c.draft_id, source.c.draft_revision, source.c.reason)
-        .where(source.c.producers == 1, source.c.prompt_version_id == baseline_id)
-        .order_by(
-            source.c.created_at.desc(), source.c.draft_id, source.c.draft_revision
-        )
-        .limit(FEEDBACK_LIMIT)
-    )
-    result: Feedback = {}
-    async with store._session.begin() as session:
-        await require_owner(session)
-        rows = (await session.execute(statement)).all()
-    # Do not keep any source lock across a provider call or acquire locks for
-    # multiple mailbox tasks in one transaction.
-    for draft_id, revision, reason in rows:
-        async with store._session.begin() as session:
-            await require_owner(session)
-            draft = await session.get(ReplyDraftRow, draft_id)
-            if (
-                draft is not None
-                and draft.reply_ai_grant_id == grant
-                and await locked_source(session, draft, draft.uidvalidity) is not None
-                and await active_grant(session, draft, grant) is not None
-            ):
-                rating = (
-                    await session.execute(
-                        select(DraftFeedbackRow.reason).where(
-                            DraftFeedbackRow.draft_id == draft_id,
-                            DraftFeedbackRow.draft_revision == revision,
-                            DraftFeedbackRow.rating == "negative",
-                        )
-                    )
-                ).one_or_none()
-                if rating is not None and rating[0] == reason:
-                    result[draft_id, revision] = (
-                        reason if reason in FEEDBACK_REASONS else "unknown"
-                    )
-    return result
 
 
 def historical_failures(
@@ -462,7 +343,11 @@ async def run_improvement(
         return "failed", "invalid_configuration"
     activation_id, baseline = await store.capture_baseline(request_id, capability)
     output.update(baseline_version=baseline.version, baseline_activation=activation_id)
-    ratings = await feedback(store, grant, baseline.id) if grant is not None else {}
+    ratings = (
+        await load_authorized_negative_ratings(store, grant, baseline.id)
+        if grant is not None
+        else {}
+    )
     themes = Counter(ratings.values())
     datasets = compatible_datasets(dataset)
     reports = await store.recent_failure_evidence(
@@ -483,7 +368,12 @@ async def run_improvement(
         if (
             grant is not None
             and ratings
-            and (await feedback(store, grant, baseline.id, tuple(ratings)) != ratings)
+            and (
+                await load_authorized_negative_ratings(
+                    store, grant, baseline.id, tuple(ratings)
+                )
+                != ratings
+            )
         ):
             raise EvidenceChanged
 
