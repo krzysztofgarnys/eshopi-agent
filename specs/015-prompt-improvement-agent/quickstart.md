@@ -3,7 +3,10 @@
 Use the locked environment, the [disposable PostgreSQL setup](../../docs/e2e-test-plan.md), and synthetic provider doubles for deterministic verification. The PostgreSQL suite tests the improvement migration on a fresh database and a populated Feature 014 installation.
 
 ```powershell
+uv python install
+uv lock --check
 uv sync --locked
+uv run --locked --no-env-file python -c "import sys; raise SystemExit(sys.version_info[:3] != (3, 13, 18))"
 uv run --locked --no-env-file ruff check src tests
 uv run --locked --no-env-file ruff format --check src tests
 uv run --locked --no-env-file mypy src tests
@@ -23,13 +26,13 @@ uv run --locked --no-env-file pytest -m postgres
 
 Apply Alembic migrations through `0013_prompt_improvement` on a disposable database. Use the [Feature 014 protected setup](../014-prompt-versioning-ai-evals/quickstart.md#2-verify-evaluation-and-comparison) in a dedicated local operator terminal with provider settings approved for the exercise.
 
-Run the existing `evaluate` command for the active reply prompt on a packaged revision with the same generation and judge settings, or supply `--feedback-grant` for one authorized test reply scope with a retained negative rating. Set `$reviewedDataset` to the packaged revision ID and `$approvedJudgeModel` to the approved judge model.
+For the scoped feedback path, set `$feedbackGrant` to the authorized test reply grant UUID with a retained negative rating attributable to the active prompt. Set `$reviewedDataset` to the packaged revision ID and `$approvedJudgeModel` to the approved judge model. To exercise synthetic evidence instead, first use the existing `evaluate` command with the same model settings to record an eligible failure for the active prompt, then omit `--feedback-grant`.
 
 ```powershell
 $inventory = uv run --locked --no-env-file python -I -m eshopi_agent.prompt_ops list --capability reply | ConvertFrom-Json
-$result = uv run --locked --no-env-file python -I -m eshopi_agent.prompt_ops improve --capability reply --dataset $reviewedDataset --judge-model $approvedJudgeModel --approve-provider-processing | ConvertFrom-Json
+$result = uv run --locked --no-env-file python -I -m eshopi_agent.prompt_ops improve --capability reply --dataset $reviewedDataset --judge-model $approvedJudgeModel --feedback-grant $feedbackGrant --approve-provider-processing | ConvertFrom-Json
 $after = uv run --locked --no-env-file python -I -m eshopi_agent.prompt_ops list --capability reply | ConvertFrom-Json
-$after.activation_id -eq $inventory.activation_id
+$after.activation_id -eq $inventory.activation_id -and $after.active_version -eq $inventory.active_version
 ```
 
 With eligible evidence and a valid proposal, expect one candidate, two run IDs with matching dataset revisions, and an unchanged activation ID. If the measured result is a tie, expect **No improvement demonstrated**. With no negative signal, expect `insufficient_evidence` and no candidate. Use the deterministic PostgreSQL regression to verify the extended-suite correction and uncovered-theme output regardless of live provider behavior.
@@ -38,10 +41,34 @@ For a separate explicit activation exercise on the disposable database, use the 
 
 ## Verification record
 
-The locked Python 3.13.18 QA sequence passed dependency, lint, formatting, and
-type checks. The unit suite passed 315 tests. The disposable PostgreSQL suite
-passed 72 tests, including the upgrade from Feature 014, stale activation
-denial, and the historical feedback regression. Gitleaks found no leaks in
-tracked and unignored workspace files. The extended revision in that
-regression is a test fixture. A packaged extension requires human case and
-association review. The live provider smoke is pending.
+### Manual reply E2E
+
+The operator reported a pass for the 2026-12-27 live run. A read-only check of the
+local E2E database corroborated the candidate registration, completed pair, dataset
+match, outcome, and current activation.
+
+| Acceptance | Observed result |
+| --- | --- |
+| SC-001 | One reply candidate was generated and registered. |
+| SC-002 | The baseline and candidate each passed 5/5 cases on the same dataset revision. The outcome was `no_improvement`. The operator confirmed that `factual_issue` was correctly reported as uncovered. |
+| SC-003 | The active prompt and activation ID stayed unchanged. The separate manual activation exercise remains pending. |
+| SC-004 | The operator collected authorized structured `factual_issue` feedback for the run. The automated suite exercises the authorization and isolation scenarios above. |
+| SC-005 | The automated regression uses a reviewed-extension fixture. Publishing an extended dataset requires human case and association review. |
+
+The stored candidate preserves the baseline and adds one instruction with no
+verbatim duplicate sentence. Its advice to omit phrases that imply unsupported
+facts restates the baseline's rule against inferring facts. It also adds a
+preference for concise phrases and emphasizes addressing the revision directly.
+Proposal validation rejects a complete addendum that already appears in the
+baseline after case and whitespace normalization. Semantic overlap can pass that
+check, so compare the addendum with the baseline during operator review.
+
+### Automated QA
+
+With uv 0.13.15 and Python 3.13.18, the lock, dependency sync, lint, formatting,
+and type checks passed. The unit suite passed 315 tests. All 72 integration tests
+passed against a fresh PostgreSQL 18 database, including the Feature 014 upgrade,
+stale activation denial, and historical feedback regression. Pytest reported
+Telegram dependency deprecations and a local cache-write warning. Gitleaks reported
+no findings in the staged diff, the verification guide, the tracked configuration
+example, or the local history relative to the cached `origin/main`.
