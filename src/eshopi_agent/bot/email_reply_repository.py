@@ -11,16 +11,19 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eshopi_agent.bot.conversation_context_repository import Target, row_scope
+from eshopi_agent.bot.conversation_context_repository import Target, scope_key
 from eshopi_agent.bot.result_notification_repository import enroll
 from eshopi_agent.bot.task_confirmation import Origin
 from eshopi_agent.bot.tools import Scope
-from eshopi_agent.shared.conversational_replies import ConversationViewRow
+from eshopi_agent.persistence.email.draft_feedback import (
+    clear_feedback_comment,
+    insert_draft_feedback,
+    load_locked_feedback_payload,
+)
 from eshopi_agent.shared.database import PostgresStore, database_now
 from eshopi_agent.shared.email_reply import (
     FEEDBACK_COMMENT_LIMIT,
     FEEDBACK_REASONS,
-    DraftFeedbackRow,
     ReplyAIGrantRow,
     ReplyDraftPayloadRow,
     ReplyDraftRow,
@@ -29,7 +32,6 @@ from eshopi_agent.shared.email_reply import (
     ReplyReferenceRow,
     ReplyScopeColumns,
     ReplySourceColumns,
-    clear_feedback_comment,
     source_columns,
 )
 from eshopi_agent.shared.email_reply_authorization import (
@@ -474,6 +476,7 @@ class PostgresReplyRequests(PostgresStore):
         comment: str | None = None,
         protected: tuple[str, ...] = (),
     ) -> FeedbackOutcome:
+        draft_revision = target.revision
         reason = action if action in FEEDBACK_REASONS else None
         expected_kind = (
             "draft"
@@ -491,65 +494,46 @@ class PostgresReplyRequests(PostgresStore):
                 "feedback_comment",
             )
             or target.kind != expected_kind
-            or target.revision is None
+            or draft_revision is None
             or (comment is not None) != (action == "feedback_comment")
             or (token is None) != (action == "feedback_comment")
         ):
             return "unavailable"
+
+        target_fields = target.fields()
+        bound_action: dict[str, object] | None = (
+            {"token": token, "action": action, "target": target_fields}
+            if token is not None
+            else None
+        )
         async with self._session.begin() as session:
-            draft = await session.get(ReplyDraftRow, target.id)
-            if (
-                draft is None
-                or not has_scope(draft, scope)
-                or await locked_source(session, draft, draft.uidvalidity) is None
-                or await active_grant(session, draft, draft.reply_ai_grant_id) is None
-            ):
+            locked_feedback = await load_locked_feedback_payload(
+                session,
+                scope_ids=scope_key(scope),
+                draft_id=target.id,
+                draft_revision=draft_revision,
+                view_id=view_id,
+                message_id=message_id,
+                target_fields=target_fields,
+                bound_action=bound_action,
+            )
+            if locked_feedback is None:
                 return "unavailable"
-            await session.refresh(draft, with_for_update=True)
-            view = await session.get(ConversationViewRow, view_id, with_for_update=True)
-            now = await database_now(session)
-            if (
-                draft.state != "open"
-                or draft.revision != target.revision
-                or draft.expires_at <= now
-                or view is None
-                or row_scope(view) != scope
-                or view.message_id != message_id
-                or view.expires_at <= now
-                or target.fields() not in view.references
-                or (
-                    token is not None
-                    and {"token": token, "action": action, "target": target.fields()}
-                    not in view.actions
-                )
-            ):
-                return "unavailable"
-            payload = await session.get(ReplyDraftPayloadRow, draft.id)
-            if payload is None:
-                return "unavailable"
+            payload, checked_at = locked_feedback
             if comment is not None:
                 comment = comment.strip()
                 if not safe_feedback_comment(comment, payload, protected):
                     return "invalid"
-            inserted = await session.scalar(
-                insert(DraftFeedbackRow)
-                .values(
-                    draft_id=draft.id,
-                    draft_revision=draft.revision,
-                    rating="positive" if action == "feedback_positive" else "negative",
-                    reason=reason,
-                    comment=comment,
-                    created_at=now,
-                )
-                .on_conflict_do_nothing(
-                    index_elements=[
-                        DraftFeedbackRow.draft_id,
-                        DraftFeedbackRow.draft_revision,
-                    ]
-                )
-                .returning(DraftFeedbackRow.draft_id)
+            inserted = await insert_draft_feedback(
+                session,
+                draft_id=target.id,
+                draft_revision=draft_revision,
+                rating="positive" if action == "feedback_positive" else "negative",
+                reason=reason,
+                comment=comment,
+                created_at=checked_at,
             )
-            return "saved" if inserted is not None else "recorded"
+            return "saved" if inserted else "recorded"
 
     async def change(
         self,

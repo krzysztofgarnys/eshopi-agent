@@ -15,10 +15,8 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     text,
-    update,
 )
 from sqlalchemy.dialects.postgresql import ARRAY
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
 from eshopi_agent.shared.rows import Base
@@ -236,20 +234,6 @@ class DraftFeedbackRow(Base):
     reason: Mapped[str | None] = mapped_column(String(16))
     comment: Mapped[str | None] = mapped_column(String(400), deferred=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-
-
-async def clear_feedback_comment(
-    session: AsyncSession, draft_id: UUID, revision: int
-) -> None:
-    await session.execute(
-        update(DraftFeedbackRow)
-        .where(
-            DraftFeedbackRow.draft_id == draft_id,
-            DraftFeedbackRow.draft_revision == revision,
-        )
-        .values(comment=None)
-        .execution_options(synchronize_session=False)
-    )
 
 
 class ReplyDraftPayloadRow(Base):

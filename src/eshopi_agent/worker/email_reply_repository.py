@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eshopi_agent.persistence.email.draft_feedback import clear_feedback_comment
 from eshopi_agent.shared.database import PostgresStore, database_now
 from eshopi_agent.shared.email_execution import ModelObservation
 from eshopi_agent.shared.email_reply import (
@@ -16,7 +17,6 @@ from eshopi_agent.shared.email_reply import (
     ReplyOperationInputRow,
     ReplyOperationRow,
     ReplyReferenceRow,
-    clear_feedback_comment,
     source_columns,
 )
 from eshopi_agent.shared.email_reply_authorization import active_grant, locked_source

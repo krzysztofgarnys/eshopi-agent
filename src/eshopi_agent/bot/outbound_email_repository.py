@@ -13,12 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eshopi_agent.bot.result_notification_repository import enroll
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.persistence.email.draft_feedback import clear_feedback_comment
 from eshopi_agent.shared.database import PostgresStore, database_now
 from eshopi_agent.shared.email_reply import (
     ReplyDraftPayloadRow,
     ReplyDraftRow,
     ReplyThread,
-    clear_feedback_comment,
 )
 from eshopi_agent.shared.email_reply_authorization import active_grant, locked_source
 from eshopi_agent.shared.outbound_email import (
