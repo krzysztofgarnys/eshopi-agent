@@ -8,8 +8,9 @@ from sqlalchemy.exc import ProgrammingError
 
 from alembic import command
 from eshopi_agent import prompt_improvement, prompt_ops
+from eshopi_agent.persistence.prompts.models import ImprovementRow
+from eshopi_agent.persistence.prompts.versions import PromptStore
 from eshopi_agent.prompt_eval_cases import DATASETS
-from eshopi_agent.shared.prompt_versions import ImprovementRow, PromptStore
 from tests.fixtures.credential_store import restricted_roles, scoped_store
 from tests.fixtures.email_monitoring import isolated_database
 from tests.test_prompt_improvement_recommendation import case_results

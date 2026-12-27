@@ -6,9 +6,9 @@ import pytest
 from sqlalchemy import select, update
 
 from eshopi_agent.bot.task_repository import PostgresTaskStore
+from eshopi_agent.persistence.prompts.versions import PromptStore
 from eshopi_agent.prompt_ops import verify_activation
 from eshopi_agent.shared.email_execution import ModelObservation, ProviderResult
-from eshopi_agent.shared.prompt_versions import PromptStore
 from eshopi_agent.shared.rows import (
     EmailClassificationRow,
     MailBatchRow,

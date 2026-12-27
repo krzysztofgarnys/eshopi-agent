@@ -16,22 +16,19 @@ from eshopi_agent.bot.openai_llm import OpenAITextGenerator
 from eshopi_agent.persistence.prompts.feedback_evidence import (
     load_authorized_negative_ratings,
 )
+from eshopi_agent.persistence.prompts.versions import PromptStore
 from eshopi_agent.prompt_eval import (
+    collect_evaluation_results,
     compare,
     complete,
     evaluate,
-    finish_evaluation,
     read_results,
     report_covers,
     validate_prompt_text,
 )
 from eshopi_agent.prompt_eval_cases import DATASETS, JUDGE, Dataset, verify_definitions
+from eshopi_agent.prompt_types import Capability, EvaluationReport
 from eshopi_agent.shared.email_reply import FEEDBACK_REASONS
-from eshopi_agent.shared.prompt_versions import (
-    Capability,
-    EvaluationRunRow,
-    PromptStore,
-)
 
 WORK_SECONDS = 660
 PROPOSAL_SECONDS = 10
@@ -66,7 +63,7 @@ class EvidenceChanged(Exception):
 
 
 def historical_failures(
-    reports: list[EvaluationRunRow], datasets: tuple[Dataset, ...]
+    reports: list[EvaluationReport], datasets: tuple[Dataset, ...]
 ) -> list[dict[str, object]]:
     definitions = {dataset.revision: dataset for dataset in datasets}
     failures: dict[str, set[str]] = {}
@@ -132,8 +129,8 @@ def uncovered_themes(dataset: Dataset, themes: Counter[str]) -> list[str]:
 
 
 def recommendation(
-    baseline: EvaluationRunRow,
-    candidate: EvaluationRunRow,
+    baseline: EvaluationReport,
+    candidate: EvaluationReport,
 ) -> tuple[str, dict[str, object]]:
     report = compare(baseline, candidate)
     reasons = report.get("reasons")
@@ -420,9 +417,7 @@ async def run_improvement(
         ids.append(run_id)
         output[f"{side}_run_id"] = str(run_id)
         output[f"{side}_dataset_revision"] = dataset.revision
-        await finish_evaluation(
-            store,
-            run_id,
+        results, finished = await collect_evaluation_results(
             dataset,
             evaluate(
                 dataset,
@@ -434,6 +429,7 @@ async def run_improvement(
                 authorize=authorize,
             ),
         )
+        await store.finish_run(run_id, results, finished)
     outcome, report = recommendation(*await store.reports(ids[0], ids[1]))
     output["comparison"] = report
     await show_coverage()

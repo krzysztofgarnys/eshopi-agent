@@ -7,9 +7,9 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
 from alembic import context
+from eshopi_agent.persistence.prompts import models as models
 from eshopi_agent.shared import conversational_replies
 from eshopi_agent.shared import email_reply as email_reply
-from eshopi_agent.shared import prompt_versions as prompt_versions
 from eshopi_agent.shared.database import CONNECT_ARGS, database_url
 
 

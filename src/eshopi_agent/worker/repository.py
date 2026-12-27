@@ -14,8 +14,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
+from eshopi_agent.persistence.prompts.versions import selected_prompt
 from eshopi_agent.shared.database import PostgresStore, database_now
-from eshopi_agent.shared.prompt_versions import selected_prompt
 from eshopi_agent.shared.rows import (
     AttemptRow,
     EmailAccountRow,

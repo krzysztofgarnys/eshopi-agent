@@ -9,7 +9,6 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
-    Identity,
     Index,
     Integer,
     LargeBinary,
@@ -19,13 +18,16 @@ from sqlalchemy import (
     Time,
     UniqueConstraint,
     Uuid,
-    func,
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column
 
+from eshopi_agent.persistence.base import Base as Base
+
+# Register the target of prompt foreign keys for standalone schema imports.
+from eshopi_agent.persistence.prompts.models import PromptVersionRow as PromptVersionRow
 from eshopi_agent.shared.scheduling import LocalGap
 from eshopi_agent.shared.tasks import (
     Definition,
@@ -36,10 +38,6 @@ from eshopi_agent.shared.tasks import (
     State,
     Task,
 )
-
-
-class Base(DeclarativeBase):
-    pass
 
 
 class EmailAccountRow(Base):
@@ -413,20 +411,6 @@ class MailBatchRow(Base):
     attempt_count: Mapped[int] = mapped_column(SmallInteger)
     reason: Mapped[str | None] = mapped_column(String(40))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-
-
-class PromptVersionRow(Base):
-    __tablename__ = "email_prompt_versions"
-    __table_args__ = (UniqueConstraint("capability", "version"),)
-
-    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
-    capability: Mapped[str] = mapped_column(String(14))
-    version: Mapped[str] = mapped_column(String(64))
-    instructions: Mapped[str] = mapped_column(Text)
-    actor: Mapped[str] = mapped_column(Text)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.clock_timestamp()
-    )
 
 
 class EmailClassificationRow(Base):

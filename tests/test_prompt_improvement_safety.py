@@ -5,9 +5,9 @@ import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
 from eshopi_agent import prompt_improvement
+from eshopi_agent.persistence.prompts.versions import PromptStore
 from eshopi_agent.prompt_eval import Budget
 from eshopi_agent.prompt_eval_cases import DATASETS
-from eshopi_agent.shared.prompt_versions import PromptStore
 
 
 @pytest.mark.parametrize(

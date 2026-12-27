@@ -17,7 +17,7 @@ from eshopi_agent.prompt_eval_cases import (
     verify_definitions,
 )
 from eshopi_agent.prompt_improvement import propose, recommendation, uncovered_themes
-from eshopi_agent.shared.prompt_versions import EvaluationRunRow
+from eshopi_agent.prompt_types import EvaluationReport
 from eshopi_agent.worker.openai_email_reply import JudgeVerdicts
 
 
@@ -48,8 +48,8 @@ def case_results(
     return results
 
 
-def report(dataset: Dataset, cases: list[CaseResult]) -> EvaluationRunRow:
-    return EvaluationRunRow(
+def report(dataset: Dataset, cases: list[CaseResult]) -> EvaluationReport:
+    return EvaluationReport(
         capability=dataset.capability,
         state="complete",
         dataset_revision_id=dataset.revision,

@@ -7,14 +7,14 @@ import pytest
 from sqlalchemy import event, select, text
 from sqlalchemy.orm import Session
 
+from eshopi_agent.persistence.prompts.models import (
+    PromptActivationRow,
+    PromptVersionRow,
+)
+from eshopi_agent.persistence.prompts.versions import PromptStore
 from eshopi_agent.prompt_eval import CaseResult
 from eshopi_agent.prompt_eval_cases import DATASETS
 from eshopi_agent.prompt_ops import verify_activation
-from eshopi_agent.shared.prompt_versions import (
-    PromptActivationRow,
-    PromptStore,
-)
-from eshopi_agent.shared.rows import PromptVersionRow
 from tests.fixtures.credential_store import scoped_store
 from tests.fixtures.email_monitoring import isolated_database
 from tests.test_scheduled_repository import run

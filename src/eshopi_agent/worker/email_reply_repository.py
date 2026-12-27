@@ -8,6 +8,7 @@ from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eshopi_agent.persistence.email.draft_feedback import clear_feedback_comment
+from eshopi_agent.persistence.prompts.versions import selected_prompt
 from eshopi_agent.shared.database import PostgresStore, database_now
 from eshopi_agent.shared.email_execution import ModelObservation
 from eshopi_agent.shared.email_reply import (
@@ -20,7 +21,6 @@ from eshopi_agent.shared.email_reply import (
     source_columns,
 )
 from eshopi_agent.shared.email_reply_authorization import active_grant, locked_source
-from eshopi_agent.shared.prompt_versions import selected_prompt
 from eshopi_agent.shared.rows import EmailAccountRow
 from eshopi_agent.worker.credential_crypto import Binding, CredentialCipher
 from eshopi_agent.worker.credential_store import read_password

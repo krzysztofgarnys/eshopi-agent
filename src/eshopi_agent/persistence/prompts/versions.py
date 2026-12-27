@@ -1,107 +1,21 @@
-"""Persistence for versioned email prompts and operator evaluation evidence."""
+"""PostgreSQL operations for prompt versions, evaluations, and improvement requests."""
 
 from collections.abc import Callable
-from datetime import datetime
-from typing import Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import (
-    BigInteger,
-    DateTime,
-    ForeignKey,
-    Identity,
-    Index,
-    String,
-    Text,
-    func,
-    select,
-    text,
-)
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, mapped_column
 
+from eshopi_agent.persistence.prompts.models import (
+    EvaluationRunRow,
+    ImprovementRow,
+    PromptActivationRow,
+    PromptVersionRow,
+)
+from eshopi_agent.prompt_types import Capability, EvaluationReport, PromptSnapshot
 from eshopi_agent.shared.database import PostgresStore
-from eshopi_agent.shared.rows import Base, PromptVersionRow
 
-type Capability = Literal["classification", "reply"]
 BASELINE = "baseline-v1"
-
-
-class EvaluationRunRow(Base):
-    __tablename__ = "email_prompt_evaluation_runs"
-
-    id: Mapped[UUID] = mapped_column(primary_key=True)
-    actor: Mapped[str] = mapped_column(Text)
-    capability: Mapped[str] = mapped_column(String(14))
-    version_id: Mapped[int] = mapped_column(ForeignKey("email_prompt_versions.id"))
-    dataset_revision_id: Mapped[str] = mapped_column(String(71))
-    check_revision: Mapped[str] = mapped_column(String(64))
-    judge_prompt_revision_id: Mapped[str | None] = mapped_column(String(71))
-    model: Mapped[str] = mapped_column(String(128))
-    judge_model: Mapped[str | None] = mapped_column(String(128))
-    started_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.clock_timestamp()
-    )
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    state: Mapped[str] = mapped_column(String(10))
-    results: Mapped[list[dict[str, object]]] = mapped_column(JSONB)
-
-
-class PromptActivationRow(Base):
-    __tablename__ = "email_prompt_activations"
-    __table_args__ = (
-        Index("ix_email_prompt_activation_latest", "capability", text("id DESC")),
-    )
-
-    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
-    capability: Mapped[str] = mapped_column(String(14))
-    previous_version_id: Mapped[int | None] = mapped_column(
-        ForeignKey("email_prompt_versions.id")
-    )
-    version_id: Mapped[int] = mapped_column(ForeignKey("email_prompt_versions.id"))
-    action: Mapped[str] = mapped_column(String(8))
-    actor: Mapped[str] = mapped_column(Text)
-    transition_recorded_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.clock_timestamp()
-    )
-    baseline_run_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("email_prompt_evaluation_runs.id")
-    )
-    candidate_run_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("email_prompt_evaluation_runs.id")
-    )
-
-
-class ImprovementRow(Base):
-    __tablename__ = "email_prompt_improvements"
-
-    id: Mapped[UUID] = mapped_column(primary_key=True)
-    actor: Mapped[str] = mapped_column(Text)
-    capability: Mapped[str] = mapped_column(String(14))
-    operation: Mapped[str] = mapped_column(Text, server_default="improve")
-    started_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.clock_timestamp()
-    )
-    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    baseline_id: Mapped[int | None] = mapped_column(
-        ForeignKey("email_prompt_versions.id")
-    )
-    activation_id: Mapped[int | None] = mapped_column(
-        ForeignKey("email_prompt_activations.id")
-    )
-    candidate_id: Mapped[int | None] = mapped_column(
-        ForeignKey("email_prompt_versions.id"), unique=True
-    )
-    baseline_run_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("email_prompt_evaluation_runs.id"), unique=True
-    )
-    candidate_run_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("email_prompt_evaluation_runs.id"), unique=True
-    )
-    stage: Mapped[str] = mapped_column(Text)
-    outcome: Mapped[str | None] = mapped_column(Text)
-    reason: Mapped[str | None] = mapped_column(Text)
 
 
 async def improvement_request(
@@ -115,7 +29,7 @@ async def improvement_request(
 
 async def selected_prompt(
     session: AsyncSession, capability: Capability, pinned_id: int | None
-) -> PromptVersionRow | None:
+) -> PromptSnapshot | None:
     if pinned_id is None:
         pinned_id = (
             await session.execute(
@@ -132,7 +46,10 @@ async def selected_prompt(
             PromptVersionRow.id == pinned_id, PromptVersionRow.capability == capability
         )
     )
-    return result.scalar_one_or_none()
+    prompt = result.scalar_one_or_none()
+    if prompt is None:
+        return None
+    return PromptSnapshot(prompt.id, prompt.version, prompt.instructions)
 
 
 async def require_owner(session: AsyncSession) -> str:
@@ -186,6 +103,19 @@ async def report_pair(
     return baseline, candidate
 
 
+def evaluation_report(run: EvaluationRunRow) -> EvaluationReport:
+    return EvaluationReport(
+        capability=run.capability,
+        dataset_revision_id=run.dataset_revision_id,
+        check_revision=run.check_revision,
+        judge_prompt_revision_id=run.judge_prompt_revision_id,
+        model=run.model,
+        judge_model=run.judge_model,
+        state=run.state,
+        results=run.results,
+    )
+
+
 class PromptStore(PostgresStore):
     async def authorize(self) -> None:
         async with self._session() as session:
@@ -202,7 +132,7 @@ class PromptStore(PostgresStore):
 
     async def capture_baseline(
         self, request_id: UUID, capability: Capability
-    ) -> tuple[int, PromptVersionRow]:
+    ) -> tuple[int, PromptSnapshot]:
         async with self._session.begin() as session:
             actor = await require_owner(session)
             row = await improvement_request(session, request_id, actor)
@@ -334,10 +264,11 @@ class PromptStore(PostgresStore):
 
     async def reports(
         self, baseline_id: UUID, candidate_id: UUID
-    ) -> tuple[EvaluationRunRow, EvaluationRunRow]:
+    ) -> tuple[EvaluationReport, EvaluationReport]:
         async with self._session() as session:
             await require_owner(session)
-            return await report_pair(session, baseline_id, candidate_id)
+            baseline, candidate = await report_pair(session, baseline_id, candidate_id)
+            return evaluation_report(baseline), evaluation_report(candidate)
 
     async def recent_failure_evidence(
         self,
@@ -345,7 +276,7 @@ class PromptStore(PostgresStore):
         model: str,
         judge_model: str | None,
         revisions: tuple[str, ...],
-    ) -> list[EvaluationRunRow]:
+    ) -> list[EvaluationReport]:
         async with self._session() as session:
             await require_owner(session)
             rows = await session.scalars(
@@ -362,7 +293,7 @@ class PromptStore(PostgresStore):
                 )
                 .limit(10)
             )
-            return list(rows)
+            return [evaluation_report(run) for run in rows]
 
     async def transition(
         self,
@@ -371,7 +302,7 @@ class PromptStore(PostgresStore):
         *,
         restore_version: str | None = None,
         evidence: tuple[UUID, UUID] | None = None,
-        verify: Callable[[EvaluationRunRow, EvaluationRunRow], None] | None = None,
+        verify: Callable[[EvaluationReport, EvaluationReport], None] | None = None,
     ) -> dict[str, object]:
         async with self._session.begin() as session:
             actor = await require_owner(session)
@@ -442,7 +373,7 @@ class PromptStore(PostgresStore):
                     raise ValueError(
                         "The improvement evidence is ineligible for activation."
                     )
-                verify(baseline, candidate)
+                verify(evaluation_report(baseline), evaluation_report(candidate))
                 target = candidate_version
                 action = "activate"
             else:

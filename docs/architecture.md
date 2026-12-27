@@ -149,6 +149,16 @@ the existing transaction ordering. The coordinated two-stage cutover preserves e
 account and scheduler state. Back up the key separately from PostgreSQL and verify that
 the original key can decrypt an isolated restore. Encryption key rotation is deferred.
 
+### Prompt versions and evaluation evidence
+
+The [prompt persistence package](../src/eshopi_agent/persistence/prompts/) owns
+the SQLAlchemy mappings, prompt selection, evaluation runs, and activation history.
+The operator and improvement workflows decide when to persist results. Evaluation
+and comparison use plain prompt and report values. The store verifies the
+deployment owner and checks the exact evaluation pair while holding the existing
+capability lock. Activation or restore remains a separate explicit operator command.
+Production Workers resolve and pin prompts in the existing dispatch transactions.
+
 ## 7. Authorization and security boundaries
 
 - Bind Telegram access to the configured user's stable identity and permitted chat. Treat message

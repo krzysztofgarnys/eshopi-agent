@@ -19,6 +19,7 @@ from eshopi_agent.bot.email_reply_repository import PostgresReplyRequests
 from eshopi_agent.bot.task_confirmation import Origin
 from eshopi_agent.bot.task_repository import PostgresTaskStore
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.persistence.prompts.versions import PromptStore
 from eshopi_agent.prompt_eval_cases import DATASETS, ReplyCase, content_id
 from eshopi_agent.shared.email_reply import (
     DraftFeedbackRow,
@@ -27,7 +28,6 @@ from eshopi_agent.shared.email_reply import (
     ReplyOperationRow,
     ReplyReferenceRow,
 )
-from eshopi_agent.shared.prompt_versions import PromptStore
 from eshopi_agent.shared.tasks import Definition, Frequency, ReminderScope, Schedule
 from eshopi_agent.worker.email_imap import RecentMessage
 from eshopi_agent.worker.email_reply_repository import PostgresReplyWorker

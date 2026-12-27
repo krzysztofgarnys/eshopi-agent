@@ -6,8 +6,8 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Literal
 
+from eshopi_agent.prompt_types import Capability
 from eshopi_agent.shared.email_reply import FEEDBACK_REASONS
-from eshopi_agent.shared.prompt_versions import Capability
 from eshopi_agent.worker.email_classification import Category, Reason
 from eshopi_agent.worker.openai_email_reply import Language
 
