@@ -21,19 +21,19 @@ from eshopi_agent.bot.tools import Scope
 from eshopi_agent.integrations.imap import RecentMessage, reply_envelope
 from eshopi_agent.integrations.openai_reply import OpenAIEmailReply
 from eshopi_agent.persistence.conversation.context import PostgresConversationContext
+from eshopi_agent.persistence.conversation.models import ResultNotificationRow
 from eshopi_agent.persistence.conversation.result_notifications import (
     PostgresResultNotifications,
 )
 from eshopi_agent.persistence.email.reply_execution import PostgresReplyWorker
-from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
-from eshopi_agent.shared.conversation_views import Presentation
-from eshopi_agent.shared.conversational_replies import ResultNotificationRow
-from eshopi_agent.shared.email_message import MailContent
-from eshopi_agent.shared.email_reply import (
+from eshopi_agent.persistence.email.reply_models import (
     DraftFeedbackRow,
     ReplyOperationInputRow,
     ReplyOperationRow,
 )
+from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
+from eshopi_agent.shared.conversation_views import Presentation
+from eshopi_agent.shared.email_message import MailContent
 from eshopi_agent.shared.outbound_email import ApprovedEmail, EmailState
 from eshopi_agent.shared.reply_rendering import PHRASES, Language, ReplyChoice
 from eshopi_agent.shared.tasks import Definition, Frequency, ReminderScope, Schedule

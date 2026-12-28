@@ -58,11 +58,11 @@ behavior and authorization are defined, without adding that domain's rules to th
 | `eshopi_agent.bot` | Telegram polling, ingress authorization, conversation routing, command confirmation, and presentation. Some role-specific stores still live here. |
 | `eshopi_agent.worker` | Scheduler loop and email workflows, plus credential operator entry points and remaining Worker stores. |
 | `eshopi_agent.integrations` | OpenAI, IMAP, SMTP, shared Telegram identity, and Telegram result/notification delivery. |
-| `eshopi_agent.persistence` | Task execution, email and scoped reply authorization, email recovery state, conversation context/results, and prompt storage. |
-| `eshopi_agent.shared` | Provider-neutral values and rules, plus existing database infrastructure and non-prompt ORM mappings. |
+| `eshopi_agent.persistence` | Database infrastructure, the canonical ORM mappings, task execution, email and scoped reply authorization, recovery state, conversation context/results, and prompt storage. |
+| `eshopi_agent.shared` | Provider-neutral values, configuration, and rules. |
 | `eshopi_agent.prompt_ops`, `prompt_eval`, `prompt_improvement` | Prompt operator entry point, evaluation orchestration, and improvement orchestration. |
 
-Both processes start independently. Alembic registers shared and prompt mappings on one metadata registry.
+Both processes start independently. Alembic registers the domain mappings on one metadata registry.
 
 Task types identify executable responsibilities, tools expose bounded application operations,
 and skills describe reusable ways to perform work. Keep their registration and authorization

@@ -14,15 +14,19 @@ from eshopi_agent.bot.tools import Scope
 from eshopi_agent.persistence.conversation.result_notifications import (
     register_result_notification,
 )
+from eshopi_agent.persistence.database import database_now
+from eshopi_agent.persistence.email.account_models import (
+    EmailAccountRow,
+    lock_email_account,
+)
 from eshopi_agent.persistence.email.draft_feedback import clear_feedback_comment
+from eshopi_agent.persistence.email.outbound_models import OutboundJobRow
 from eshopi_agent.persistence.email.reply_authorization import (
     active_grant,
     locked_source,
     monitor_for_alias,
 )
-from eshopi_agent.persistence.email.sender import load_enabled_sender
-from eshopi_agent.shared.database import database_now
-from eshopi_agent.shared.email_reply import (
+from eshopi_agent.persistence.email.reply_models import (
     ReplyAIGrantRow,
     ReplyDraftPayloadRow,
     ReplyDraftRow,
@@ -33,13 +37,9 @@ from eshopi_agent.shared.email_reply import (
     ReplySourceColumns,
     source_columns,
 )
+from eshopi_agent.persistence.email.sender import load_enabled_sender
+from eshopi_agent.persistence.tasks.models import ReceiptRow
 from eshopi_agent.shared.outbound_email import EmailState
-from eshopi_agent.shared.rows import (
-    EmailAccountRow,
-    OutboundJobRow,
-    ReceiptRow,
-    lock_email_account,
-)
 
 
 @dataclass(frozen=True)

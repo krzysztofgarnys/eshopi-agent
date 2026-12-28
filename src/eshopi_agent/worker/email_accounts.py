@@ -22,9 +22,13 @@ from eshopi_agent.integrations.smtp import (
     verify_imap,
     verify_smtp,
 )
-from eshopi_agent.shared.database import PostgresStore, database_url
+from eshopi_agent.persistence.database import PostgresStore, database_url
+from eshopi_agent.persistence.email.account_models import (
+    CredentialRow,
+    EmailAccountRow,
+    SmtpProfileRow,
+)
 from eshopi_agent.shared.outbound_email import mailbox
-from eshopi_agent.shared.rows import CredentialRow, EmailAccountRow, SmtpProfileRow
 from eshopi_agent.worker.credential_crypto import (
     KEY_ENV,
     Binding,

@@ -54,10 +54,12 @@ from eshopi_agent.persistence.conversation.context import PostgresConversationCo
 from eshopi_agent.persistence.conversation.result_notifications import (
     PostgresResultNotifications,
 )
+from eshopi_agent.persistence.database import database_url
 from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
-from eshopi_agent.shared.conversation_views import Presentation
-from eshopi_agent.shared.conversational_replies import CONVERSATIONAL_REPLIES_ENABLED
-from eshopi_agent.shared.database import database_url
+from eshopi_agent.shared.conversation_views import (
+    CONVERSATIONAL_REPLIES_ENABLED,
+    Presentation,
+)
 from eshopi_agent.shared.email_reply import REPLY_ENABLED
 from eshopi_agent.shared.tasks import CLASSIFICATION_ENABLED
 

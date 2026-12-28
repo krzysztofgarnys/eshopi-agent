@@ -15,26 +15,28 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
 from eshopi_agent.integrations.imap import FailureKind, MailboxSnapshot
+from eshopi_agent.persistence.database import PostgresStore, database_now
 from eshopi_agent.persistence.email import classification, monitoring, recovery
+from eshopi_agent.persistence.email.account_models import (
+    EmailAccountRow,
+    LockedEmailAccount,
+    lock_email_account,
+)
 from eshopi_agent.persistence.email.monitoring import ReadPermit
+from eshopi_agent.persistence.email.monitoring_models import MailBatchRow
+from eshopi_agent.persistence.tasks.attempt_models import AttemptRow
+from eshopi_agent.persistence.tasks.models import (
+    GrantRow,
+    MissedRow,
+    OccurrenceRow,
+    TaskRow,
+)
 from eshopi_agent.persistence.tasks.run_state import (
     hold_scheduled_task,
     stage_missed_local_time_gap,
     update_occurrence_status,
 )
 from eshopi_agent.shared.classification import Result
-from eshopi_agent.shared.database import PostgresStore, database_now
-from eshopi_agent.shared.rows import (
-    AttemptRow,
-    EmailAccountRow,
-    GrantRow,
-    LockedEmailAccount,
-    MailBatchRow,
-    MissedRow,
-    OccurrenceRow,
-    TaskRow,
-    lock_email_account,
-)
 from eshopi_agent.shared.scheduling import InvalidSchedule, due_slots
 from eshopi_agent.shared.tasks import (
     CLASSIFY_AND_NOTIFY,

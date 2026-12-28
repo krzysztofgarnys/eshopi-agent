@@ -3,7 +3,7 @@
 import argparse
 import os
 
-from eshopi_agent.shared.database import database_url
+from eshopi_agent.persistence.database import database_url
 from eshopi_agent.worker.credential_crypto import KEY_ENV, CredentialCipher
 from eshopi_agent.worker.email_accounts import (
     PostgresEmailAccounts,

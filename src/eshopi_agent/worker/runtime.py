@@ -20,9 +20,9 @@ from eshopi_agent.integrations.openai_classification import OpenAIEmailClassifie
 from eshopi_agent.integrations.openai_reply import OpenAIEmailReply
 from eshopi_agent.integrations.telegram_delivery import TelegramDelivery
 from eshopi_agent.integrations.telegram_identity import telegram_identity
+from eshopi_agent.persistence.database import database_url
 from eshopi_agent.persistence.email.reply_execution import PostgresReplyWorker
 from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
-from eshopi_agent.shared.database import database_url
 from eshopi_agent.shared.email_reply import REPLY_ENABLED
 from eshopi_agent.shared.tasks import (
     CLASSIFICATION_ENABLED,

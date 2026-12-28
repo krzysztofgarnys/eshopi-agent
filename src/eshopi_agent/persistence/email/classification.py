@@ -9,26 +9,30 @@ from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
+from eshopi_agent.persistence.database import database_now
 from eshopi_agent.persistence.email import monitoring, recovery
+from eshopi_agent.persistence.email.account_models import (
+    EmailAccountRow,
+    LockedEmailAccount,
+    lock_email_account,
+)
+from eshopi_agent.persistence.email.monitoring_models import (
+    EmailClassificationRow,
+    MailBatchRow,
+    MailboxSyncRow,
+    RecoveryEpisodeRow,
+)
 from eshopi_agent.persistence.prompts.versions import selected_prompt
+from eshopi_agent.persistence.tasks.models import (
+    GrantRow,
+    OccurrenceRow,
+    TaskRow,
+)
 from eshopi_agent.persistence.tasks.run_state import (
     hold_scheduled_task,
     update_occurrence_status,
 )
 from eshopi_agent.shared.classification import Category, Reason, Result
-from eshopi_agent.shared.database import database_now
-from eshopi_agent.shared.rows import (
-    EmailAccountRow,
-    EmailClassificationRow,
-    GrantRow,
-    LockedEmailAccount,
-    MailBatchRow,
-    MailboxSyncRow,
-    OccurrenceRow,
-    RecoveryEpisodeRow,
-    TaskRow,
-    lock_email_account,
-)
 from eshopi_agent.shared.tasks import CLASSIFY_AND_NOTIFY, State
 from eshopi_agent.worker.credential_crypto import CredentialCipher
 from eshopi_agent.worker.email_classification import Work

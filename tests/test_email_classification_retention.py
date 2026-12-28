@@ -7,8 +7,8 @@ from eshopi_agent.persistence.email.classification import (
     SUMMARY_RETENTION,
     settle_classification_item,
 )
+from eshopi_agent.persistence.email.monitoring_models import EmailClassificationRow
 from eshopi_agent.shared.classification import Category, Reason, Result
-from eshopi_agent.shared.rows import EmailClassificationRow
 
 pytestmark = pytest.mark.parametrize(
     "category", [Category.IMPORTANT, Category.RESPONSE]

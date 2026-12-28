@@ -19,7 +19,7 @@ def test_bot_can_resolve_the_prompt_foreign_key_in_isolation() -> None:
             sys.executable,
             "-I",
             "-c",
-            "from eshopi_agent.shared.email_reply import ReplyOperationRow; "
+            "from eshopi_agent.persistence.email.reply_models import ReplyOperationRow; "
             "key = next(iter(ReplyOperationRow.__table__.c.prompt_version_id.foreign_keys)); "
             "assert str(key.column) == 'email_prompt_versions.id'",
         ],

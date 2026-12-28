@@ -9,12 +9,12 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eshopi_agent.persistence.conversation.context import lock_conversation_view
+from eshopi_agent.persistence.database import database_now
 from eshopi_agent.persistence.email.reply_authorization import (
     active_grant,
     locked_source,
 )
-from eshopi_agent.shared.database import database_now
-from eshopi_agent.shared.email_reply import (
+from eshopi_agent.persistence.email.reply_models import (
     DraftFeedbackRow,
     ReplyDraftPayloadRow,
     ReplyDraftRow,

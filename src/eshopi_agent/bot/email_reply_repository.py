@@ -11,9 +11,14 @@ from sqlalchemy.engine import URL
 from eshopi_agent.bot.task_confirmation import Origin
 from eshopi_agent.bot.tools import Scope
 from eshopi_agent.persistence.conversation.context import scope_key
+from eshopi_agent.persistence.database import PostgresStore
 from eshopi_agent.persistence.email.draft_feedback import (
     insert_draft_feedback,
     load_locked_feedback_payload,
+)
+from eshopi_agent.persistence.email.reply_models import (
+    ReplyDraftPayloadRow,
+    ReplyDraftRow,
 )
 from eshopi_agent.persistence.email.reply_requests import (
     ReplyDeliveryStatus,
@@ -30,12 +35,9 @@ from eshopi_agent.persistence.email.reply_requests import (
     resolve_result_draft_revision,
 )
 from eshopi_agent.shared.conversation_views import Target
-from eshopi_agent.shared.database import PostgresStore
 from eshopi_agent.shared.email_reply import (
     FEEDBACK_COMMENT_LIMIT,
     FEEDBACK_REASONS,
-    ReplyDraftPayloadRow,
-    ReplyDraftRow,
 )
 from eshopi_agent.shared.outbound_email import safe_content
 

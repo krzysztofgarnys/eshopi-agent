@@ -6,8 +6,9 @@ from sqlalchemy import update
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
+from eshopi_agent.persistence.email.account_models import CredentialRow
+from eshopi_agent.persistence.tasks.models import TaskRow
 from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
-from eshopi_agent.shared.rows import CredentialRow, TaskRow
 from eshopi_agent.shared.tasks import Frequency, Schedule
 from eshopi_agent.worker.credential_crypto import CredentialCipher
 from eshopi_agent.worker.email_monitor import email_preparation

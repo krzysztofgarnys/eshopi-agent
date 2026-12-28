@@ -7,14 +7,14 @@ from sqlalchemy.engine import URL
 
 from eshopi_agent.integrations.imap import MailboxSnapshot
 from eshopi_agent.persistence.email.monitoring import EmailNotice
+from eshopi_agent.persistence.email.monitoring_models import (
+    EmailClassificationRow,
+    MailboxSyncRow,
+)
+from eshopi_agent.persistence.tasks.models import OccurrenceRow
 from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
 from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
 from eshopi_agent.shared.classification import Category, Reason, Result
-from eshopi_agent.shared.rows import (
-    EmailClassificationRow,
-    MailboxSyncRow,
-    OccurrenceRow,
-)
 from eshopi_agent.shared.tasks import (
     Frequency,
     OutcomeKind,

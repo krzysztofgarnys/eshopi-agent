@@ -15,9 +15,8 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from eshopi_agent.shared.rows import Base
+from eshopi_agent.persistence.base import Base
 
-CONVERSATIONAL_REPLIES_ENABLED = "ESHOPI_CONVERSATIONAL_REPLIES_ENABLED"
 SCOPE_CHECK = "actor_id > 0 AND chat_id > 0 AND bot_id > 0"
 
 

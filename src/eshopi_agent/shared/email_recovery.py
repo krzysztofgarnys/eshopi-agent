@@ -1,9 +1,9 @@
 """Shared recovery scope and notice source definitions."""
 
-from eshopi_agent.shared.rows import (
+from eshopi_agent.persistence.email.account_models import LockedEmailAccount
+from eshopi_agent.persistence.email.monitoring_models import RecoveryEpisodeRow
+from eshopi_agent.persistence.tasks.models import (
     GrantRow,
-    LockedEmailAccount,
-    RecoveryEpisodeRow,
     TaskRow,
 )
 from eshopi_agent.shared.tasks import (

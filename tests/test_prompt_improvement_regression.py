@@ -16,17 +16,17 @@ from eshopi_agent.bot.tools import Scope
 from eshopi_agent.integrations.imap import RecentMessage
 from eshopi_agent.persistence.conversation.context import PostgresConversationContext
 from eshopi_agent.persistence.email.reply_execution import PostgresReplyWorker
-from eshopi_agent.persistence.prompts.versions import PromptStore
-from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
-from eshopi_agent.prompt_eval_cases import DATASETS, ReplyCase, content_id
-from eshopi_agent.shared.conversation_views import Target, View
-from eshopi_agent.shared.email_reply import (
+from eshopi_agent.persistence.email.reply_models import (
     DraftFeedbackRow,
     ReplyAIGrantRow,
     ReplyDraftRow,
     ReplyOperationRow,
     ReplyReferenceRow,
 )
+from eshopi_agent.persistence.prompts.versions import PromptStore
+from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
+from eshopi_agent.prompt_eval_cases import DATASETS, ReplyCase, content_id
+from eshopi_agent.shared.conversation_views import Target, View
 from eshopi_agent.shared.tasks import Definition, Frequency, ReminderScope, Schedule
 from tests.fixtures.credential_store import restricted_roles, scoped_store
 from tests.fixtures.email_monitoring import isolated_database

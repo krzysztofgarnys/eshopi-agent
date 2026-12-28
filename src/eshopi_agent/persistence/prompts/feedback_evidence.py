@@ -8,13 +8,13 @@ from eshopi_agent.persistence.email.reply_authorization import (
     active_grant,
     locked_source,
 )
-from eshopi_agent.persistence.prompts.versions import PromptStore, require_owner
-from eshopi_agent.shared.email_reply import (
-    FEEDBACK_REASONS,
+from eshopi_agent.persistence.email.reply_models import (
     DraftFeedbackRow,
     ReplyDraftRow,
     ReplyOperationRow,
 )
+from eshopi_agent.persistence.prompts.versions import PromptStore, require_owner
+from eshopi_agent.shared.email_reply import FEEDBACK_REASONS
 
 FEEDBACK_LIMIT = 100
 

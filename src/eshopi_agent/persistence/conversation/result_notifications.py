@@ -15,12 +15,13 @@ from eshopi_agent.persistence.conversation.context import (
     row_scope,
     stage_conversation_view,
 )
+from eshopi_agent.persistence.conversation.models import ResultNotificationRow
+from eshopi_agent.persistence.database import PostgresStore, database_now
+from eshopi_agent.persistence.email.monitoring_models import RecoveryEpisodeRow
+from eshopi_agent.persistence.email.outbound_models import OutboundJobRow
+from eshopi_agent.persistence.email.reply_models import ReplyOperationRow
 from eshopi_agent.shared.conversation_views import Presentation, Scope, View
-from eshopi_agent.shared.conversational_replies import ResultNotificationRow
-from eshopi_agent.shared.database import PostgresStore, database_now
 from eshopi_agent.shared.email_recovery import ONGOING, SUCCESS
-from eshopi_agent.shared.email_reply import ReplyOperationRow
-from eshopi_agent.shared.rows import OutboundJobRow, RecoveryEpisodeRow
 
 NOTICE_LEASE = timedelta(seconds=45)
 

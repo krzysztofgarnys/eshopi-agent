@@ -15,28 +15,33 @@ from eshopi_agent.bot.tools import Scope
 from eshopi_agent.persistence.conversation.result_notifications import (
     register_result_notification,
 )
+from eshopi_agent.persistence.database import PostgresStore, database_now
+from eshopi_agent.persistence.email.account_models import (
+    LockedEmailAccount,
+    lock_email_account,
+)
 from eshopi_agent.persistence.email.draft_feedback import clear_feedback_comment
+from eshopi_agent.persistence.email.outbound_models import (
+    OutboundJobRow,
+    OutboundPayloadRow,
+)
 from eshopi_agent.persistence.email.reply_authorization import (
     active_grant,
     locked_source,
 )
+from eshopi_agent.persistence.email.reply_models import (
+    ReplyDraftPayloadRow,
+    ReplyDraftRow,
+)
 from eshopi_agent.persistence.email.sender import load_enabled_sender
-from eshopi_agent.shared.database import PostgresStore, database_now
+from eshopi_agent.persistence.tasks.models import ReceiptRow
 from eshopi_agent.shared.email_message import ReplyThread
-from eshopi_agent.shared.email_reply import ReplyDraftPayloadRow, ReplyDraftRow
 from eshopi_agent.shared.outbound_email import (
     ApprovedEmail,
     EmailState,
     EmailStatus,
     MessageContent,
     SenderIdentity,
-)
-from eshopi_agent.shared.rows import (
-    LockedEmailAccount,
-    OutboundJobRow,
-    OutboundPayloadRow,
-    ReceiptRow,
-    lock_email_account,
 )
 from eshopi_agent.shared.tasks import StoreUnavailable
 

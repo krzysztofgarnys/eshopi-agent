@@ -5,6 +5,7 @@ from datetime import datetime
 from uuid import UUID
 
 CALLBACK_PREFIX = "r11:"
+CONVERSATIONAL_REPLIES_ENABLED = "ESHOPI_CONVERSATIONAL_REPLIES_ENABLED"
 
 
 @dataclass(frozen=True)

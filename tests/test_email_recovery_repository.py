@@ -12,16 +12,18 @@ from eshopi_agent.persistence.conversation.result_notifications import (
     PostgresResultNotifications,
 )
 from eshopi_agent.persistence.email.monitoring import EmailNotice
+from eshopi_agent.persistence.email.monitoring_models import (
+    MailboxSyncRow,
+    RecoveryEpisodeRow,
+)
+from eshopi_agent.persistence.tasks.models import (
+    GrantRow,
+    OccurrenceRow,
+    TaskRow,
+)
 from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
 from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
 from eshopi_agent.shared.conversation_views import Presentation
-from eshopi_agent.shared.rows import (
-    GrantRow,
-    MailboxSyncRow,
-    OccurrenceRow,
-    RecoveryEpisodeRow,
-    TaskRow,
-)
 from eshopi_agent.shared.tasks import Change, Frequency, OutcomeKind, Schedule, Task
 from eshopi_agent.worker.credential_crypto import CredentialCipher
 from eshopi_agent.worker.email_accounts import PostgresEmailAccounts

@@ -6,7 +6,10 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eshopi_agent.shared.rows import CredentialKeyCheckRow, CredentialRow
+from eshopi_agent.persistence.email.account_models import (
+    CredentialKeyCheckRow,
+    CredentialRow,
+)
 from eshopi_agent.worker.credential_crypto import (
     VERSION,
     Binding,

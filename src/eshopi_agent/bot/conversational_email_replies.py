@@ -32,13 +32,13 @@ from eshopi_agent.persistence.conversation.context import (
     ClarificationUnavailable,
     PostgresConversationContext,
 )
+from eshopi_agent.persistence.conversation.models import ConversationViewRow
 from eshopi_agent.shared.conversation_views import (
     CALLBACK_PREFIX,
     Presentation,
     Target,
     View,
 )
-from eshopi_agent.shared.conversational_replies import ConversationViewRow
 from eshopi_agent.shared.email_reply import (
     FEEDBACK_COMMENT_LIMIT,
     FEEDBACK_REASONS,

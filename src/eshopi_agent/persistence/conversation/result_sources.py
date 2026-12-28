@@ -7,27 +7,29 @@ from typing import Literal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eshopi_agent.persistence.conversation.models import ResultNotificationRow
 from eshopi_agent.persistence.conversation.result_notifications import Notice
-from eshopi_agent.persistence.email.reply_requests import (
-    has_scope,
-    reply_source_is_authorized,
+from eshopi_agent.persistence.email.account_models import (
+    EmailAccountRow,
+    lock_email_account,
 )
-from eshopi_agent.persistence.email.sender import load_enabled_sender
-from eshopi_agent.shared.conversational_replies import ResultNotificationRow
-from eshopi_agent.shared.email_recovery import ONGOING, SUCCESS, matches
-from eshopi_agent.shared.email_reply import (
+from eshopi_agent.persistence.email.monitoring_models import RecoveryEpisodeRow
+from eshopi_agent.persistence.email.reply_models import (
     ReplyDraftPayloadRow,
     ReplyDraftRow,
     ReplyOperationRow,
     ReplyReferenceRow,
 )
-from eshopi_agent.shared.rows import (
-    EmailAccountRow,
-    GrantRow,
-    RecoveryEpisodeRow,
-    TaskRow,
-    lock_email_account,
+from eshopi_agent.persistence.email.reply_requests import (
+    has_scope,
+    reply_source_is_authorized,
 )
+from eshopi_agent.persistence.email.sender import load_enabled_sender
+from eshopi_agent.persistence.tasks.models import (
+    GrantRow,
+    TaskRow,
+)
+from eshopi_agent.shared.email_recovery import ONGOING, SUCCESS, matches
 
 
 async def load_reply_operation_result(

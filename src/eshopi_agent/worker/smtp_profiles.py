@@ -7,8 +7,12 @@ from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eshopi_agent.integrations.smtp import SmtpEndpoint
-from eshopi_agent.shared.database import PostgresStore
-from eshopi_agent.shared.rows import CredentialRow, EmailAccountRow, SmtpProfileRow
+from eshopi_agent.persistence.database import PostgresStore
+from eshopi_agent.persistence.email.account_models import (
+    CredentialRow,
+    EmailAccountRow,
+    SmtpProfileRow,
+)
 from eshopi_agent.worker.credential_crypto import (
     Binding,
     CredentialCipher,

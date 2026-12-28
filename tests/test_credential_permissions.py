@@ -6,9 +6,9 @@ from sqlalchemy.exc import ProgrammingError
 
 from eshopi_agent.bot.tools import Scope
 from eshopi_agent.integrations.imap import MailboxSnapshot
+from eshopi_agent.persistence.tasks.models import TaskRow
 from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
 from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
-from eshopi_agent.shared.rows import TaskRow
 from eshopi_agent.shared.tasks import (
     Change,
     Definition,

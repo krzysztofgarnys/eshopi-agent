@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eshopi_agent.persistence.database import PostgresStore
 from eshopi_agent.persistence.prompts.models import (
     EvaluationRunRow,
     ImprovementRow,
@@ -13,7 +14,6 @@ from eshopi_agent.persistence.prompts.models import (
     PromptVersionRow,
 )
 from eshopi_agent.prompt_types import Capability, EvaluationReport, PromptSnapshot
-from eshopi_agent.shared.database import PostgresStore
 
 BASELINE = "baseline-v1"
 

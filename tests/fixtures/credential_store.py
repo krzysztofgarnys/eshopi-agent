@@ -8,7 +8,7 @@ from uuid import uuid4
 from sqlalchemy.engine import URL, Connection
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from eshopi_agent.shared.database import PostgresStore
+from eshopi_agent.persistence.database import PostgresStore
 
 # A public test-only seed keeps repeated runs against a disposable database compatible.
 TEST_KEY = urlsafe_b64encode(sha256(b"eshopi database test only").digest()).decode(

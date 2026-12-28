@@ -5,18 +5,20 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eshopi_agent.shared.email_reply import (
+from eshopi_agent.persistence.email.account_models import (
+    EmailAccountRow,
+    LockedEmailAccount,
+    lock_email_account,
+)
+from eshopi_agent.persistence.email.monitoring_models import MailboxSyncRow
+from eshopi_agent.persistence.email.reply_models import (
     ReplyAIGrantRow,
     ReplyScopeColumns,
     ReplySourceColumns,
 )
-from eshopi_agent.shared.rows import (
-    EmailAccountRow,
+from eshopi_agent.persistence.tasks.models import (
     GrantRow,
-    LockedEmailAccount,
-    MailboxSyncRow,
     TaskRow,
-    lock_email_account,
 )
 from eshopi_agent.shared.tasks import (
     CLASSIFY_AND_NOTIFY,

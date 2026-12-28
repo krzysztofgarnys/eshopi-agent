@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from eshopi_agent.persistence.database import database_url
 from eshopi_agent.persistence.prompts.versions import PromptStore
 from eshopi_agent.prompt_eval import (
     collect_evaluation_results,
@@ -23,7 +24,6 @@ from eshopi_agent.prompt_eval import (
 from eshopi_agent.prompt_eval_cases import DATASETS, JUDGE, Dataset, verify_definitions
 from eshopi_agent.prompt_improvement import improve
 from eshopi_agent.prompt_types import Capability, EvaluationReport
-from eshopi_agent.shared.database import database_url
 from eshopi_agent.shared.email_execution import safe_model_id
 
 

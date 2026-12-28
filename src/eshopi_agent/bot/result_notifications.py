@@ -24,13 +24,16 @@ from eshopi_agent.persistence.conversation.result_sources import (
     load_recovery_notice_result,
     load_reply_operation_result,
 )
+from eshopi_agent.persistence.email.reply_models import (
+    ReplyDraftPayloadRow,
+    ReplyDraftRow,
+)
 from eshopi_agent.persistence.email.reply_requests import (
     ReplyDeliveryStatus,
     load_reply_delivery_status,
 )
 from eshopi_agent.shared.conversation_views import Target, View
 from eshopi_agent.shared.email_recovery import ONGOING
-from eshopi_agent.shared.email_reply import ReplyDraftPayloadRow, ReplyDraftRow
 from eshopi_agent.shared.outbound_email import LABELS, EmailState
 
 LOG = logging.getLogger(__name__)

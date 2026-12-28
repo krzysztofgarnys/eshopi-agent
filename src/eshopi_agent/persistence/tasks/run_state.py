@@ -5,7 +5,12 @@ from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eshopi_agent.shared.rows import GrantRow, MissedRow, OccurrenceRow, TaskRow
+from eshopi_agent.persistence.tasks.models import (
+    GrantRow,
+    MissedRow,
+    OccurrenceRow,
+    TaskRow,
+)
 from eshopi_agent.shared.scheduling import LocalGap
 
 

@@ -13,6 +13,11 @@ from eshopi_agent.persistence.email.classification import (
     select_pending_item,
 )
 from eshopi_agent.persistence.email.monitoring import EmailNotice
+from eshopi_agent.persistence.email.monitoring_models import (
+    EmailClassificationRow,
+    MailBatchRow,
+    RecoveryEpisodeRow,
+)
 from eshopi_agent.persistence.prompts.versions import PromptStore
 from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
 from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
@@ -20,11 +25,6 @@ from eshopi_agent.prompt_ops import verify_activation
 from eshopi_agent.shared.classification import Category, Reason, Result
 from eshopi_agent.shared.email_execution import ModelObservation, ProviderResult
 from eshopi_agent.shared.email_message import MailContent
-from eshopi_agent.shared.rows import (
-    EmailClassificationRow,
-    MailBatchRow,
-    RecoveryEpisodeRow,
-)
 from eshopi_agent.shared.tasks import (
     EMAIL_MONITOR,
     Frequency,

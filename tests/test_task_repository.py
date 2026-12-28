@@ -12,9 +12,9 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from alembic import command
+from eshopi_agent.persistence.database import database_url
 from eshopi_agent.persistence.tasks import task_commands
 from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
-from eshopi_agent.shared.database import database_url
 from eshopi_agent.shared.tasks import (
     Change,
     Definition,

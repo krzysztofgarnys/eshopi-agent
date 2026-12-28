@@ -10,16 +10,16 @@ from sqlalchemy.sql.elements import ColumnElement
 from eshopi_agent.persistence.conversation.result_notifications import (
     register_recovery_notification,
 )
+from eshopi_agent.persistence.email.account_models import EmailAccountRow
+from eshopi_agent.persistence.email.monitoring_models import RecoveryEpisodeRow
+from eshopi_agent.persistence.tasks.models import (
+    GrantRow,
+    TaskRow,
+)
 from eshopi_agent.shared.email_recovery import CLASSIFICATION as CLASSIFICATION
 from eshopi_agent.shared.email_recovery import IMAP as IMAP
 from eshopi_agent.shared.email_recovery import ONGOING, SUCCESS
 from eshopi_agent.shared.email_recovery import matches as matches
-from eshopi_agent.shared.rows import (
-    EmailAccountRow,
-    GrantRow,
-    RecoveryEpisodeRow,
-    TaskRow,
-)
 from eshopi_agent.shared.tasks import (
     CLASSIFY_AND_NOTIFY,
     EMAIL_MONITOR,

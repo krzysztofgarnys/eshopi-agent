@@ -10,19 +10,23 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
-from eshopi_agent.persistence.tasks.run_state import stage_missed_local_time_gap
-from eshopi_agent.shared.database import PostgresStore, database_now
-from eshopi_agent.shared.rows import (
+from eshopi_agent.persistence.database import PostgresStore, database_now
+from eshopi_agent.persistence.email.account_models import (
     EmailAccountRow,
-    GrantRow,
-    MailBatchRow,
-    MailboxSyncRow,
-    OccurrenceRow,
-    ReceiptRow,
-    RecoveryEpisodeRow,
-    TaskRow,
     lock_email_account,
 )
+from eshopi_agent.persistence.email.monitoring_models import (
+    MailBatchRow,
+    MailboxSyncRow,
+    RecoveryEpisodeRow,
+)
+from eshopi_agent.persistence.tasks.models import (
+    GrantRow,
+    OccurrenceRow,
+    ReceiptRow,
+    TaskRow,
+)
+from eshopi_agent.persistence.tasks.run_state import stage_missed_local_time_gap
 from eshopi_agent.shared.scheduling import InvalidSchedule, first_slot
 from eshopi_agent.shared.tasks import (
     CLASSIFY_AND_NOTIFY,

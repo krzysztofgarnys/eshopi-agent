@@ -8,7 +8,7 @@ boundaries that need separate approval.
 The transaction owner is the call that opens a session or uses an existing one
 for an atomic operation. Session-scoped helpers can take locks, flush, and stage
 writes. Their callers decide when the transaction commits or rolls back. Database
-time comes from [database_now](../src/eshopi_agent/shared/database.py).
+time comes from [database_now](../src/eshopi_agent/persistence/database.py).
 
 ## Bot role
 
@@ -39,17 +39,14 @@ time comes from [database_now](../src/eshopi_agent/shared/database.py).
 | [Account operator](../src/eshopi_agent/worker/email_accounts.py) | Account and credential revision, key-check, and shared SMTP usage. | `provision` initializes/verifies key-check and inserts account and credentials. `set_password` locks and conditionally replaces the bound credential. `set_enabled` changes the enabled state and authorization generation. CLI verification is between the relevant calls. The [legacy import CLI](../src/eshopi_agent/worker/credential_admin.py) uses these same methods. |
 | [SMTP profiles](../src/eshopi_agent/worker/smtp_profiles.py) | The operator looks up account and profile, locks and rechecks expected account, profile and credential revisions. | `save` changes profile metadata and bound credentials under the same transaction, including both revisions for shared replacement. `disable` updates the profile under the account lock. |
 | [Credential store](../src/eshopi_agent/worker/credential_store.py) | Key-check and integration/account-bound credential record; reads the old record when replacing. | `verify_key(initialize=True)` can initialize the key check. `save_password` inserts or conditionally updates ciphertext and credential revision. Caller owns the transaction. Encryption remains in the existing credential boundary. |
-| [Locked reply authorization](../src/eshopi_agent/persistence/email/reply_authorization.py) and [account lock](../src/eshopi_agent/shared/rows.py) | `locked_monitor` rechecks task, grant, account and namespace in order. `locked_source` checks the source mailbox. `active_grant` uses the caller's account lock and current scope. `lock_email_account` delegates to the restricted database function. | Read/lock helpers use the enclosing Bot, Worker or prompt-evidence transaction. |
+| [Locked reply authorization](../src/eshopi_agent/persistence/email/reply_authorization.py) and [account lock](../src/eshopi_agent/persistence/email/account_models.py) | `locked_monitor` rechecks task, grant, account and namespace in order. `locked_source` checks the source mailbox. `active_grant` uses the caller's account lock and current scope. `lock_email_account` delegates to the restricted database function. | Read/lock helpers use the enclosing Bot, Worker or prompt-evidence transaction. |
 | [Prompt versions and runs](../src/eshopi_agent/persistence/prompts/versions.py) | Owner authority, active/named version, activation and reports, and locked improvement request. | Register, begin/finish run, and improvement bookkeeping own short transactions. `transition` locks the capability seed and appends activation/restore only on explicit approval under matched reviewed evidence. |
 | [Prompt improvement evidence](../src/eshopi_agent/persistence/prompts/feedback_evidence.py) | Metadata-only producer attribution and retained, authorized rating checks under the original monitor and reply grants. | Evidence reads and locks only. Proposal and evaluations run outside those sessions. [Improvement orchestration](../src/eshopi_agent/prompt_improvement.py) records candidate and pair through the prompt store. |
-| [Database infrastructure](../src/eshopi_agent/shared/database.py) | URL validation, engine/session configuration, and the PostgreSQL clock. | Engine disposal occurs on store exit. Caller owns each application transaction. |
+| [Database infrastructure](../src/eshopi_agent/persistence/database.py) | URL validation, engine/session configuration, and the PostgreSQL clock. | Engine disposal occurs on store exit. Caller owns each application transaction. |
 
 The remaining operational modules outside `persistence/` are the Bot reply
 transaction owner, both outbound stores, account operator, credential store,
-SMTP profiles, database infrastructure, and the account-lock helper in
-`shared/rows.py`. The two additional SQL-bearing modules outside the boundary
-are the mapping-only conversation and reply modules below. Script-level and
-migration operations are listed separately.
+and SMTP profiles. Script-level and migration operations are listed separately.
 
 ## ORM mappings and metadata
 
@@ -58,9 +55,13 @@ The table map records current locations.
 
 | Location | Runtime table mappings |
 | --- | --- |
-| [Shared rows](../src/eshopi_agent/shared/rows.py) | `tasks`, `mutation_receipts`, `reminder_delivery_grants`, `scheduled_occurrences`, `execution_attempts`, `missed_occurrence_summaries`, `email_accounts`, `credential_records`, `credential_key_checks`, `email_smtp_profiles`, `mailbox_sync_state`, `mail_notification_batches`, `email_classifications`, `email_recovery_episodes`, `outbound_email_jobs`, `outbound_email_payloads`, `outbound_email_attempts` |
-| [Shared reply rows](../src/eshopi_agent/shared/email_reply.py) | `email_reply_ai_grants`, `email_reply_operations`, `email_reply_operation_inputs`, `email_reply_message_refs`, `email_reply_drafts`, `email_reply_draft_payloads`, `email_draft_feedback` |
-| [Shared conversation rows](../src/eshopi_agent/shared/conversational_replies.py) | `conversation_contexts`, `conversation_views`, `result_notifications` |
+| [Task models](../src/eshopi_agent/persistence/tasks/models.py) | `tasks`, `mutation_receipts`, `reminder_delivery_grants`, `scheduled_occurrences`, `missed_occurrence_summaries` |
+| [Scheduled attempts](../src/eshopi_agent/persistence/tasks/attempt_models.py) | `execution_attempts` |
+| [Account models](../src/eshopi_agent/persistence/email/account_models.py) | `email_accounts`, `credential_records`, `credential_key_checks`, `email_smtp_profiles` |
+| [Monitoring models](../src/eshopi_agent/persistence/email/monitoring_models.py) | `mailbox_sync_state`, `mail_notification_batches`, `email_classifications`, `email_recovery_episodes` |
+| [Reply models](../src/eshopi_agent/persistence/email/reply_models.py) | `email_reply_ai_grants`, `email_reply_operations`, `email_reply_operation_inputs`, `email_reply_message_refs`, `email_reply_drafts`, `email_reply_draft_payloads`, `email_draft_feedback` |
+| [Outbound models](../src/eshopi_agent/persistence/email/outbound_models.py) | `outbound_email_jobs`, `outbound_email_payloads`, `outbound_email_attempts` |
+| [Conversation models](../src/eshopi_agent/persistence/conversation/models.py) | `conversation_contexts`, `conversation_views`, `result_notifications` |
 | [Prompt models](../src/eshopi_agent/persistence/prompts/models.py) | `email_prompt_versions`, `email_prompt_activations`, `email_prompt_evaluation_runs`, `email_prompt_improvements` |
 
 ## Deployment and verification
@@ -74,14 +75,14 @@ The table map records current locations.
 
 | Workflow | Breakpoint sequence |
 | --- | --- |
-| Task mutation | [`_apply_confirmed_change_once`](../src/eshopi_agent/persistence/tasks/task_commands.py#L491) for receipt and commit, then [`_verify_mutation_receipt_after_commit_error`](../src/eshopi_agent/persistence/tasks/task_commands.py#L522) after ambiguous commit. |
-| Scheduled execution | [`execute_one`](../src/eshopi_agent/worker/execution.py#L86), [`_stage_dispatch_intent`](../src/eshopi_agent/persistence/tasks/scheduling.py#L465), then [`_apply_attempt_outcome`](../src/eshopi_agent/persistence/tasks/scheduling.py#L724). |
-| Mailbox sync | [`prepare_mailbox_access`](../src/eshopi_agent/persistence/email/monitoring.py#L127) before IMAP, then [`_persist_mailbox_snapshot`](../src/eshopi_agent/persistence/email/monitoring.py#L264) for UID checks, cursor, batch and staging. |
-| Classification and recovery | [`pin_prompt_and_record_dispatch`](../src/eshopi_agent/persistence/email/classification.py#L168), [`persist_classification_result`](../src/eshopi_agent/persistence/email/classification.py#L185), and [`lock_recovery_episode_and_close_if_stale`](../src/eshopi_agent/persistence/email/recovery.py#L64) when the grant changes. |
+| Task mutation | [`_apply_confirmed_change_once`](../src/eshopi_agent/persistence/tasks/task_commands.py#L495) for receipt and commit, then [`_verify_mutation_receipt_after_commit_error`](../src/eshopi_agent/persistence/tasks/task_commands.py#L526) after ambiguous commit. |
+| Scheduled execution | [`execute_one`](../src/eshopi_agent/worker/execution.py#L86), [`_stage_dispatch_intent`](../src/eshopi_agent/persistence/tasks/scheduling.py#L467), then [`_apply_attempt_outcome`](../src/eshopi_agent/persistence/tasks/scheduling.py#L726). |
+| Mailbox sync | [`prepare_mailbox_access`](../src/eshopi_agent/persistence/email/monitoring.py#L131) before IMAP, then [`_persist_mailbox_snapshot`](../src/eshopi_agent/persistence/email/monitoring.py#L268) for UID checks, cursor, batch and staging. |
+| Classification and recovery | [`pin_prompt_and_record_dispatch`](../src/eshopi_agent/persistence/email/classification.py#L172), [`persist_classification_result`](../src/eshopi_agent/persistence/email/classification.py#L189), and [`lock_recovery_episode_and_close_if_stale`](../src/eshopi_agent/persistence/email/recovery.py#L64) when the grant changes. |
 | Draft and feedback | [`record_model_dispatch`](../src/eshopi_agent/persistence/email/reply_execution.py#L167), [`publish_generated_draft`](../src/eshopi_agent/persistence/email/reply_execution.py#L236), then [`load_locked_feedback_payload`](../src/eshopi_agent/persistence/email/draft_feedback.py#L24) and [`insert_draft_feedback`](../src/eshopi_agent/persistence/email/draft_feedback.py#L67). |
-| Confirmed SMTP send | [`enqueue`](../src/eshopi_agent/bot/outbound_email_repository.py#L142), [`permit`](../src/eshopi_agent/worker/outbound_email_repository.py#L362), and [`finish`](../src/eshopi_agent/worker/outbound_email_repository.py#L408). |
-| Credential and SMTP profile change | [`set_password`](../src/eshopi_agent/worker/email_accounts.py#L142), [`save_password`](../src/eshopi_agent/worker/credential_store.py#L54), and [`save`](../src/eshopi_agent/worker/smtp_profiles.py#L129). Use revisions and outcome flags when inspecting state. |
-| Result notice | [`claim`](../src/eshopi_agent/persistence/conversation/result_notifications.py#L89), [`prepare`](../src/eshopi_agent/persistence/conversation/result_notifications.py#L195), [`deliver_one`](../src/eshopi_agent/bot/result_notifications.py#L222), and [`finish`](../src/eshopi_agent/persistence/conversation/result_notifications.py#L233). |
+| Confirmed SMTP send | [`enqueue`](../src/eshopi_agent/bot/outbound_email_repository.py#L147), [`permit`](../src/eshopi_agent/worker/outbound_email_repository.py#L364), and [`finish`](../src/eshopi_agent/worker/outbound_email_repository.py#L410). |
+| Credential and SMTP profile change | [`set_password`](../src/eshopi_agent/worker/email_accounts.py#L146), [`save_password`](../src/eshopi_agent/worker/credential_store.py#L57), and [`save`](../src/eshopi_agent/worker/smtp_profiles.py#L133). Use revisions and outcome flags when inspecting state. |
+| Result notice | [`claim`](../src/eshopi_agent/persistence/conversation/result_notifications.py#L90), [`prepare`](../src/eshopi_agent/persistence/conversation/result_notifications.py#L196), [`deliver_one`](../src/eshopi_agent/bot/result_notifications.py#L225), and [`finish`](../src/eshopi_agent/persistence/conversation/result_notifications.py#L234). |
 | Prompt improvement and activation | [`run_improvement`](../src/eshopi_agent/prompt_improvement.py#L325), [`load_authorized_negative_ratings`](../src/eshopi_agent/persistence/prompts/feedback_evidence.py#L24), [`finish_improvement`](../src/eshopi_agent/persistence/prompts/versions.py#L150), and [`transition`](../src/eshopi_agent/persistence/prompts/versions.py#L298) only for explicit approval. |
 
 Use those breakpoints on a disposable database. Pause outside locked transactions

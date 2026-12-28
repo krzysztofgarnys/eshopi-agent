@@ -18,23 +18,27 @@ from eshopi_agent.integrations.imap import (
     ReadCursor,
 )
 from eshopi_agent.persistence.email import recovery
+from eshopi_agent.persistence.email.account_models import (
+    EmailAccountRow,
+    LockedEmailAccount,
+)
+from eshopi_agent.persistence.email.monitoring_models import (
+    EmailClassificationRow,
+    MailBatchRow,
+    MailboxSyncRow,
+    RecoveryEpisodeRow,
+)
+from eshopi_agent.persistence.tasks.attempt_models import AttemptRow
+from eshopi_agent.persistence.tasks.models import (
+    GrantRow,
+    OccurrenceRow,
+    TaskRow,
+)
 from eshopi_agent.persistence.tasks.run_state import (
     hold_scheduled_task,
     update_occurrence_status,
 )
 from eshopi_agent.shared.classification import Category
-from eshopi_agent.shared.rows import (
-    AttemptRow,
-    EmailAccountRow,
-    EmailClassificationRow,
-    GrantRow,
-    LockedEmailAccount,
-    MailBatchRow,
-    MailboxSyncRow,
-    OccurrenceRow,
-    RecoveryEpisodeRow,
-    TaskRow,
-)
 from eshopi_agent.shared.scheduling import InvalidSchedule, due_slots
 from eshopi_agent.shared.tasks import (
     CLASSIFY_AND_NOTIFY,

@@ -16,19 +16,22 @@ from eshopi_agent.integrations.imap import RecentMessage, reply_envelope
 from eshopi_agent.integrations.openai_reply import INSTRUCTIONS
 from eshopi_agent.integrations.smtp import mime_message
 from eshopi_agent.persistence.conversation.context import PostgresConversationContext
+from eshopi_agent.persistence.email.outbound_models import (
+    OutboundAttemptRow,
+    OutboundJobRow,
+)
 from eshopi_agent.persistence.email.reply_execution import PostgresReplyWorker
-from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
-from eshopi_agent.shared.conversation_views import Target, View
-from eshopi_agent.shared.email_execution import ModelObservation
-from eshopi_agent.shared.email_reply import (
+from eshopi_agent.persistence.email.reply_models import (
     DraftFeedbackRow,
     ReplyDraftPayloadRow,
     ReplyDraftRow,
     ReplyOperationInputRow,
     ReplyOperationRow,
 )
+from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
+from eshopi_agent.shared.conversation_views import Target, View
+from eshopi_agent.shared.email_execution import ModelObservation
 from eshopi_agent.shared.outbound_email import EmailState
-from eshopi_agent.shared.rows import OutboundAttemptRow, OutboundJobRow
 from eshopi_agent.shared.tasks import (
     Definition,
     Frequency,

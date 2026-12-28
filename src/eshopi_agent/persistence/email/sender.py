@@ -5,8 +5,11 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eshopi_agent.persistence.email.account_models import (
+    EmailAccountRow,
+    SmtpProfileRow,
+)
 from eshopi_agent.shared.outbound_email import SenderIdentity
-from eshopi_agent.shared.rows import EmailAccountRow, SmtpProfileRow
 
 
 async def load_enabled_sender(

@@ -21,16 +21,18 @@ from eshopi_agent.integrations.imap import (
     MailboxSnapshot,
     ReadCursor,
 )
-from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
-from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
-from eshopi_agent.shared.rows import (
-    AttemptRow,
+from eshopi_agent.persistence.email.monitoring_models import (
     MailBatchRow,
     MailboxSyncRow,
-    OccurrenceRow,
     RecoveryEpisodeRow,
+)
+from eshopi_agent.persistence.tasks.attempt_models import AttemptRow
+from eshopi_agent.persistence.tasks.models import (
+    OccurrenceRow,
     TaskRow,
 )
+from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
+from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
 from eshopi_agent.shared.tasks import (
     EMAIL_MONITOR,
     Change,

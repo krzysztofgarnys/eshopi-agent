@@ -1,4 +1,7 @@
-"""Use a protected process URL for online migrations."""
+"""Run online migrations against the canonical PostgreSQL metadata.
+
+Import every mapping group before Alembic consumes Base.metadata.
+"""
 
 import os
 
@@ -6,13 +9,17 @@ from sqlalchemy import create_engine, pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
+import eshopi_agent.persistence.conversation.models  # noqa: F401
+import eshopi_agent.persistence.email.account_models  # noqa: F401
+import eshopi_agent.persistence.email.monitoring_models  # noqa: F401
+import eshopi_agent.persistence.email.outbound_models  # noqa: F401
+import eshopi_agent.persistence.email.reply_models  # noqa: F401
+import eshopi_agent.persistence.prompts.models  # noqa: F401
+import eshopi_agent.persistence.tasks.attempt_models  # noqa: F401
+import eshopi_agent.persistence.tasks.models  # noqa: F401
 from alembic import context
 from eshopi_agent.persistence.base import Base
-from eshopi_agent.persistence.prompts import models as models
-from eshopi_agent.shared import conversational_replies as conversational_replies
-from eshopi_agent.shared import email_reply as email_reply
-from eshopi_agent.shared import rows as rows
-from eshopi_agent.shared.database import CONNECT_ARGS, database_url
+from eshopi_agent.persistence.database import CONNECT_ARGS, database_url
 
 
 def migrate(connection: Connection) -> None:

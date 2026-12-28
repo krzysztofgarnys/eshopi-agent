@@ -8,6 +8,13 @@ from sqlalchemy import delete, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eshopi_agent.persistence.conversation.models import (
+    ConversationContextRow,
+    ConversationScope,
+    ConversationViewRow,
+)
+from eshopi_agent.persistence.database import PostgresStore, database_now
+from eshopi_agent.persistence.tasks.models import ReceiptRow
 from eshopi_agent.shared.conversation_views import (
     CALLBACK_PREFIX,
     Button,
@@ -16,13 +23,6 @@ from eshopi_agent.shared.conversation_views import (
     Target,
     View,
 )
-from eshopi_agent.shared.conversational_replies import (
-    ConversationContextRow,
-    ConversationScope,
-    ConversationViewRow,
-)
-from eshopi_agent.shared.database import PostgresStore, database_now
-from eshopi_agent.shared.rows import ReceiptRow
 
 CONTEXT_LIFETIME = timedelta(hours=24)
 
