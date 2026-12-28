@@ -159,6 +159,19 @@ commits the receipt, operation, temporary inputs, and any automatic result
 notice together. Conversational lookup uses the same restricted role and
 rechecks the exact draft revision before review or further action.
 
+### Worker-side email reply execution
+
+The [reply generation workflow](../src/eshopi_agent/worker/email_reply_service.py)
+claims one operation, authorizes the mailbox read, and retrieves the context
+outside the database transaction. It then records model dispatch and pins the
+prompt before calling the provider. The
+[reply execution store](../src/eshopi_agent/persistence/email/reply_execution.py)
+rechecks the claim and authorization at each database stage and verifies the
+exact regeneration revision under lock before publishing. Draft and operation
+results commit together. The Bot reads the completed operation through the
+existing notification queue. A lost result after durable dispatch is recorded
+as unverified on recovery, so it cannot cause a second model call.
+
 ### Prompt versions and evaluation evidence
 
 The [prompt persistence package](../src/eshopi_agent/persistence/prompts/) owns

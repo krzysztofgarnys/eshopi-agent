@@ -1,4 +1,4 @@
-"""Claim and settle bounded mailbox operations using durable fences."""
+"""PostgreSQL transactions for Worker reply operations and their results."""
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -35,14 +35,14 @@ class ReplyClaim:
 
 
 @dataclass(frozen=True)
-class ReadInput:
+class ReplySourceAccess:
     endpoint: Endpoint
     password: str = field(repr=False)
     uidvalidity: int | None
     uid: int | None
 
 
-async def settle(
+async def _settle_reply_operation(
     session: AsyncSession,
     operation: ReplyOperationRow,
     now: datetime,
@@ -67,13 +67,15 @@ async def settle(
 
 
 @dataclass(frozen=True)
-class DispatchInput:
-    inputs: ReplyOperationInputRow
+class ReplyModelDispatch:
+    instructions: str = field(repr=False)
+    facts: list[str] = field(repr=False)
+    language: str | None
     prompt: str = field(repr=False)
 
 
 class PostgresReplyWorker(PostgresStore):
-    async def claim(self, actor: int, bot: int) -> ReplyClaim | None:
+    async def claim_next_operation(self, actor: int, bot: int) -> ReplyClaim | None:
         async with self._session.begin() as session:
             now = await database_now(session)
             operation = await session.scalar(
@@ -92,11 +94,13 @@ class PostgresReplyWorker(PostgresStore):
             if operation is None:
                 return None
             if (operation.actor_id, operation.bot_id) != (actor, bot):
-                await settle(session, operation, now, "revoked")
+                await _settle_reply_operation(session, operation, now, "revoked")
             elif operation.model_dispatched_at is not None:
-                await settle(session, operation, now, "failed", "generation_unverified")
+                await _settle_reply_operation(
+                    session, operation, now, "failed", "generation_unverified"
+                )
             elif operation.eligible_until <= now:
-                await settle(session, operation, now, "expired")
+                await _settle_reply_operation(session, operation, now, "expired")
             else:
                 operation.state = "claimed"
                 operation.claim_token = uuid4()
@@ -105,102 +109,118 @@ class PostgresReplyWorker(PostgresStore):
             return None
 
     @staticmethod
-    async def _check(
+    async def _lock_authorized_claim(
         session: AsyncSession, claim: ReplyClaim
     ) -> tuple[ReplyOperationRow | None, datetime]:
-        row = await session.get(ReplyOperationRow, claim.id)
-        if row is None:
+        operation = await session.get(ReplyOperationRow, claim.id)
+        if operation is None:
             return None, await database_now(session)
-        valid = await locked_source(session, row, row.uidvalidity) is not None
-        if valid and row.kind != "discover":
+        valid = (
+            await locked_source(session, operation, operation.uidvalidity) is not None
+        )
+        if valid and operation.kind != "discover":
             valid = (
-                row.reply_ai_grant_id is not None
-                and await active_grant(session, row, row.reply_ai_grant_id) is not None
+                operation.reply_ai_grant_id is not None
+                and await active_grant(session, operation, operation.reply_ai_grant_id)
+                is not None
             )
-        await session.refresh(row, with_for_update=True)
+        await session.refresh(operation, with_for_update=True)
         now = await database_now(session)
         if (
-            row.state != "claimed"
-            or row.claim_token != claim.token
-            or not row.lease_until
-            or row.lease_until <= now
+            operation.state != "claimed"
+            or operation.claim_token != claim.token
+            or not operation.lease_until
+            or operation.lease_until <= now
         ):
             return None, now
         if not valid:
-            await settle(session, row, now, "revoked")
+            await _settle_reply_operation(session, operation, now, "revoked")
             return None, now
-        if row.eligible_until <= now:
-            await settle(session, row, now, "expired")
+        if operation.eligible_until <= now:
+            await _settle_reply_operation(session, operation, now, "expired")
             return None, now
-        return row, now
+        return operation, now
 
-    async def prepare(
+    async def authorize_source_read(
         self, claim: ReplyClaim, cipher: CredentialCipher
-    ) -> ReadInput | None:
+    ) -> ReplySourceAccess | None:
         async with self._session.begin() as session:
-            row, _ = await self._check(session, claim)
-            if row is None:
+            operation, _ = await self._lock_authorized_claim(session, claim)
+            if operation is None:
                 return None
-            account = await session.get(EmailAccountRow, row.account_id)
+            account = await session.get(EmailAccountRow, operation.account_id)
             if account is None:
                 return None
             password = await read_password(
                 session, cipher, Binding("imap", account.id, account.host, account.port)
             )
-            return ReadInput(
+            return ReplySourceAccess(
                 Endpoint(account.host, account.port, account.login),
                 password,
-                row.uidvalidity,
-                row.uid,
+                operation.uidvalidity,
+                operation.uid,
             )
 
-    async def dispatch(self, claim: ReplyClaim) -> DispatchInput | None:
+    async def record_model_dispatch(
+        self, claim: ReplyClaim
+    ) -> ReplyModelDispatch | None:
         async with self._session.begin() as session:
-            row, now = await self._check(session, claim)
+            operation, now = await self._lock_authorized_claim(session, claim)
             if (
-                row is None
-                or row.kind == "discover"
-                or row.model_dispatched_at is not None
+                operation is None
+                or operation.kind == "discover"
+                or operation.model_dispatched_at is not None
             ):
                 return None
-            inputs = await session.get(ReplyOperationInputRow, row.id)
-            if inputs is None:
-                await settle(session, row, now, "failed", "generation_unavailable")
+            reply_inputs = await session.get(ReplyOperationInputRow, operation.id)
+            if reply_inputs is None:
+                await _settle_reply_operation(
+                    session, operation, now, "failed", "generation_unavailable"
+                )
                 return None
-            prompt = await selected_prompt(session, "reply", row.prompt_version_id)
+            prompt = await selected_prompt(
+                session, "reply", operation.prompt_version_id
+            )
             if prompt is None:
-                await settle(session, row, now, "failed", "generation_unavailable")
+                await _settle_reply_operation(
+                    session, operation, now, "failed", "generation_unavailable"
+                )
                 return None
-            row.prompt_version_id = prompt.id
-            row.model_dispatched_at = now
-            return DispatchInput(inputs, prompt.instructions)
+            operation.prompt_version_id = prompt.id
+            operation.model_dispatched_at = now
+            return ReplyModelDispatch(
+                instructions=reply_inputs.instructions,
+                facts=reply_inputs.facts,
+                language=reply_inputs.language,
+                prompt=prompt.instructions,
+            )
 
-    async def fail(
+    async def record_failure(
         self,
         claim: ReplyClaim,
         reason: str,
         observation: ModelObservation | None = None,
     ) -> None:
         async with self._session.begin() as session:
-            row, now = await self._check(session, claim)
-            if row is not None:
-                await settle(
-                    session, row, now, "failed", reason, observation=observation
+            operation, now = await self._lock_authorized_claim(session, claim)
+            if operation is not None:
+                await _settle_reply_operation(
+                    session, operation, now, "failed", reason, observation=observation
                 )
 
-    async def publish_recent(
+    async def publish_recent_references(
         self, claim: ReplyClaim, namespace: int, messages: list[RecentMessage]
     ) -> None:
         async with self._session.begin() as session:
-            row, now = await self._check(session, claim)
-            if row is None or row.kind != "discover":
+            operation, now = await self._lock_authorized_claim(session, claim)
+            if operation is None or operation.kind != "discover":
                 return
             for message in messages:
                 session.add(
                     ReplyReferenceRow(
-                        **source_columns(row),
+                        **source_columns(operation),
                         id=uuid4(),
-                        operation_id=row.id,
+                        operation_id=operation.id,
                         uidvalidity=namespace,
                         uid=message.uid,
                         subject=message.subject,
@@ -208,9 +228,9 @@ class PostgresReplyWorker(PostgresStore):
                         expires_at=now + timedelta(hours=24),
                     )
                 )
-            await settle(session, row, now, "completed")
+            await _settle_reply_operation(session, operation, now, "completed")
 
-    async def publish_draft(
+    async def publish_generated_draft(
         self,
         claim: ReplyClaim,
         body: str,
@@ -220,22 +240,22 @@ class PostgresReplyWorker(PostgresStore):
         observation: ModelObservation | None = None,
     ) -> None:
         async with self._session.begin() as session:
-            row, now = await self._check(session, claim)
-            if row is None or row.model_dispatched_at is None:
+            operation, now = await self._lock_authorized_claim(session, claim)
+            if operation is None or operation.model_dispatched_at is None:
                 return
-            if row.kind == "regenerate":
+            if operation.kind == "regenerate":
                 draft = await session.get(
-                    ReplyDraftRow, row.draft_id, with_for_update=True
+                    ReplyDraftRow, operation.draft_id, with_for_update=True
                 )
                 if (
                     draft is None
                     or draft.state != "open"
-                    or draft.revision != row.draft_revision
+                    or draft.revision != operation.draft_revision
                     or draft.expires_at <= now
                 ):
-                    await settle(
+                    await _settle_reply_operation(
                         session,
-                        row,
+                        operation,
                         now,
                         "failed",
                         "draft_changed",
@@ -246,13 +266,14 @@ class PostgresReplyWorker(PostgresStore):
                 existing = await session.scalar(
                     select(ReplyDraftRow)
                     .where(
-                        ReplyDraftRow.account_id == row.account_id,
-                        ReplyDraftRow.account_generation == row.account_generation,
-                        ReplyDraftRow.actor_id == row.actor_id,
-                        ReplyDraftRow.chat_id == row.chat_id,
-                        ReplyDraftRow.bot_id == row.bot_id,
-                        ReplyDraftRow.uidvalidity == row.uidvalidity,
-                        ReplyDraftRow.uid == row.uid,
+                        ReplyDraftRow.account_id == operation.account_id,
+                        ReplyDraftRow.account_generation
+                        == operation.account_generation,
+                        ReplyDraftRow.actor_id == operation.actor_id,
+                        ReplyDraftRow.chat_id == operation.chat_id,
+                        ReplyDraftRow.bot_id == operation.bot_id,
+                        ReplyDraftRow.uidvalidity == operation.uidvalidity,
+                        ReplyDraftRow.uid == operation.uid,
                         ReplyDraftRow.state == "open",
                     )
                     .with_for_update()
@@ -260,12 +281,16 @@ class PostgresReplyWorker(PostgresStore):
                 if existing is not None:
                     if (
                         existing.expires_at > now
-                        and existing.reply_ai_grant_id == row.reply_ai_grant_id
+                        and existing.reply_ai_grant_id == operation.reply_ai_grant_id
                     ):
-                        row.draft_id = existing.id
-                        row.result_draft_revision = existing.revision
-                        await settle(
-                            session, row, now, "completed", observation=observation
+                        operation.draft_id = existing.id
+                        operation.result_draft_revision = existing.revision
+                        await _settle_reply_operation(
+                            session,
+                            operation,
+                            now,
+                            "completed",
+                            observation=observation,
                         )
                         return
                     existing.state = "expired"
@@ -279,24 +304,24 @@ class PostgresReplyWorker(PostgresStore):
                     )
                     await session.flush()
                 draft = ReplyDraftRow(
-                    **source_columns(row),
+                    **source_columns(operation),
                     id=uuid4(),
                     revision=0,
                     state="open",
                     created_at=now,
-                    uidvalidity=row.uidvalidity,
-                    uid=row.uid,
-                    reply_ai_grant_id=row.reply_ai_grant_id,
+                    uidvalidity=operation.uidvalidity,
+                    uid=operation.uid,
+                    reply_ai_grant_id=operation.reply_ai_grant_id,
                 )
                 session.add(draft)
-            if row.kind == "regenerate":
+            if operation.kind == "regenerate":
                 await clear_feedback_comment(session, draft.id, draft.revision)
             draft.revision += 1
             draft.updated_at = now
             draft.expires_at = now + timedelta(days=7)
             draft.safe_reason = None if envelope else "reply_metadata_invalid"
-            row.draft_id = draft.id
-            row.result_draft_revision = draft.revision
+            operation.draft_id = draft.id
+            operation.result_draft_revision = draft.revision
             await session.flush()
             payload = await session.get(ReplyDraftPayloadRow, draft.id)
             if payload is None:
@@ -308,9 +333,11 @@ class PostgresReplyWorker(PostgresStore):
             payload.subject = envelope.subject if envelope else None
             payload.in_reply_to = envelope.thread.parent if envelope else None
             payload.references = list(envelope.thread.references) if envelope else None
-            await settle(session, row, now, "completed", observation=observation)
+            await _settle_reply_operation(
+                session, operation, now, "completed", observation=observation
+            )
 
-    async def maintain(self) -> None:
+    async def expire_reply_data(self) -> None:
         async with self._session.begin() as session:
             now = await database_now(session)
             operations = (
@@ -327,18 +354,20 @@ class PostgresReplyWorker(PostgresStore):
             ).all()
             for operation in operations:
                 if operation.model_dispatched_at is None:
-                    await settle(session, operation, now, "expired")
+                    await _settle_reply_operation(session, operation, now, "expired")
                 else:
-                    await settle(
+                    await _settle_reply_operation(
                         session, operation, now, "failed", "generation_unverified"
                     )
-            expired = (
+            expired_reference_ids = (
                 select(ReplyReferenceRow.id)
                 .where(ReplyReferenceRow.expires_at <= now)
                 .limit(100)
             )
             await session.execute(
-                delete(ReplyReferenceRow).where(ReplyReferenceRow.id.in_(expired))
+                delete(ReplyReferenceRow).where(
+                    ReplyReferenceRow.id.in_(expired_reference_ids)
+                )
             )
             drafts = (
                 await session.scalars(

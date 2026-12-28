@@ -15,6 +15,7 @@ from eshopi_agent.bot.email_reply_repository import PostgresReplyRequests
 from eshopi_agent.bot.task_confirmation import Origin
 from eshopi_agent.bot.task_repository import PostgresTaskStore
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.persistence.email.reply_execution import PostgresReplyWorker
 from eshopi_agent.shared.conversational_replies import ConversationViewRow
 from eshopi_agent.shared.email_reply import (
     DraftFeedbackRow,
@@ -24,7 +25,6 @@ from eshopi_agent.shared.email_reply import (
 )
 from eshopi_agent.shared.tasks import Definition, Frequency, ReminderScope, Schedule
 from eshopi_agent.worker.email_imap import RecentMessage
-from eshopi_agent.worker.email_reply_repository import PostgresReplyWorker
 from tests.fixtures.credential_store import restricted_roles, scoped_store
 from tests.fixtures.email_monitoring import isolated_database
 from tests.fixtures.outbound_email import configured_queue
@@ -78,9 +78,9 @@ def test_feedback_is_revision_bound_idempotent_and_scrubbed() -> None:
                     )
 
                 await requests.request(origin(), "discover", alias)
-                lookup = await worker.claim(SCOPE.actor, SCOPE.bot)
+                lookup = await worker.claim_next_operation(SCOPE.actor, SCOPE.bot)
                 assert lookup is not None
-                await worker.publish_recent(
+                await worker.publish_recent_references(
                     lookup, 7, [RecentMessage(42, datetime.now(UTC), "Question")]
                 )
                 async with requests._session() as session:
@@ -89,10 +89,10 @@ def test_feedback_is_revision_bound_idempotent_and_scrubbed() -> None:
 
                 async def new_draft() -> UUID:
                     request = await requests.request(origin(), "draft", reference)
-                    work = await worker.claim(SCOPE.actor, SCOPE.bot)
+                    work = await worker.claim_next_operation(SCOPE.actor, SCOPE.bot)
                     assert work is not None and work.id == request.operation_id
-                    assert await worker.dispatch(work) is not None
-                    await worker.publish_draft(
+                    assert await worker.record_model_dispatch(work) is not None
+                    await worker.publish_generated_draft(
                         work, "Thank you for your message.", None
                     )
                     async with worker._session() as session:
@@ -258,7 +258,7 @@ def test_feedback_is_revision_bound_idempotent_and_scrubbed() -> None:
                     == "unavailable"
                 )
                 expire(replacement)
-                await worker.maintain()
+                await worker.expire_reply_data()
                 assert connection.execute(
                     select(DraftFeedbackRow.rating, DraftFeedbackRow.comment).where(
                         DraftFeedbackRow.draft_id == replacement

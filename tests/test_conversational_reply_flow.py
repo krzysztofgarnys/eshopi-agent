@@ -24,6 +24,7 @@ from eshopi_agent.bot.task_confirmation import Confirmation, Origin, PreviewRepl
 from eshopi_agent.bot.task_management import TaskManagement, TaskReply
 from eshopi_agent.bot.task_repository import PostgresTaskStore
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.persistence.email.reply_execution import PostgresReplyWorker
 from eshopi_agent.shared.conversational_replies import ResultNotificationRow
 from eshopi_agent.shared.email_reply import (
     DraftFeedbackRow,
@@ -34,7 +35,6 @@ from eshopi_agent.shared.outbound_email import ApprovedEmail, EmailState
 from eshopi_agent.shared.tasks import Definition, Frequency, ReminderScope, Schedule
 from eshopi_agent.worker import email_reply_service
 from eshopi_agent.worker.email_imap import MailContent, RecentMessage, reply_envelope
-from eshopi_agent.worker.email_reply_repository import PostgresReplyWorker
 from eshopi_agent.worker.openai_email_reply import (
     PHRASES,
     Language,
@@ -129,9 +129,9 @@ def test_private_reply_flow_has_automatic_results_and_revision_bound_controls(
                 assert (
                     "list here" in (await say(f"Show me recent email in {alias}")).text
                 )
-                lookup = await worker.claim(SCOPE.actor, SCOPE.bot)
+                lookup = await worker.claim_next_operation(SCOPE.actor, SCOPE.bot)
                 assert lookup is not None
-                await worker.publish_recent(
+                await worker.publish_recent_references(
                     lookup, 7, [RecentMessage(42, datetime.now(UTC), "Question")]
                 )
                 assert await deliver_one(notifications, SCOPE.actor, SCOPE.bot, post)
@@ -143,17 +143,17 @@ def test_private_reply_flow_has_automatic_results_and_revision_bound_controls(
                     "opublikuję"
                     in (await say("Odpisz na pierwszy e-mail", 1001)).text.lower()
                 )
-                draft_claim = await worker.claim(SCOPE.actor, SCOPE.bot)
+                draft_claim = await worker.claim_next_operation(SCOPE.actor, SCOPE.bot)
                 assert (
                     draft_claim is not None
-                    and await worker.dispatch(draft_claim) is not None
+                    and await worker.record_model_dispatch(draft_claim) is not None
                 )
                 envelope = reply_envelope(
                     b"From: buyer@example.test\r\nMessage-ID: <parent@example.test>\r\n\r\n",
                     "Question",
                 )
                 assert envelope is not None
-                await worker.publish_draft(
+                await worker.publish_generated_draft(
                     draft_claim,
                     "Hello.\n\nPlease share your order number.",
                     envelope,
@@ -500,7 +500,7 @@ def test_private_reply_flow_has_automatic_results_and_revision_bound_controls(
                     assert list(states) == ["delivered"] * 5
 
                 await say("Reply to the first email", 1001)
-                revoked = await worker.claim(SCOPE.actor, SCOPE.bot)
+                revoked = await worker.claim_next_operation(SCOPE.actor, SCOPE.bot)
                 assert revoked is not None
                 revoke_grant = await requests.policy_target(SCOPE, alias, False)
                 assert revoke_grant is not None
@@ -510,16 +510,16 @@ def test_private_reply_flow_has_automatic_results_and_revision_bound_controls(
                     )
                     == "Mailbox AI reply authorization revoked."
                 )
-                assert await worker.prepare(revoked, cipher) is None
+                assert await worker.authorize_source_read(revoked, cipher) is None
                 assert await deliver_one(notifications, SCOPE.actor, SCOPE.bot, post)
                 assert "unavailable" in posts[-1].text
                 assert alias not in posts[-1].text
                 assert not posts[-1].buttons
 
                 await say(f"Show me recent email in {alias}")
-                unverified = await worker.claim(SCOPE.actor, SCOPE.bot)
+                unverified = await worker.claim_next_operation(SCOPE.actor, SCOPE.bot)
                 assert unverified is not None
-                await worker.publish_recent(unverified, 7, [])
+                await worker.publish_recent_references(unverified, 7, [])
                 attempts = 0
 
                 async def timed_out(scope: Scope, result: Presentation) -> int:

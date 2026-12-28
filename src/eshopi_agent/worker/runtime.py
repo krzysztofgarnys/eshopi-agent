@@ -16,6 +16,7 @@ from sqlalchemy.engine import URL
 from sqlalchemy.exc import SQLAlchemyError
 from telegram import Bot
 
+from eshopi_agent.persistence.email.reply_execution import PostgresReplyWorker
 from eshopi_agent.shared.database import database_url
 from eshopi_agent.shared.email_reply import REPLY_ENABLED
 from eshopi_agent.shared.tasks import (
@@ -32,7 +33,6 @@ from eshopi_agent.worker.credential_crypto import (
 )
 from eshopi_agent.worker.email_classification import classification_preparation
 from eshopi_agent.worker.email_monitor import email_handler, email_preparation
-from eshopi_agent.worker.email_reply_repository import PostgresReplyWorker
 from eshopi_agent.worker.email_reply_service import EmailReplyService
 from eshopi_agent.worker.execution import (
     Claim,
@@ -223,7 +223,7 @@ async def run(settings: WorkerSettings) -> None:
             async def maintain() -> None:
                 await store.maintain_classifications()
                 try:
-                    await reply_store.maintain()
+                    await reply_store.expire_reply_data()
                 except SQLAlchemyError:
                     raise StoreUnavailable from None
 
