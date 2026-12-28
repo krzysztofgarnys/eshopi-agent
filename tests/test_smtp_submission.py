@@ -11,14 +11,14 @@ from uuid import uuid4
 
 import pytest
 
-from eshopi_agent.shared.outbound_email import MessageContent
-from eshopi_agent.worker import smtp_transport
-from eshopi_agent.worker.smtp_transport import (
+from eshopi_agent.integrations import smtp as smtp_transport
+from eshopi_agent.integrations.smtp import (
     SmtpFailure,
     mime_message,
     prepare_envelope,
     submit_data,
 )
+from eshopi_agent.shared.outbound_email import MessageContent
 
 
 def test_rejected_recipient_cannot_reach_data() -> None:
@@ -125,6 +125,6 @@ def test_quit_failure_keeps_positive_final_reply(
     }
     incoming = io.BytesIO(json.dumps(request).encode() + b"\ndata\n")
     monkeypatch.setattr(sys, "stdin", MagicMock(buffer=incoming))
-    assert smtp_transport._child_main() == 0
+    assert smtp_transport.run_smtp_child() == 0
     assert capsys.readouterr().out.splitlines() == ["ready", "accepted"]
     client.quit.assert_called_once()

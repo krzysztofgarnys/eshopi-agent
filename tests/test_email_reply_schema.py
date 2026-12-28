@@ -3,8 +3,8 @@ from sqlalchemy import inspect, text
 
 from alembic import command
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.persistence.email.outbound_execution import PostgresOutboundWorker
 from eshopi_agent.shared.outbound_email import EmailState
-from eshopi_agent.worker.outbound_email_repository import PostgresOutboundWorker
 from tests.fixtures.credential_store import scoped_store
 from tests.fixtures.email_monitoring import isolated_database
 from tests.fixtures.outbound_email import configured_queue

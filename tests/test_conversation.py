@@ -8,7 +8,7 @@ import pytest
 
 from eshopi_agent.bot import conversation as conversation_module
 from eshopi_agent.bot.conversation import FALLBACK, Conversation, LLMSettings
-from eshopi_agent.bot.llm import (
+from eshopi_agent.shared.text_generation import (
     GenerationFailure,
     GenerationRequest,
     TextGenerator,

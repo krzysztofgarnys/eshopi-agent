@@ -3,8 +3,8 @@ from getpass import GetPassWarning
 
 import pytest
 
+from eshopi_agent.shared.email_accounts import AccountConfig
 from eshopi_agent.worker import email_accounts
-from eshopi_agent.worker.email_accounts import AccountConfig
 
 
 def test_normalized_endpoint_and_exact_login() -> None:

@@ -5,12 +5,16 @@ import pytest
 from sqlalchemy import select, update
 from sqlalchemy.engine import URL
 
-from eshopi_agent.bot.task_repository import PostgresTaskStore
-from eshopi_agent.shared.rows import (
+from eshopi_agent.integrations.imap import MailboxSnapshot
+from eshopi_agent.persistence.email.monitoring import EmailNotice
+from eshopi_agent.persistence.email.monitoring_models import (
     EmailClassificationRow,
     MailboxSyncRow,
-    OccurrenceRow,
 )
+from eshopi_agent.persistence.tasks.models import OccurrenceRow
+from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
+from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
+from eshopi_agent.shared.classification import Category, Reason, Result
 from eshopi_agent.shared.tasks import (
     Frequency,
     OutcomeKind,
@@ -19,11 +23,8 @@ from eshopi_agent.shared.tasks import (
     Task,
 )
 from eshopi_agent.worker.credential_crypto import CredentialCipher
-from eshopi_agent.worker.email_classification import Category, Reason, Result, Work
-from eshopi_agent.worker.email_imap import MailboxSnapshot
-from eshopi_agent.worker.email_repository import EmailNotice
+from eshopi_agent.worker.email_classification import Work
 from eshopi_agent.worker.execution import DeliveryResult, ResultKind
-from eshopi_agent.worker.repository import PostgresScheduledStore
 from tests.fixtures.credential_store import TEST_KEY
 from tests.test_email_monitor_repository import due, provision_monitor
 from tests.test_scheduled_repository import identity, run
@@ -80,9 +81,9 @@ def test_pending_work_resumes_and_cursor_never_skips_unqueued_uids(
                 read,
                 MailboxSnapshot(7, 298, (43, 62, 65, 92, 181, 275, 291)),
             )
-            work = await worker.classification_work(claim, who)
+            work = await worker.load_classification_work(claim, who)
             assert work is not None and work.uid == 43
-            assert await worker.begin_classification(claim, who, work)
+            assert await worker.record_classification_dispatch(claim, who, work)
             if crash_after_intent:
                 async with worker._session.begin() as session:
                     await session.execute(
@@ -93,7 +94,7 @@ def test_pending_work_resumes_and_cursor_never_skips_unqueued_uids(
                         )
                     )
             else:
-                await worker.finish_classification(
+                await worker.persist_classification_result(
                     claim, who, work, Result(Category.SPAM), submitted=True
                 )
                 # Equivalent to the worker returning early when its processing deadline expires.
@@ -133,7 +134,9 @@ def test_pending_work_resumes_and_cursor_never_skips_unqueued_uids(
                     resumed is not None and resumed.occurrence_id == claim.occurrence_id
                 )
                 assert resumed.token != claim.token
-                next_work: Work | None = await restart.classification_work(resumed, who)
+                next_work: Work | None = await restart.load_classification_work(
+                    resumed, who
+                )
                 assert next_work is not None and next_work.uid == 62
                 if crash_after_intent:
                     async with restart._session() as session:
@@ -141,17 +144,21 @@ def test_pending_work_resumes_and_cursor_never_skips_unqueued_uids(
                             EmailClassificationRow, (task, email.id, 7, 43)
                         )
                         assert prior is not None and prior.reason == Reason.UNCERTAIN
-                assert not await restart.begin_classification(claim, who, work)
+                assert not await restart.record_classification_dispatch(
+                    claim, who, work
+                )
                 for category, summary in (
                     (Category.IMPORTANT, "A vendor reports a short delay."),
                     (Category.RESPONSE, "A buyer asks about the revised date."),
                     (Category.INFORMATIONAL, None),
                     (Category.SPAM, None),
                 ):
-                    item = await restart.classification_work(resumed, who)
+                    item = await restart.load_classification_work(resumed, who)
                     assert item is not None
-                    assert await restart.begin_classification(resumed, who, item)
-                    await restart.finish_classification(
+                    assert await restart.record_classification_dispatch(
+                        resumed, who, item
+                    )
+                    await restart.persist_classification_result(
                         resumed, who, item, Result(category, summary), submitted=True
                     )
                 if crash_after_intent:
@@ -185,7 +192,7 @@ def test_pending_work_resumes_and_cursor_never_skips_unqueued_uids(
                 await restart.finish_email_read(
                     following, who, next_read, MailboxSnapshot(7, 298, (275, 291))
                 )
-                next_item = await restart.classification_work(following, who)
+                next_item = await restart.load_classification_work(following, who)
                 assert next_item is not None and next_item.uid == 275
 
                 selected = await bot.resolve(who.actor, task)
@@ -194,7 +201,9 @@ def test_pending_work_resumes_and_cursor_never_skips_unqueued_uids(
                     who.actor, uuid4().hex, task, selected.grant_id, False, scope
                 )
                 assert result.kind == OutcomeKind.UPDATED
-                assert not await restart.begin_classification(following, who, next_item)
+                assert not await restart.record_classification_dispatch(
+                    following, who, next_item
+                )
                 await restart.maintain_classifications()
                 async with restart._session() as session:
                     canceled = await session.get(
@@ -239,7 +248,7 @@ def test_pending_count_only_batch_blocks_activation(url: URL) -> None:
                 assert read is not None
                 await worker.finish_email_read(claim, who, read, snapshot)
             assert claim is not None
-            assert await worker.classification_work(claim, who) is None
+            assert await worker.load_classification_work(claim, who) is None
             blocked = await bot.set_classification(
                 who.actor, uuid4().hex, task, target.grant_id, True, scope
             )

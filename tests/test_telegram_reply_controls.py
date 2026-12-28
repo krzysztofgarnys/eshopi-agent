@@ -9,7 +9,6 @@ from telegram.error import BadRequest
 
 from eshopi_agent.bot import runtime
 from eshopi_agent.bot.conversation import Conversation, LLMSettings
-from eshopi_agent.bot.conversation_context_repository import Presentation
 from eshopi_agent.bot.conversational_email_replies import (
     FEEDBACK_COMMENT_PROMPT,
     ConversationalReplies,
@@ -18,6 +17,7 @@ from eshopi_agent.bot.runtime import TaskMode, handle_update
 from eshopi_agent.bot.task_confirmation import Confirmation
 from eshopi_agent.bot.task_management import TaskManagement
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.shared.conversation_views import Presentation
 
 
 def test_callback_uses_clicker_identity_and_does_not_confirm() -> None:

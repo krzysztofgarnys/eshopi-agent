@@ -14,15 +14,27 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from eshopi_agent.bot.task_repository import PostgresTaskStore
-from eshopi_agent.shared.rows import (
-    AttemptRow,
+from eshopi_agent.integrations.imap import (
+    Endpoint,
+    FailureKind,
+    ImapFailure,
+    MailboxSnapshot,
+    ReadCursor,
+)
+from eshopi_agent.persistence.email.accounts import PostgresEmailAccounts
+from eshopi_agent.persistence.email.monitoring_models import (
     MailBatchRow,
     MailboxSyncRow,
-    OccurrenceRow,
     RecoveryEpisodeRow,
+)
+from eshopi_agent.persistence.tasks.attempt_models import AttemptRow
+from eshopi_agent.persistence.tasks.models import (
+    OccurrenceRow,
     TaskRow,
 )
+from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
+from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
+from eshopi_agent.shared.email_accounts import AccountConfig
 from eshopi_agent.shared.tasks import (
     EMAIL_MONITOR,
     Change,
@@ -35,14 +47,6 @@ from eshopi_agent.shared.tasks import (
     StoreUnavailable,
 )
 from eshopi_agent.worker.credential_crypto import CredentialCipher
-from eshopi_agent.worker.email_accounts import AccountConfig, PostgresEmailAccounts
-from eshopi_agent.worker.email_imap import (
-    Endpoint,
-    FailureKind,
-    ImapFailure,
-    MailboxSnapshot,
-    ReadCursor,
-)
 from eshopi_agent.worker.email_monitor import email_handler, email_preparation
 from eshopi_agent.worker.execution import (
     DeliveryResult,
@@ -51,7 +55,6 @@ from eshopi_agent.worker.execution import (
     WorkerIdentity,
     execute_one,
 )
-from eshopi_agent.worker.repository import PostgresScheduledStore
 from tests.fixtures.credential_store import TEST_KEY, scoped_store
 from tests.test_scheduled_repository import identity, key, run
 from tests.test_scheduled_repository import url as url
@@ -172,6 +175,9 @@ def test_baseline_and_atomic_batch_survive_a_worker_restart(
                         unchanged is not None and unchanged.cursor.scanned_through == 3
                     )
                     await first.finish_email_read(claim, who, unchanged, snapshot)
+                await first.finish_email_read(
+                    claim, who, read, MailboxSnapshot(7, 6, (6,))
+                )
                 await session.execute(
                     update(OccurrenceRow)
                     .where(OccurrenceRow.id == claim.occurrence_id)
@@ -189,6 +195,10 @@ def test_baseline_and_atomic_batch_survive_a_worker_restart(
                 )
                 stored = await session.get(MailboxSyncRow, task)
                 batch = await session.get(MailBatchRow, dispatch.batch_id)
+                batch_ids = await session.scalars(
+                    select(MailBatchRow.id).where(MailBatchRow.task_id == task)
+                )
+                assert batch_ids.all() == [dispatch.batch_id]
                 assert stored is not None and stored.scanned_through == 5
                 assert batch is not None and (
                     batch.status,

@@ -2,8 +2,8 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from eshopi_agent.worker import email_imap
-from eshopi_agent.worker.email_imap import reply_envelope
+from eshopi_agent.integrations import imap as email_imap
+from eshopi_agent.integrations.imap import reply_envelope
 
 
 def test_reply_envelope_uses_one_reply_to_and_validated_parent_chain() -> None:

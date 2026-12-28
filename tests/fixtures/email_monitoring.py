@@ -10,7 +10,7 @@ from sqlalchemy.engine import URL, Connection
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from alembic import command
-from eshopi_agent.shared.database import database_url
+from eshopi_agent.persistence.database import database_url
 
 SHOP = "shop.example.test"
 SUPPORT = "support.example.test"

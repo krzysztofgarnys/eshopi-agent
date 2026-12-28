@@ -8,10 +8,11 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from time import monotonic
 from typing import Literal
-from uuid import UUID
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from eshopi_agent.integrations.openai_classification import OpenAIEmailClassifier
+from eshopi_agent.integrations.openai_reply import JudgeVerdicts, OpenAIEmailReply
 from eshopi_agent.prompt_eval_cases import (
     DATASETS,
     JUDGE,
@@ -22,30 +23,23 @@ from eshopi_agent.prompt_eval_cases import (
     ReplyCase,
     verify_definitions,
 )
+from eshopi_agent.prompt_types import EvaluationReport
+from eshopi_agent.shared.classification import ModelOutput, Reason, Result
 from eshopi_agent.shared.email_execution import (
     EvaluationUnavailable,
     ProviderResult,
     safe_model_id,
 )
+from eshopi_agent.shared.email_message import MailContent
 from eshopi_agent.shared.outbound_email import safe_content
-from eshopi_agent.shared.prompt_versions import EvaluationRunRow, PromptStore
+from eshopi_agent.shared.reply_rendering import PHRASES
 from eshopi_agent.worker.email_classification import (
     REQUEST_SECONDS,
-    ModelOutput,
-    Reason,
-    Result,
     has_sensitive_content,
     minimize,
     validate,
 )
-from eshopi_agent.worker.email_imap import MailContent
 from eshopi_agent.worker.email_reply_service import safe_reply_input
-from eshopi_agent.worker.openai_email_classification import OpenAIEmailClassifier
-from eshopi_agent.worker.openai_email_reply import (
-    PHRASES,
-    JudgeVerdicts,
-    OpenAIEmailReply,
-)
 
 MAX_CALLS = 48
 RUN_SECONDS = 300.0
@@ -326,12 +320,9 @@ def complete(results: list[CaseResult]) -> bool:
     return bool(results) and all(case.outcome != "unevaluated" for case in results)
 
 
-async def finish_evaluation(
-    store: PromptStore,
-    run_id: UUID,
-    dataset: Dataset,
-    operation: Awaitable[list[CaseResult]],
-) -> bool:
+async def collect_evaluation_results(
+    dataset: Dataset, operation: Awaitable[list[CaseResult]]
+) -> tuple[list[dict[str, object]], bool]:
     try:
         cases = await operation
     except (ValueError, RuntimeError):
@@ -342,13 +333,10 @@ async def finish_evaluation(
             for case in dataset.cases
         ]
     finished = complete(cases)
-    await store.finish_run(
-        run_id, [case.model_dump(mode="json") for case in cases], finished
-    )
-    return finished
+    return [case.model_dump(mode="json") for case in cases], finished
 
 
-def read_results(run: EvaluationRunRow) -> dict[str, CaseResult]:
+def read_results(run: EvaluationReport) -> dict[str, CaseResult]:
     results = [CaseResult.model_validate(row) for row in run.results]
     return (
         {case.case_id: case for case in results}
@@ -358,7 +346,7 @@ def read_results(run: EvaluationRunRow) -> dict[str, CaseResult]:
 
 
 def compare(
-    baseline: EvaluationRunRow, candidate: EvaluationRunRow
+    baseline: EvaluationReport, candidate: EvaluationReport
 ) -> dict[str, object]:
     try:
         left, right = read_results(baseline), read_results(candidate)
@@ -461,7 +449,7 @@ def compare(
     }
 
 
-def report_covers(run: EvaluationRunRow, dataset: Dataset) -> bool:
+def report_covers(run: EvaluationReport, dataset: Dataset) -> bool:
     try:
         results = read_results(run)
     except ValidationError:

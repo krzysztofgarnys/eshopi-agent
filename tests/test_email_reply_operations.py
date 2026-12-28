@@ -7,26 +7,37 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import select, update
 
-from eshopi_agent.bot.conversation_context_repository import (
-    PostgresConversationContext,
-    Target,
-    View,
-)
 from eshopi_agent.bot.email_reply_commands import ReplyCommands
-from eshopi_agent.bot.email_reply_repository import NO_MATCH, PostgresReplyRequests
+from eshopi_agent.bot.reply_messages import (
+    NO_MATCH,
+    render_reply_request,
+    render_reply_request_status,
+)
 from eshopi_agent.bot.task_confirmation import Origin, PreviewReply
 from eshopi_agent.bot.task_management import BAD_CONFIRMATION, TaskManagement
-from eshopi_agent.bot.task_repository import PostgresTaskStore
 from eshopi_agent.bot.tools import Scope
-from eshopi_agent.shared.email_execution import ModelObservation
-from eshopi_agent.shared.email_reply import (
+from eshopi_agent.integrations.imap import RecentMessage, reply_envelope
+from eshopi_agent.integrations.openai_reply import INSTRUCTIONS
+from eshopi_agent.integrations.smtp import mime_message
+from eshopi_agent.persistence.conversation.context import PostgresConversationContext
+from eshopi_agent.persistence.email.outbound_execution import PostgresOutboundWorker
+from eshopi_agent.persistence.email.outbound_models import (
+    OutboundAttemptRow,
+    OutboundJobRow,
+)
+from eshopi_agent.persistence.email.reply_execution import PostgresReplyWorker
+from eshopi_agent.persistence.email.reply_models import (
     DraftFeedbackRow,
     ReplyDraftPayloadRow,
     ReplyDraftRow,
+    ReplyOperationInputRow,
     ReplyOperationRow,
 )
+from eshopi_agent.persistence.email.reply_store import PostgresReplyRequests
+from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
+from eshopi_agent.shared.conversation_views import Target, View
+from eshopi_agent.shared.email_execution import ModelObservation
 from eshopi_agent.shared.outbound_email import EmailState
-from eshopi_agent.shared.rows import OutboundAttemptRow, OutboundJobRow
 from eshopi_agent.shared.tasks import (
     Definition,
     Frequency,
@@ -34,11 +45,6 @@ from eshopi_agent.shared.tasks import (
     ReminderScope,
     Schedule,
 )
-from eshopi_agent.worker.email_imap import RecentMessage, reply_envelope
-from eshopi_agent.worker.email_reply_repository import PostgresReplyWorker
-from eshopi_agent.worker.openai_email_reply import INSTRUCTIONS
-from eshopi_agent.worker.outbound_email_repository import PostgresOutboundWorker
-from eshopi_agent.worker.smtp_transport import mime_message
 from tests.fixtures.credential_store import restricted_roles, scoped_store
 from tests.fixtures.email_monitoring import isolated_database
 from tests.fixtures.outbound_email import configured_queue
@@ -121,17 +127,22 @@ def test_user_requested_reply_lifecycle_and_revocation() -> None:
                     ).text
 
                 discovery = UUID((await ask("List recent email in outbox")).split()[-1])
-                lookup = await worker.claim(SCOPE.actor, SCOPE.bot)
+                lookup = await worker.claim_next_operation(SCOPE.actor, SCOPE.bot)
                 assert lookup is not None and lookup.id == discovery
-                assert await worker.prepare(lookup, cipher) is not None
-                await worker.publish_recent(
+                assert await worker.authorize_source_read(lookup, cipher) is not None
+                await worker.publish_recent_references(
                     lookup, 7, [RecentMessage(42, datetime.now(UTC), "Question")]
                 )
                 reference = UUID(
                     (await ask(f"Show recent email {discovery}")).split()[-1]
                 )
                 assert (
-                    await requests.show_request(Scope(99, 101, 102), discovery, True)
+                    render_reply_request_status(
+                        await requests.read_request_status(
+                            Scope(99, 101, 102), discovery, True
+                        ),
+                        True,
+                    )
                     == NO_MATCH
                 )
                 assert await ask(f"Draft a reply to {reference}") == NO_MATCH
@@ -141,8 +152,8 @@ def test_user_requested_reply_lifecycle_and_revocation() -> None:
                 )
                 request = UUID((await ask(f"Draft a reply to {reference}")).split()[-1])
                 first, second = await asyncio.gather(
-                    worker.claim(SCOPE.actor, SCOPE.bot),
-                    worker.claim(SCOPE.actor, SCOPE.bot),
+                    worker.claim_next_operation(SCOPE.actor, SCOPE.bot),
+                    worker.claim_next_operation(SCOPE.actor, SCOPE.bot),
                 )
                 claim = first or second
                 assert (
@@ -150,8 +161,8 @@ def test_user_requested_reply_lifecycle_and_revocation() -> None:
                     and claim.id == request
                     and (first is None or second is None)
                 )
-                assert await worker.prepare(claim, cipher) is not None
-                dispatch = await worker.dispatch(claim)
+                assert await worker.authorize_source_read(claim, cipher) is not None
+                dispatch = await worker.record_model_dispatch(claim)
                 assert dispatch is not None and dispatch.prompt == INSTRUCTIONS
                 async with worker._session() as session:
                     operation = await session.get(ReplyOperationRow, request)
@@ -159,13 +170,13 @@ def test_user_requested_reply_lifecycle_and_revocation() -> None:
                         operation is not None
                         and operation.prompt_version_id is not None
                     )
-                assert await worker.dispatch(claim) is None
+                assert await worker.record_model_dispatch(claim) is None
                 envelope = reply_envelope(
                     b"From: buyer@example.test\r\nMessage-ID: <parent@example.test>\r\n\r\n",
                     "Question",
                 )
                 assert envelope is not None
-                await worker.publish_draft(
+                await worker.publish_generated_draft(
                     claim, "Thank you for your message.", envelope
                 )
                 draft = UUID((await ask(f"Show reply request {request}")).split()[-1])
@@ -213,10 +224,10 @@ def test_user_requested_reply_lifecycle_and_revocation() -> None:
                 assert conn_feedback(draft, 1) == ("negative", None)
                 await add_comment(draft, 2, 2002)
                 regen = UUID((await ask(f"Regenerate reply draft {draft}")).split()[-1])
-                regen_claim = await worker.claim(SCOPE.actor, SCOPE.bot)
+                regen_claim = await worker.claim_next_operation(SCOPE.actor, SCOPE.bot)
                 assert regen_claim and regen_claim.id == regen
-                assert await worker.dispatch(regen_claim) is not None
-                await worker.fail(
+                assert await worker.record_model_dispatch(regen_claim) is not None
+                await worker.record_failure(
                     regen_claim,
                     "draft_unavailable",
                     ModelObservation("reported-model", 41),
@@ -291,14 +302,16 @@ def test_user_requested_reply_lifecycle_and_revocation() -> None:
                     == "Mailbox AI reply authorization enabled."
                 )
                 late_id = UUID((await ask(f"Draft a reply to {reference}")).split()[-1])
-                late_claim = await worker.claim(SCOPE.actor, SCOPE.bot)
+                late_claim = await worker.claim_next_operation(SCOPE.actor, SCOPE.bot)
                 assert late_claim is not None and late_claim.id == late_id
-                assert await worker.dispatch(late_claim) is not None
+                assert await worker.record_model_dispatch(late_claim) is not None
                 assert (
                     await confirm(await ask(disable))
                     == "Mailbox AI reply authorization revoked."
                 )
-                await worker.publish_draft(late_claim, "A late result.", envelope)
+                await worker.publish_generated_draft(
+                    late_claim, "A late result.", envelope
+                )
                 async with worker._session() as session:
                     operation = await session.get(ReplyOperationRow, late_id)
                     assert (
@@ -312,10 +325,10 @@ def test_user_requested_reply_lifecycle_and_revocation() -> None:
                     == "Mailbox AI reply authorization enabled."
                 )
                 new_id = UUID((await ask(f"Draft a reply to {reference}")).split()[-1])
-                new_claim = await worker.claim(SCOPE.actor, SCOPE.bot)
+                new_claim = await worker.claim_next_operation(SCOPE.actor, SCOPE.bot)
                 assert new_claim is not None and new_claim.id == new_id
-                assert await worker.dispatch(new_claim) is not None
-                await worker.publish_draft(
+                assert await worker.record_model_dispatch(new_claim) is not None
+                await worker.publish_generated_draft(
                     new_claim, "Thank you for your message.", envelope
                 )
                 new_draft = UUID(
@@ -370,28 +383,27 @@ def test_expired_model_dispatch_claim_is_never_retried() -> None:
                 ).kind == OutcomeKind.CREATED
                 target = await requests.policy_target(SCOPE, "outbox", True)
                 assert target is not None
-                assert (
-                    await requests.policy(SCOPE, "grant", *target, "outbox", True)
-                    != NO_MATCH
+                assert await requests.apply_policy(
+                    SCOPE, "grant", *target, "outbox", True
                 )
-                clock = int(datetime.now(UTC).timestamp())
-                lookup = await requests.enqueue(
-                    Origin(SCOPE, "discover", clock), "discover", "outbox"
+                lookup = render_reply_request(
+                    await requests.queue_request(
+                        SCOPE, "discover", "discover", "outbox"
+                    )
                 )
-                claim = await worker.claim(SCOPE.actor, SCOPE.bot)
+                claim = await worker.claim_next_operation(SCOPE.actor, SCOPE.bot)
                 assert claim and str(claim.id) in lookup
-                await worker.publish_recent(
+                await worker.publish_recent_references(
                     claim, 7, [RecentMessage(42, datetime.now(UTC), "Question")]
                 )
-                ref = UUID(
-                    (await requests.show_request(SCOPE, claim.id, True)).split()[-1]
+                status = await requests.read_request_status(SCOPE, claim.id, True)
+                ref = UUID(render_reply_request_status(status, True).split()[-1])
+                response = render_reply_request(
+                    await requests.queue_request(SCOPE, "draft", "draft", ref)
                 )
-                response = await requests.enqueue(
-                    Origin(SCOPE, "draft", clock), "draft", ref
-                )
-                claim = await worker.claim(SCOPE.actor, SCOPE.bot)
+                claim = await worker.claim_next_operation(SCOPE.actor, SCOPE.bot)
                 assert claim and str(claim.id) in response
-                assert await worker.dispatch(claim) is not None
+                assert await worker.record_model_dispatch(claim) is not None
                 async with worker._session.begin() as session:
                     await session.execute(
                         update(ReplyOperationRow)
@@ -401,11 +413,28 @@ def test_expired_model_dispatch_claim_is_never_retried() -> None:
                             claim_token=uuid4(),
                         )
                     )
-                assert await worker.claim(SCOPE.actor, SCOPE.bot) is None
-                assert await worker.claim(SCOPE.actor, SCOPE.bot) is None
+                await worker.publish_generated_draft(claim, "Late reply.", None)
+                async with worker._session() as session:
+                    operation = await session.get(ReplyOperationRow, claim.id)
+                    assert operation is not None
+                    assert operation.state == "claimed" and operation.draft_id is None
+                    assert operation.prompt_version_id is not None
+
+                assert await worker.claim_next_operation(SCOPE.actor, SCOPE.bot) is None
+                assert await worker.claim_next_operation(SCOPE.actor, SCOPE.bot) is None
+                async with worker._session() as session:
+                    operation = await session.get(ReplyOperationRow, claim.id)
+                    assert operation is not None
+                    assert operation.state == "failed"
+                    assert operation.safe_reason == "generation_unverified"
+                    assert operation.draft_id is None and operation.claim_token is None
+                    assert await session.get(ReplyOperationInputRow, claim.id) is None
                 assert (
                     "earlier model request could not be verified"
-                    in await requests.show_request(SCOPE, claim.id, False)
+                    in render_reply_request_status(
+                        await requests.read_request_status(SCOPE, claim.id, False),
+                        False,
+                    )
                 )
 
         run(scenario())

@@ -3,9 +3,10 @@ import asyncio
 import pytest
 from sqlalchemy import text
 
+from eshopi_agent.persistence.email.accounts import PostgresEmailAccounts
+from eshopi_agent.persistence.email.credentials import read_bound_password
+from eshopi_agent.shared.email_accounts import AccountConfig
 from eshopi_agent.worker.credential_crypto import CredentialCipher, CredentialError
-from eshopi_agent.worker.credential_store import read_password
-from eshopi_agent.worker.email_accounts import AccountConfig, PostgresEmailAccounts
 from tests.fixtures.credential_store import TEST_KEY, scoped_store
 from tests.fixtures.email_monitoring import isolated_database
 from tests.test_scheduled_repository import run
@@ -53,7 +54,9 @@ def test_password_update_conflicts_and_protected_account_fields() -> None:
                     == 1
                 )
                 async with accounts._session() as session:
-                    assert await read_password(session, cipher, target.binding) in {
+                    assert await read_bound_password(
+                        session, cipher, target.binding
+                    ) in {
                         "candidate-a",
                         "candidate-b",
                     }

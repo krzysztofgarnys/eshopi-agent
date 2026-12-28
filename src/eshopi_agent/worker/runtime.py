@@ -16,7 +16,14 @@ from sqlalchemy.engine import URL
 from sqlalchemy.exc import SQLAlchemyError
 from telegram import Bot
 
-from eshopi_agent.shared.database import database_url
+from eshopi_agent.integrations.openai_classification import OpenAIEmailClassifier
+from eshopi_agent.integrations.openai_reply import OpenAIEmailReply
+from eshopi_agent.integrations.telegram_delivery import TelegramDelivery
+from eshopi_agent.integrations.telegram_identity import telegram_identity
+from eshopi_agent.persistence.database import database_url
+from eshopi_agent.persistence.email.outbound_execution import PostgresOutboundWorker
+from eshopi_agent.persistence.email.reply_execution import PostgresReplyWorker
+from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
 from eshopi_agent.shared.email_reply import REPLY_ENABLED
 from eshopi_agent.shared.tasks import (
     CLASSIFICATION_ENABLED,
@@ -24,7 +31,6 @@ from eshopi_agent.shared.tasks import (
     REMINDER,
     StoreUnavailable,
 )
-from eshopi_agent.shared.telegram_identity import telegram_identity
 from eshopi_agent.worker.credential_crypto import (
     KEY_ENV,
     CredentialCipher,
@@ -32,7 +38,6 @@ from eshopi_agent.worker.credential_crypto import (
 )
 from eshopi_agent.worker.email_classification import classification_preparation
 from eshopi_agent.worker.email_monitor import email_handler, email_preparation
-from eshopi_agent.worker.email_reply_repository import PostgresReplyWorker
 from eshopi_agent.worker.email_reply_service import EmailReplyService
 from eshopi_agent.worker.execution import (
     Claim,
@@ -43,13 +48,8 @@ from eshopi_agent.worker.execution import (
     execute_one,
     reminder_handler,
 )
-from eshopi_agent.worker.openai_email_classification import OpenAIEmailClassifier
-from eshopi_agent.worker.openai_email_reply import OpenAIEmailReply
-from eshopi_agent.worker.outbound_email_repository import PostgresOutboundWorker
 from eshopi_agent.worker.outbound_email_service import LOG as SMTP_LOG
 from eshopi_agent.worker.outbound_email_service import OutboundEmailService
-from eshopi_agent.worker.repository import PostgresScheduledStore
-from eshopi_agent.worker.telegram_delivery import TelegramDelivery
 
 LOG = logging.getLogger(__name__)
 IDLE_SECONDS = 2
@@ -223,7 +223,7 @@ async def run(settings: WorkerSettings) -> None:
             async def maintain() -> None:
                 await store.maintain_classifications()
                 try:
-                    await reply_store.maintain()
+                    await reply_store.expire_reply_data()
                 except SQLAlchemyError:
                     raise StoreUnavailable from None
 

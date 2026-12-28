@@ -6,25 +6,21 @@ import pytest
 from sqlalchemy import insert, select, update
 from sqlalchemy.exc import IntegrityError
 
-from eshopi_agent.bot.conversation_context_repository import (
-    PostgresConversationContext,
-    Target,
-    View,
-)
-from eshopi_agent.bot.email_reply_repository import PostgresReplyRequests
-from eshopi_agent.bot.task_confirmation import Origin
-from eshopi_agent.bot.task_repository import PostgresTaskStore
 from eshopi_agent.bot.tools import Scope
-from eshopi_agent.shared.conversational_replies import ConversationViewRow
-from eshopi_agent.shared.email_reply import (
+from eshopi_agent.integrations.imap import RecentMessage
+from eshopi_agent.persistence.conversation.context import PostgresConversationContext
+from eshopi_agent.persistence.conversation.models import ConversationViewRow
+from eshopi_agent.persistence.email.reply_execution import PostgresReplyWorker
+from eshopi_agent.persistence.email.reply_models import (
     DraftFeedbackRow,
     ReplyDraftRow,
     ReplyOperationRow,
     ReplyReferenceRow,
 )
+from eshopi_agent.persistence.email.reply_store import PostgresReplyRequests
+from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
+from eshopi_agent.shared.conversation_views import Target, View
 from eshopi_agent.shared.tasks import Definition, Frequency, ReminderScope, Schedule
-from eshopi_agent.worker.email_imap import RecentMessage
-from eshopi_agent.worker.email_reply_repository import PostgresReplyWorker
 from tests.fixtures.credential_store import restricted_roles, scoped_store
 from tests.fixtures.email_monitoring import isolated_database
 from tests.fixtures.outbound_email import configured_queue
@@ -70,17 +66,14 @@ def test_feedback_is_revision_bound_idempotent_and_scrubbed() -> None:
                 )
                 policy = await requests.policy_target(SCOPE, alias, True)
                 assert policy is not None
-                await requests.policy(SCOPE, "feedback-policy", *policy, alias, True)
+                await requests.apply_policy(
+                    SCOPE, "feedback-policy", *policy, alias, True
+                )
 
-                def origin() -> Origin:
-                    return Origin(
-                        SCOPE, uuid4().hex, int(datetime.now(UTC).timestamp())
-                    )
-
-                await requests.request(origin(), "discover", alias)
-                lookup = await worker.claim(SCOPE.actor, SCOPE.bot)
+                await requests.queue_request(SCOPE, uuid4().hex, "discover", alias)
+                lookup = await worker.claim_next_operation(SCOPE.actor, SCOPE.bot)
                 assert lookup is not None
-                await worker.publish_recent(
+                await worker.publish_recent_references(
                     lookup, 7, [RecentMessage(42, datetime.now(UTC), "Question")]
                 )
                 async with requests._session() as session:
@@ -88,11 +81,17 @@ def test_feedback_is_revision_bound_idempotent_and_scrubbed() -> None:
                     assert reference is not None
 
                 async def new_draft() -> UUID:
-                    request = await requests.request(origin(), "draft", reference)
-                    work = await worker.claim(SCOPE.actor, SCOPE.bot)
-                    assert work is not None and work.id == request.operation_id
-                    assert await worker.dispatch(work) is not None
-                    await worker.publish_draft(
+                    request = await requests.queue_request(
+                        SCOPE, uuid4().hex, "draft", reference
+                    )
+                    work = await worker.claim_next_operation(SCOPE.actor, SCOPE.bot)
+                    assert (
+                        request is not None
+                        and work is not None
+                        and work.id == request.id
+                    )
+                    assert await worker.record_model_dispatch(work) is not None
+                    await worker.publish_generated_draft(
                         work, "Thank you for your message.", None
                     )
                     async with worker._session() as session:
@@ -245,7 +244,9 @@ def test_feedback_is_revision_bound_idempotent_and_scrubbed() -> None:
                 )
                 policy = await requests.policy_target(SCOPE, alias, False)
                 assert policy is not None
-                await requests.policy(SCOPE, "feedback-revoke", *policy, alias, False)
+                await requests.apply_policy(
+                    SCOPE, "feedback-revoke", *policy, alias, False
+                )
                 assert (
                     await requests.save_feedback(
                         SCOPE,
@@ -258,7 +259,7 @@ def test_feedback_is_revision_bound_idempotent_and_scrubbed() -> None:
                     == "unavailable"
                 )
                 expire(replacement)
-                await worker.maintain()
+                await worker.expire_reply_data()
                 assert connection.execute(
                     select(DraftFeedbackRow.rating, DraftFeedbackRow.comment).where(
                         DraftFeedbackRow.draft_id == replacement

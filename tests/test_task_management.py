@@ -8,7 +8,6 @@ from uuid import uuid4
 
 import pytest
 
-from eshopi_agent.bot.llm import FunctionProposal, FunctionProposer
 from eshopi_agent.bot.task_confirmation import PREVIEW_MARKER, Origin, PreviewReply
 from eshopi_agent.bot.task_management import BAD_CONFIRMATION, TaskManagement
 from eshopi_agent.bot.tools import Scope
@@ -23,6 +22,7 @@ from eshopi_agent.shared.tasks import (
     Task,
     TaskStore,
 )
+from eshopi_agent.shared.text_generation import FunctionProposal, FunctionProposer
 
 SCOPE = Scope(42, 42, 99)
 ORIGIN = Origin(SCOPE, "telegram:99:42:15", 100)

@@ -12,9 +12,9 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from alembic import command
-from eshopi_agent.bot import task_repository
-from eshopi_agent.bot.task_repository import PostgresTaskStore
-from eshopi_agent.shared.database import database_url
+from eshopi_agent.persistence.database import database_url
+from eshopi_agent.persistence.tasks import task_commands
+from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
 from eshopi_agent.shared.tasks import (
     Change,
     Definition,
@@ -121,7 +121,7 @@ def test_atomic_receipt_concurrent_replay_restart_and_delete(url: URL) -> None:
 def test_schedule_constraints_and_complete_owner_listing(
     url: URL, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(task_repository, "LIST_BATCH_SIZE", 2)
+    monkeypatch.setattr(task_commands, "LIST_BATCH_SIZE", 2)
 
     async def scenario() -> None:
         owner = uuid4().int % (2**62) + 1

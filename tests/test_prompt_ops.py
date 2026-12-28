@@ -5,10 +5,11 @@ from unittest.mock import AsyncMock
 import pytest
 
 from eshopi_agent import prompt_ops
+from eshopi_agent.persistence.prompts.versions import PromptStore
 from eshopi_agent.prompt_eval import CaseResult, compare
 from eshopi_agent.prompt_eval_cases import DATASETS, JUDGE
 from eshopi_agent.prompt_ops import main, reviewed_prompt
-from eshopi_agent.shared.prompt_versions import EvaluationRunRow, PromptStore
+from eshopi_agent.prompt_types import EvaluationReport
 from tests.fixtures.credential_store import restricted_roles, scoped_store
 from tests.fixtures.email_monitoring import isolated_database
 from tests.test_scheduled_repository import run
@@ -41,8 +42,8 @@ def test_comparison_rejects_missing_judge_verdict_or_different_identity() -> Non
         for case in dataset.cases
     ]
 
-    def report(judge_id: str | None) -> EvaluationRunRow:
-        return EvaluationRunRow(
+    def report(judge_id: str | None) -> EvaluationReport:
+        return EvaluationReport(
             capability="reply",
             dataset_revision_id=dataset.revision,
             check_revision=dataset.checks,

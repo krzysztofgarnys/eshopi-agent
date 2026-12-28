@@ -1,6 +1,6 @@
 # eshopi-agent architecture
 
-This document describes the MVP architecture, including components planned for later increments. The [product vision](product-vision.md) defines
+This document describes the current MVP and its application boundaries. The [product vision](product-vision.md) defines
 product scope. The [ratified constitution](../.specify/memory/constitution.md) governs design
 and delivery, and [AGENTS.md](../AGENTS.md) describes the repository workflow.
 
@@ -55,11 +55,14 @@ behavior and authorization are defined, without adding that domain's rules to th
 
 | Package | Owns |
 |---|---|
-| `eshopi_agent.bot` | Telegram polling and replies, conversation and model integration, tool calling, task confirmation, and task mutations. |
-| `eshopi_agent.worker` | Occurrence claiming and recovery, scheduled execution, retries, handler dispatch, and send-only Telegram delivery. |
-| `eshopi_agent.shared` | Task domain types, schedule calculations, Telegram identity validation, PostgreSQL connection settings, and schema mappings. |
+| `eshopi_agent.bot` | Telegram polling, ingress authorization, conversation routing, command confirmation, and presentation. |
+| `eshopi_agent.worker` | Scheduler loop, email workflows, and credential operator entry points. |
+| `eshopi_agent.integrations` | OpenAI, IMAP, SMTP, shared Telegram identity, and Telegram result/notification delivery. |
+| `eshopi_agent.persistence` | All application database access, transaction owners, and canonical ORM mappings, organized by capability. |
+| `eshopi_agent.shared` | Provider-neutral values, configuration, and rules. |
+| `eshopi_agent.prompt_ops`, `prompt_eval`, `prompt_improvement` | Prompt operator entry point, evaluation orchestration, and improvement orchestration. |
 
-Both processes depend on `shared` and start independently. Alembic imports the shared schema.
+Both processes start independently. Alembic registers the domain mappings on one metadata registry.
 
 Task types identify executable responsibilities, tools expose bounded application operations,
 and skills describe reusable ways to perform work. Keep their registration and authorization
@@ -123,7 +126,26 @@ The same dispatch boundary can register future integration handlers.
    Worker maintenance clears expired text from the active database. Raw mail and raw
    provider responses remain outside application persistence.
 
+### External integrations
+
+Provider communication lives under [integrations](../src/eshopi_agent/integrations/).
+The OpenAI adapters handle Responses API calls for text and tool proposals,
+classification, reply drafting, and evaluation judging. Classification policy,
+local reply rendering, and evaluation orchestration remain in application modules.
+
+The IMAP and SMTP adapters own protocol handling and subprocess I/O. Their existing
+`python -I -B -m eshopi_agent.worker.email_imap` and
+`python -I -B -m eshopi_agent.worker.smtp_transport` commands still start the isolated
+children. The Telegram delivery adapter sends scheduled and conversational results.
+The Bot retains polling, authorization, and result presentation. The existing Bot,
+Worker, and prompt evaluation launch configurations target the same entry points.
+
 ## 6. Persistence strategy
+
+The [PostgreSQL operation inventory](database-operation-inventory.md) records
+the actual SQL, transaction owners, and debugger breakpoints. The
+[final architecture review](final-architecture-review.md) records the current
+tree and remaining ownership gaps. The [manual E2E record](e2e-test-plan.md#final-architecture-refactor-e2e) records operator observations and unexecuted checks.
 
 Use PostgreSQL as the source of truth for task definitions and schedules, run claims and
 execution state, mailbox progress, classification and draft outcomes, notification outcomes,
@@ -148,6 +170,124 @@ metadata. The narrow locking function runs with a restricted non-login owner and
 the existing transaction ordering. The coordinated two-stage cutover preserves existing
 account and scheduler state. Back up the key separately from PostgreSQL and verify that
 the original key can decrypt an isolated restore. Encryption key rotation is deferred.
+
+### Email accounts, credentials, and SMTP profiles
+
+The [account store](../src/eshopi_agent/persistence/email/accounts.py) owns
+operator transactions for provisioning, IMAP password replacement, and enable
+or disable. The [SMTP profile store](../src/eshopi_agent/persistence/email/smtp_profiles.py)
+locks and rechecks the expected account, profile, and credential state. Shared
+password replacement writes both bindings and the profile revision together.
+The [credential functions](../src/eshopi_agent/persistence/email/credentials.py)
+use the supplied session and delegate encryption and decryption to the existing
+[credential cipher](../src/eshopi_agent/worker/credential_crypto.py). Masked
+prompts and IMAP/SMTP verification stay in the operator workflow. Verification
+finishes before the profile write transaction begins. The Bot uses restricted
+sender metadata through [sender persistence](../src/eshopi_agent/persistence/email/sender.py).
+
+### Task commands and scheduled execution
+
+The [task command store](../src/eshopi_agent/persistence/tasks/task_commands.py)
+owns the transaction for confirmed task creation and changes. It inserts the
+mutation receipt and applies the task and grant changes together. If the commit
+outcome is uncertain, it rechecks the receipt with a separate session.
+
+The [scheduled task store](../src/eshopi_agent/persistence/tasks/scheduling.py)
+owns materialization, claim, dispatch intent, completion, and recovery transactions.
+It advances `tasks.next_due_at` alongside occurrence materialization, leases work in a
+separate transaction, and records the execution attempt before the Worker invokes
+the handler. Completion checks the dispatch token before updating the occurrence
+and attempt. Recovery settles expired dispatches under the existing locks. The
+[scheduled row updates](../src/eshopi_agent/persistence/tasks/run_state.py) run
+inside the caller's transaction.
+
+### Conversation context and result notifications
+
+The [conversation context store](../src/eshopi_agent/persistence/conversation/context.py)
+accepts updates once per scoped receipt, saves focus against the current context
+revision, and reads saved views by actor, chat, and bot. It deletes expired context
+and views in bounded batches.
+
+The [result notification store](../src/eshopi_agent/persistence/conversation/result_notifications.py)
+registers notices in the transaction that creates the source operation, queues
+delivery, or updates a recovery episode. Claiming eligible work also settles
+expired dispatches. A separate transaction
+[loads the authorized result](../src/eshopi_agent/persistence/conversation/result_sources.py),
+then checks the notice lease and records dispatch intent with any saved view.
+The Bot renders and sends through Telegram. The send runs after dispatch intent
+commits. A final transaction checks the claim token, records the outcome, and
+binds a verified Telegram message to its saved view.
+
+### Bot-side email reply requests and outbound queue
+
+The [reply store](../src/eshopi_agent/persistence/email/reply_store.py) owns the
+Bot-role transactions for scoped requests, draft changes, and feedback.
+It delegates session-scoped queries and writes to
+[reply requests](../src/eshopi_agent/persistence/email/reply_requests.py) and
+returns structured outcomes. The [Bot reply messages](../src/eshopi_agent/bot/reply_messages.py)
+render the existing command text.
+
+The Bot verifies the signed confirmation of the exact approved message before
+calling the [outbound queue](../src/eshopi_agent/persistence/email/outbound_queue.py).
+The queue locks and checks the account, grants, and exact draft revision as
+applicable. It commits the receipt, job, temporary payload, draft handoff, and
+optional result notice together. A fresh scoped receipt lookup handles an
+ambiguous commit.
+
+### Worker-side outbound email
+
+The [outbound execution store](../src/eshopi_agent/persistence/email/outbound_execution.py)
+owns claim, preparation, durable DATA permit, settlement, and recovery
+transactions. The [Worker service](../src/eshopi_agent/worker/outbound_email_service.py)
+coordinates the SMTP adapter and invokes DATA only after the store verifies the
+permit. Unknown post-permit outcomes remain uncertain. Terminal settlement
+purges the temporary payload under the existing fence.
+
+### Worker-side email reply execution
+
+The [reply generation workflow](../src/eshopi_agent/worker/email_reply_service.py)
+claims one operation, authorizes the mailbox read, and retrieves the context
+outside the database transaction. It then records model dispatch and pins the
+prompt before calling the provider. The
+[reply execution store](../src/eshopi_agent/persistence/email/reply_execution.py)
+rechecks the claim and authorization at each database stage and verifies the
+exact regeneration revision under lock before publishing. Draft and operation
+results commit together. The Bot reads the completed operation through the
+existing notification queue. A lost result after durable dispatch is recorded
+as unverified on recovery, so it cannot cause a second model call.
+
+### Mailbox monitoring and synchronization
+
+The [mailbox workflow](../src/eshopi_agent/worker/email_monitor.py) obtains an
+authorized read permit from the scheduled store, then reads IMAP outside the
+transaction. The store locks and reauthorizes the occurrence before passing the
+snapshot to [monitoring persistence](../src/eshopi_agent/persistence/email/monitoring.py).
+That transaction checks the cursor revision, UIDVALIDITY, and UID window before
+advancing the cursor. It inserts the notification batch and stages any
+classification rows in the same commit. A later delivery permit reads the
+durable batch. Recovery and delivery holds use the existing claim and grant checks.
+
+### Classification dispatch and recovery
+
+The [classification workflow](../src/eshopi_agent/worker/email_classification.py)
+uses an existing scheduled occurrence or a classification recovery lease.
+The scheduled store owns the transactions, and the
+[classification persistence module](../src/eshopi_agent/persistence/email/classification.py)
+checks authorization, selects eligible work, and records the pinned prompt and
+attempt token together before the model call. IMAP and model calls run outside
+those transactions. Settlement rechecks the claim and attempt token before
+recording the result or retry. Recovery treats abandoned submissions as
+uncertain and keeps the existing summary retention limit.
+
+### Prompt versions and evaluation evidence
+
+The [prompt persistence package](../src/eshopi_agent/persistence/prompts/) owns
+the SQLAlchemy mappings, prompt selection, evaluation runs, and activation history.
+The operator and improvement workflows decide when to persist results. Evaluation
+and comparison use plain prompt and report values. The store verifies the
+deployment owner and checks the exact evaluation pair while holding the existing
+capability lock. Activation or restore remains a separate explicit operator command.
+Production Workers resolve and pin prompts in the existing dispatch transactions.
 
 ## 7. Authorization and security boundaries
 

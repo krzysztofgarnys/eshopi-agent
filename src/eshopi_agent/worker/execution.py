@@ -5,11 +5,13 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from enum import StrEnum
 from time import monotonic
 from typing import Protocol
 from uuid import UUID
 
+from eshopi_agent.shared.delivery import DeliveryResult as DeliveryResult
+from eshopi_agent.shared.delivery import Reason as Reason
+from eshopi_agent.shared.delivery import ResultKind as ResultKind
 from eshopi_agent.shared.tasks import ReminderScope
 
 LOG = logging.getLogger(__name__)
@@ -17,35 +19,6 @@ OWNERSHIP_SECONDS = 30
 SEND_SECONDS = 10
 RETRY_WINDOW = timedelta(minutes=10)
 MAX_ATTEMPTS = 3
-
-
-class ResultKind(StrEnum):
-    DELIVERED = "delivered"
-    TEMPORARY = "temporary_rejection"
-    PERMANENT = "permanent_rejection"
-    UNCERTAIN = "uncertain"
-
-
-class Reason(StrEnum):
-    RATE_LIMITED = "rate_limited"
-    REJECTED = "rejected"
-    DELIVERY_UNKNOWN = "delivery_unknown"
-    DISPATCH_EXPIRED = "dispatch_expired"
-    RETRY_EXHAUSTED = "retry_exhausted"
-    GRANT_REVOKED = "grant_revoked"
-    SCOPE_DENIED = "scope_denied"
-    UNSUPPORTED_TYPE = "unsupported_type"
-    SUPERSEDED = "superseded_or_late"
-    SCHEDULE_INVALID = "schedule_invalid"
-    PROTECTED_CONTENT = "protected_content"
-
-
-@dataclass(frozen=True)
-class DeliveryResult:
-    kind: ResultKind
-    reason: Reason | None = None
-    reference: str | None = field(default=None, repr=False)
-    retry_after: timedelta = timedelta()
 
 
 @dataclass(frozen=True)
@@ -119,7 +92,6 @@ async def execute_one(
 ) -> bool:
     if stop.is_set():
         return False
-    # ## sprawdz czy mozna wykonac operacje
     claim = await store.claim(identity)
     if claim is None:
         return False
@@ -128,33 +100,37 @@ async def execute_one(
         return True
     handler = handlers.get(claim.task_type)
     if handler is not None and preparations is not None:
-        prepare = preparations.get(claim.task_type)
-        if prepare is not None:
-            await prepare(claim, identity)
+        prepare_claim = preparations.get(claim.task_type)
+        if prepare_claim is not None:
+            await prepare_claim(claim, identity)
             if stop.is_set():
                 return True
-    started = monotonic()
-    dispatch = await store.permit(claim, identity, handler is not None)
-    if dispatch is None or handler is None:
+    intent_requested_at = monotonic()
+    dispatch_intent = await store.permit(claim, identity, handler is not None)
+    if dispatch_intent is None or handler is None:
         return True
     # Charge all time since the permit request against the local budget. The durable
     # deadline is also enforced independently by the repository.
-    available = dispatch.budget_seconds - (monotonic() - started)
-    result = DeliveryResult(ResultKind.UNCERTAIN, Reason.DISPATCH_EXPIRED)
-    if available > 0:
+    remaining_send_seconds = dispatch_intent.budget_seconds - (
+        monotonic() - intent_requested_at
+    )
+    delivery_result = DeliveryResult(ResultKind.UNCERTAIN, Reason.DISPATCH_EXPIRED)
+    if remaining_send_seconds > 0:
         try:
-            async with asyncio.timeout(min(SEND_SECONDS, available)):
-                result = await handler(dispatch)
+            async with asyncio.timeout(min(SEND_SECONDS, remaining_send_seconds)):
+                delivery_result = await handler(dispatch_intent)
         except Exception:
             # Handler failures after intent may have crossed the provider boundary.
-            result = DeliveryResult(ResultKind.UNCERTAIN, Reason.DELIVERY_UNKNOWN)
-    recorded = await store.finish(dispatch, result)
+            delivery_result = DeliveryResult(
+                ResultKind.UNCERTAIN, Reason.DELIVERY_UNKNOWN
+            )
+    result_recorded = await store.finish(dispatch_intent, delivery_result)
     LOG.info(
         "actor=%s task=%s occurrence=%s attempt=%s operation=dispatch result=%s",
         claim.actor,
         claim.task_id,
         claim.occurrence_id,
-        dispatch.attempt,
-        result.kind.value if recorded else "unverified",
+        dispatch_intent.attempt,
+        delivery_result.kind.value if result_recorded else "unverified",
     )
     return True

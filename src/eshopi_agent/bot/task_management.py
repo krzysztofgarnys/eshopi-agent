@@ -14,14 +14,6 @@ from eshopi_agent.bot.conversation import MAX_TEXT_LENGTH, TOO_LONG
 from eshopi_agent.bot.email_reply_commands import COMMAND as REPLY_COMMAND
 from eshopi_agent.bot.email_reply_commands import OPERATIONS as REPLY_OPERATIONS
 from eshopi_agent.bot.email_reply_commands import ReplyCommands
-from eshopi_agent.bot.llm import (
-    FunctionProposal,
-    FunctionProposer,
-    GenerationFailure,
-    GenerationRequest,
-    TextMessage,
-)
-from eshopi_agent.bot.outbound_email_repository import QueueResult, StatusResult
 from eshopi_agent.bot.smtp_email_tools import GUIDANCE as SMTP_GUIDANCE
 from eshopi_agent.bot.smtp_email_tools import (
     SEND,
@@ -46,6 +38,7 @@ from eshopi_agent.bot.task_tools import (
     registry,
 )
 from eshopi_agent.bot.tools import Prepared, Scope, ToolError, ToolRejected
+from eshopi_agent.persistence.email.outbound_queue import QueueResult, StatusResult
 from eshopi_agent.shared.outbound_email import LABELS, SAFE_REASONS
 from eshopi_agent.shared.tasks import (
     Change,
@@ -55,6 +48,13 @@ from eshopi_agent.shared.tasks import (
     StoreUnavailable,
     Task,
     TaskStore,
+)
+from eshopi_agent.shared.text_generation import (
+    FunctionProposal,
+    FunctionProposer,
+    GenerationFailure,
+    GenerationRequest,
+    TextMessage,
 )
 
 LOG = logging.getLogger("eshopi_agent.task_management")

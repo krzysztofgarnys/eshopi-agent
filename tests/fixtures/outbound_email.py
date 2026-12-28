@@ -3,12 +3,15 @@ from contextlib import asynccontextmanager
 
 from sqlalchemy.engine import URL
 
-from eshopi_agent.bot.outbound_email_repository import PostgresOutboundQueue
+from eshopi_agent.persistence.email.accounts import PostgresEmailAccounts
+from eshopi_agent.persistence.email.outbound_queue import PostgresOutboundQueue
+from eshopi_agent.persistence.email.smtp_profiles import (
+    PostgresSmtpProfiles,
+    SmtpSettings,
+)
+from eshopi_agent.shared.email_accounts import AccountConfig, SmtpEndpoint
 from eshopi_agent.shared.outbound_email import ApprovedEmail, MessageContent
 from eshopi_agent.worker.credential_crypto import CredentialCipher
-from eshopi_agent.worker.email_accounts import AccountConfig, PostgresEmailAccounts
-from eshopi_agent.worker.smtp_profiles import PostgresSmtpProfiles, SmtpSettings
-from eshopi_agent.worker.smtp_transport import SmtpEndpoint
 from tests.fixtures.credential_store import TEST_KEY, scoped_store
 
 

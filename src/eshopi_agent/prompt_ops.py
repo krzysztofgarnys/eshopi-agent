@@ -13,21 +13,18 @@ from uuid import UUID, uuid4
 
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from eshopi_agent.persistence.database import database_url
+from eshopi_agent.persistence.prompts.versions import PromptStore
 from eshopi_agent.prompt_eval import (
+    collect_evaluation_results,
     compare,
     evaluate,
-    finish_evaluation,
     validate_prompt_text,
 )
 from eshopi_agent.prompt_eval_cases import DATASETS, JUDGE, Dataset, verify_definitions
 from eshopi_agent.prompt_improvement import improve
-from eshopi_agent.shared.database import database_url
+from eshopi_agent.prompt_types import Capability, EvaluationReport
 from eshopi_agent.shared.email_execution import safe_model_id
-from eshopi_agent.shared.prompt_versions import (
-    Capability,
-    EvaluationRunRow,
-    PromptStore,
-)
 
 
 class CommandParser(argparse.ArgumentParser):
@@ -90,7 +87,7 @@ def reviewed_prompt(path: Path, protected: tuple[str, ...]) -> str:
     return validate_prompt_text(text, protected)
 
 
-def verify_activation(baseline: EvaluationRunRow, candidate: EvaluationRunRow) -> None:
+def verify_activation(baseline: EvaluationReport, candidate: EvaluationReport) -> None:
     if not compare(baseline, candidate)["eligible"]:
         raise ValueError("The evaluation evidence is ineligible for activation.")
 
@@ -218,12 +215,10 @@ async def run_evaluation(
         judge_model,
     )
     try:
-        finished = await finish_evaluation(
-            store,
-            run_id,
-            dataset,
-            evaluate(dataset, instructions, key, model, judge_model, protected),
+        results, finished = await collect_evaluation_results(
+            dataset, evaluate(dataset, instructions, key, model, judge_model, protected)
         )
+        await store.finish_run(run_id, results, finished)
     except (SQLAlchemyError, ValueError):
         print(json.dumps({"run_id": str(run_id), "state": "unverified"}))
         return 1

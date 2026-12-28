@@ -6,15 +6,15 @@ import pytest
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eshopi_agent.bot.conversation_context_repository import View
-from eshopi_agent.bot.result_notification_repository import (
+from eshopi_agent.bot.tools import Scope
+from eshopi_agent.persistence.conversation.models import ResultNotificationRow
+from eshopi_agent.persistence.conversation.result_notifications import (
     Notice,
     PostgresResultNotifications,
-    enroll,
+    register_result_notification,
 )
-from eshopi_agent.bot.tools import Scope
-from eshopi_agent.shared.conversational_replies import ResultNotificationRow
-from eshopi_agent.shared.email_reply import ReplyOperationRow
+from eshopi_agent.persistence.email.reply_models import ReplyOperationRow
+from eshopi_agent.shared.conversation_views import View
 from tests.fixtures.credential_store import scoped_store
 from tests.fixtures.email_monitoring import isolated_database
 from tests.test_scheduled_repository import run
@@ -29,7 +29,7 @@ def test_result_notice_recovery_is_only_before_dispatch() -> None:
             now = datetime.now(UTC)
             operation_id = uuid4()
             async with scoped_store(PostgresResultNotifications(url), url) as store:
-                from eshopi_agent.shared.rows import ReceiptRow
+                from eshopi_agent.persistence.tasks.models import ReceiptRow
 
                 async with store._session.begin() as session:
                     session.add(ReceiptRow(delivery_key="notice-test"))
@@ -53,7 +53,9 @@ def test_result_notice_recovery_is_only_before_dispatch() -> None:
                             settled_at=now,
                         )
                     )
-                    enroll(session, scope, "reply_operation", operation_id, "en", now)
+                    register_result_notification(
+                        session, scope, "reply_operation", operation_id, "en", now
+                    )
                 first, other = await asyncio.gather(
                     store.claim(scope.actor, scope.bot),
                     store.claim(scope.actor, scope.bot),

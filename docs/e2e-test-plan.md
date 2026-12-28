@@ -1,6 +1,6 @@
 # Clean installation and end-to-end regression plan
 
-This Windows PowerShell runbook covers Features 001–008. Run manual tests against **`eshopi_e2e`** and PostgreSQL integration tests against **`eshopi_test`**. Every result in this plan starts as **Pending**. Record observations after execution, including the Git revision, UTC time, test case, result, and safe evidence. Use **Pass**, **Fail**, or **Pending** for individual checks.
+This Windows PowerShell runbook covers Features 001–008. Run manual tests against **`eshopi_e2e`** and PostgreSQL integration tests against **`eshopi_test`**. Record the Git revision, observation time, test case, result, and safe evidence. In the final verification record, use **PASS**, **FAIL**, **PARTIAL**, or **NOT RUN**.
 
 Use a disposable Telegram bot, your authorized test user, a second Telegram account for denial tests, two test IMAP inboxes, and an approved OpenAI test project. The inboxes must support password or app-password authentication over trusted implicit TLS. Use synthetic mail only and review the project's provider data controls before enabling AI. Run from the repository root in normal VS Code **PowerShell** terminals. Keep transcripts, secret logging, and database query parameter logging off. Do not copy tokens, credentials, preview signatures, mailbox contents, or summaries into test evidence.
 
@@ -158,7 +158,7 @@ SELECT (SELECT count(*) FROM tasks) AS tasks,
 \q
 ```
 
-Expect `eshopi_e2e`, `eshopi_e2e_admin`, `0007_smtp_email_sending`, 17 public tables including `alembic_version`, and the security-definer function owned by `eshopi_account_lock`. Only `bot_alias`, `bot_host`, `bot_port`, `worker_classification`, and `operator_updates_password` are true in the privilege query. All three initial counts are zero. [Schema mappings](../src/eshopi_agent/shared/rows.py)
+Expect `eshopi_e2e`, `eshopi_e2e_admin`, `0013_prompt_improvement`, 32 public tables including `alembic_version`, and the security-definer function owned by `eshopi_account_lock`. Only `bot_alias`, `bot_host`, `bot_port`, `worker_classification`, and `operator_updates_password` are true in the privilege query. All three initial counts are zero. [Schema mappings](database-operation-inventory.md#orm-mappings-and-metadata)
 
 ## 3. Provision two accounts and check isolation
 
@@ -552,3 +552,285 @@ migration `0007_smtp_email_sending` and reapply the credential-store grants. Run
 walkthrough for implicit TLS with shared credentials and STARTTLS with separate credentials.
 Record observed provider acceptance, exact content, scoped status and IMAP compatibility
 separately from automated coverage. See the [Feature 009 verification record](../specs/009-smtp-email-sending/quickstart.md#verification-record) for confirmed and pending cases.
+
+## Final architecture refactor E2E
+
+The operator reported the results below for **2026-12-28**. Commands are
+reproduction steps. The operator report did not include a command transcript
+or a tested commit SHA. A **PASS** applies to the specific behavior in the
+observed result. The additional scenarios at the end have their own status.
+
+Use the [isolated PostgreSQL setup](#1-start-an-isolated-postgresql-server), the
+[protected launch profiles](#debug-in-vs-code), a disposable Telegram bot and
+private test chat, synthetic mail, and an approved test provider project. Run
+the SQL in a read-only observer session on the disposable database. Set psql
+variables with `\set` using test IDs or aliases, and sample after the action
+commits. Capture only identifiers, counts, states, and revision metadata.
+Keep secrets, message bodies, addresses, prompt text, and raw SQL parameters
+out of screenshots and logs.
+
+### E2E-01 - Bot and Worker startup - PASS
+
+**Preconditions** - Start PostgreSQL, apply the current migration and role
+grants, and prepare the protected Bot and Worker E2E profiles.
+
+**Steps** - Verify the migration head. Launch **Debug Bot + Worker (E2E)** or
+run the commands below in separate PowerShell terminals. Use one Bot process
+per token. In the authorized private Telegram chat, send `/start`.
+
+```powershell
+# Bot terminal
+.\scripts\setup-env.ps1 -Role Bot -Environment E2E
+uv run --locked --no-env-file python -m eshopi_agent.bot
+
+# Worker terminal
+.\scripts\setup-env.ps1 -Role Worker -Environment E2E
+uv run --locked --no-env-file python -m eshopi_agent.worker
+```
+
+```sql
+SELECT current_database(), version_num FROM alembic_version;
+```
+
+**Expected** - Startup connects to PostgreSQL at revision
+`0013_prompt_improvement`. The Bot replies `eshopi-agent is ready.`
+
+**Observed** - PostgreSQL connected successfully, Alembic reported
+`0013_prompt_improvement`, and Telegram returned `eshopi-agent is ready.`
+
+**Breakpoints** - [Bot main](../src/eshopi_agent/bot/runtime.py#L567),
+[Telegram update handler](../src/eshopi_agent/bot/runtime.py#L310),
+[Worker main](../src/eshopi_agent/worker/runtime.py#L309), and
+[launcher preflight](../scripts/validate-launch.py).
+
+### E2E-02 - Scheduler delivery, restart, and pause - PASS
+
+**Preconditions** - Bot task management and Worker are active. Use a unique
+test reminder name and record its task UUID as `task_id`.
+
+**Steps** - In Telegram, send `Create a reminder named Refactor scheduler test with text Scheduler test every 2 minutes`
+and reply directly to its preview with `/confirm`. Observe five deliveries
+and restart the Worker during the run. Send `Pause Refactor scheduler test`
+and confirm its preview. Check the task and attempt history.
+
+```sql
+SELECT id, state, interval_minutes, next_due_at
+FROM tasks WHERE id = :'task_id'::uuid;
+
+SELECT o.id, o.due_at, o.status, count(a.number) AS attempts,
+       count(*) FILTER (WHERE a.status = 'delivered') AS delivered_attempts
+FROM scheduled_occurrences AS o
+LEFT JOIN execution_attempts AS a ON a.occurrence_id = o.id
+WHERE o.task_id = :'task_id'::uuid
+GROUP BY o.id, o.due_at, o.status
+ORDER BY o.due_at;
+```
+
+**Expected** - The two-minute schedule persists through restart, each of the
+five delivered occurrences has one attempt, and pause leaves `state = 'paused'`
+and `next_due_at IS NULL`.
+
+**Observed** - All five occurrences delivered with one attempt each. Execution
+continued after restart. Pausing set state to `paused` and cleared `next_due_at`.
+
+**Breakpoints** - [Confirmed mutation](../src/eshopi_agent/persistence/tasks/task_commands.py#L495),
+[scheduled dispatch](../src/eshopi_agent/persistence/tasks/scheduling.py#L467), and
+[attempt outcome](../src/eshopi_agent/persistence/tasks/scheduling.py#L726).
+
+### E2E-03 and E2E-04 - Email monitoring and AI classification - PASS
+
+**Preconditions** - Configure and authorize the `shop` test monitor with its
+protected IMAP profile and classification provider. Record its task UUID as
+`monitor_id`.
+
+**Steps** - In Telegram, use `Enable AI classification for shop` and confirm
+the preview if needed. Send one synthetic message, allow the Worker to poll,
+and verify the cursor, classification, and batch. Set `uid` to the observed
+test UID, `273` for this run.
+
+```sql
+SELECT uidvalidity, scanned_through, revision
+FROM mailbox_sync_state WHERE task_id = :'monitor_id'::uuid;
+
+SELECT c.uid, c.status, c.category, v.version AS prompt_version, c.model_id,
+       b.status AS batch_status, b.attempt_count AS notification_attempts
+FROM email_classifications AS c
+JOIN mail_notification_batches AS b ON b.id = c.batch_id
+LEFT JOIN email_prompt_versions AS v ON v.id = c.prompt_version_id
+WHERE c.task_id = :'monitor_id'::uuid AND c.uid = :'uid'::bigint;
+```
+
+**Expected** - The cursor advances to the new UID, the classification
+completes with the pinned prompt and recorded model, and the notification
+batch delivers once.
+
+**Observed** - UID `273` was processed and the cursor advanced to `273`.
+Classification completed with `baseline-v1` and `gpt-6-luna`. The notification
+batch delivered in one attempt.
+
+**Breakpoints** - [Persist mailbox snapshot](../src/eshopi_agent/persistence/email/monitoring.py#L268),
+[pin prompt and dispatch](../src/eshopi_agent/persistence/email/classification.py#L172), and
+[persist classification result](../src/eshopi_agent/persistence/email/classification.py#L189).
+
+### E2E-05 - AI reply and draft feedback - PASS
+
+**Preconditions** - Reply drafting and conversational replies are enabled,
+the test mailbox has an active reply grant, and synthetic mail is available.
+Use a separate draft for the SMTP step.
+
+**Steps** - In Telegram, send `List recent email in shop` and then
+`Show recent email <lookup-id>` if needed. Send
+`Draft a reply to <message-ref>`. Open the draft and select **Not helpful**,
+then the option that records `factual_issue`. Use the result's operation and
+draft UUIDs as `operation_id` and `draft_id`.
+
+```sql
+SELECT id, kind, state, draft_id, result_draft_revision, prompt_version_id
+FROM email_reply_operations
+WHERE id = :'operation_id'::uuid OR draft_id = :'draft_id'::uuid
+ORDER BY created_at;
+
+SELECT d.id, d.revision, f.draft_revision, f.rating, f.reason
+FROM email_reply_drafts AS d
+LEFT JOIN email_draft_feedback AS f ON f.draft_id = d.id
+WHERE d.id = :'draft_id'::uuid
+ORDER BY f.draft_revision;
+```
+
+Use the discovery UUID as `operation_id` to check discovery separately.
+
+**Expected** - Discovery completes, generation publishes an open draft at
+revision 1, and the negative rating is stored for that exact revision.
+
+**Observed** - Discovery and draft generation completed, the draft was at
+revision 1, and negative `factual_issue` feedback persisted.
+
+**Breakpoints** - [Publish draft](../src/eshopi_agent/persistence/email/reply_execution.py#L236),
+[check feedback scope and revision](../src/eshopi_agent/persistence/email/draft_feedback.py#L24),
+and [insert feedback](../src/eshopi_agent/persistence/email/draft_feedback.py#L67).
+
+### E2E-06 - Confirmed SMTP submission - PASS
+
+**Preconditions** - Use a separate open draft, an enabled test SMTP profile,
+and a controlled recipient inbox.
+
+**Steps** - In Telegram, send `Send reply draft <draft-id>`. Review the complete
+preview and reply directly with `/confirm`. Inspect the job and attempt, then
+check the controlled inbox. Set `smtp_draft_id` to the test draft UUID.
+
+```sql
+SELECT j.id, j.state, j.safe_reason AS job_error, a.attempt_number, a.phase,
+       a.data_permitted_at, a.safe_reason AS attempt_error
+FROM outbound_email_jobs AS j
+LEFT JOIN outbound_email_attempts AS a ON a.job_id = j.id
+WHERE j.reply_draft_id = :'smtp_draft_id'::uuid
+ORDER BY a.attempt_number;
+```
+
+**Expected** - One job and one attempt, with a DATA permit timestamp,
+`accepted` job state, `settled` attempt, no error, and receipt at the test inbox.
+
+**Observed** - A separate draft produced one outbound job and one attempt.
+The job was `accepted`, the attempt was `settled`, a DATA permit timestamp
+was recorded, and no error was recorded. The operator confirmed receipt.
+
+**Breakpoints** - [Bot queue](../src/eshopi_agent/persistence/email/outbound_queue.py#L149),
+[SMTP DATA permit](../src/eshopi_agent/persistence/email/outbound_execution.py#L381),
+and [outbound settlement](../src/eshopi_agent/persistence/email/outbound_execution.py#L436).
+
+### E2E-07 - Prompt improvement from scoped feedback - PASS
+
+**Preconditions** - Use the protected prompt-owner environment, approved
+generation and judge settings, a reviewed dataset, and two eligible negative
+`factual_issue` ratings attributable to the active reply prompt and authorized
+grant. Set `$feedbackGrant`, `$reviewedDataset`, and `$approvedJudgeModel` as in
+the [Feature 015 quickstart](../specs/015-prompt-improvement-agent/quickstart.md#manual-e2e-smoke).
+
+**Steps** - Capture version count and activation before and after the run.
+Run the following PowerShell commands and compare the two evaluation reports
+linked to the request.
+
+```powershell
+$before = uv run --locked --no-env-file python -I -m eshopi_agent.prompt_ops list --capability reply | ConvertFrom-Json
+$result = uv run --locked --no-env-file python -I -m eshopi_agent.prompt_ops improve --capability reply --dataset $reviewedDataset --judge-model $approvedJudgeModel --feedback-grant $feedbackGrant --approve-provider-processing | ConvertFrom-Json
+$after = uv run --locked --no-env-file python -I -m eshopi_agent.prompt_ops list --capability reply | ConvertFrom-Json
+$after.activation_id -eq $before.activation_id -and $after.active_version -eq $before.active_version
+```
+
+```sql
+SELECT count(*) AS prompt_versions,
+       count(*) FILTER (WHERE capability = 'reply') AS reply_prompt_versions
+FROM email_prompt_versions;
+
+SELECT a.id AS activation_id, v.version
+FROM email_prompt_activations AS a
+JOIN email_prompt_versions AS v ON v.id = a.version_id
+WHERE a.capability = 'reply' ORDER BY a.id DESC LIMIT 1;
+
+SELECT i.id, i.outcome, i.activation_id, b.version AS baseline, c.version AS candidate,
+       br.id AS baseline_run_id, cr.id AS candidate_run_id,
+       br.dataset_revision_id AS baseline_dataset, cr.dataset_revision_id AS candidate_dataset,
+       br.state AS baseline_state, cr.state AS candidate_state
+FROM email_prompt_improvements AS i
+LEFT JOIN email_prompt_versions AS b ON b.id = i.baseline_id
+LEFT JOIN email_prompt_versions AS c ON c.id = i.candidate_id
+LEFT JOIN email_prompt_evaluation_runs AS br ON br.id = i.baseline_run_id
+LEFT JOIN email_prompt_evaluation_runs AS cr ON cr.id = i.candidate_run_id
+WHERE i.id = '0fc09885-8f5a-45cd-b399-98206bf17014'::uuid;
+
+SELECT r.id, count(*) AS cases,
+       count(*) FILTER (WHERE result.case_data->>'outcome' = 'pass') AS passed
+FROM email_prompt_improvements AS i
+JOIN email_prompt_evaluation_runs AS r ON r.id IN (i.baseline_run_id, i.candidate_run_id)
+CROSS JOIN LATERAL jsonb_array_elements(r.results) AS result(case_data)
+WHERE i.id = '0fc09885-8f5a-45cd-b399-98206bf17014'::uuid
+GROUP BY r.id;
+```
+
+Use the operator report for rating counts, gains, regressions, and uncovered
+themes. Use the request UUID returned by `improve` for a new run.
+
+**Expected** - One candidate registration and two complete reports use the same
+dataset revision. A full-pass tie reports `no_improvement`. Uncovered themes
+are reported and the active version and activation ID stay stable.
+
+**Observed** - Request `0fc09885-8f5a-45cd-b399-98206bf17014` included two
+negative `factual_issue` ratings. Baseline `baseline-v1` and candidate
+`improve-0fc098858f5a45cdb39998206bf17014` each passed **5/5** on the same
+dataset revision, with **0 gains** and **0 regressions**. The outcome was
+`no_improvement`, and `factual_issue` was reported as uncovered. The
+reported prompt version count increased from 3 to 4. Active `baseline-v1` and activation ID
+6 were unchanged. No automatic activation occurred.
+
+**Breakpoints** - [Improvement workflow](../src/eshopi_agent/prompt_improvement.py#L325),
+[scoped feedback evidence](../src/eshopi_agent/persistence/prompts/feedback_evidence.py#L24),
+and [settle improvement](../src/eshopi_agent/persistence/prompts/versions.py#L150).
+
+### Additional manual coverage and automated evidence
+
+Each row below is **NOT RUN** in the reported manual verification. The
+listed tests exercise the corresponding behavior with disposable PostgreSQL
+or deterministic doubles. Breakpoints are indexed in the
+[database operation inventory](database-operation-inventory.md#recommended-debugger-breakpoints).
+The earlier branch QA reported **315 default tests** and **72 PostgreSQL
+integration tests** passing, plus dependency, Ruff, mypy, wheel import, and
+Alembic checks. During documentation finalization, the default and PostgreSQL
+suites passed again with the same counts, and dependency, Ruff, and mypy
+checks passed. The 12 read-only SQL queries in the manual record ran against
+a fresh disposable database upgraded to migration head. That check validates
+the queries against the schema. The live observations above come from the
+operator's report.
+
+| ID and functionality | Manual precondition, action, and evidence to collect | Expected result and automated evidence |
+| --- | --- | --- |
+| E2E-08a - Authorization revocation | On a disposable monitor with pending work, confirm `Pause shop` or revoke reply drafting using `Disable AI reply drafting for shop`. Inspect the E2E-03/04 and E2E-05 state queries. | Stale authority cannot complete work. [Recovery and scope tests](../tests/test_email_recovery_repository.py) and [role tests](../tests/test_credential_permissions.py). |
+| E2E-08b - Stale approval and replay | With an open draft, capture a signed send preview, edit the draft, and reply to the old preview with `/confirm`. For replay, confirm the same valid preview twice. Inspect the E2E-06 job and attempt query. | A stale preview queues nothing and replay queues at most one job. [Reply operations](../tests/test_email_reply_operations.py) and [outbound queue tests](../tests/test_outbound_email_queue.py). |
+| E2E-08c - Ambiguous commit and stale claim | Use a disposable fault fixture to lose the database acknowledgment after a dispatch commit or to replace an expired claim. Inspect the E2E-02 occurrence and attempt query. | Only an exact durable fence permits continuation. Unverified dispatch is not replayed. [Scheduled repository regressions](../tests/test_scheduled_repository.py). |
+| E2E-08d - SMTP failure and recovery | Use a deterministic SMTP double with failure before DATA and a lost acknowledgment after DATA. Restart the Worker and inspect the E2E-06 query. | Pre-DATA recovery respects the approved fence. Unknown post-DATA outcomes become uncertain and are not resent. [Outbound Worker tests](../tests/test_outbound_email_worker.py) and [SMTP submission tests](../tests/test_smtp_submission.py). |
+
+Other manual steps with no reported observation are denied Telegram startup,
+interactive VS Code debugging and classification evaluation launch, mailbox
+UIDVALIDITY reset, draft-feedback replay or stale-view attempts, shared SMTP
+password replacement, notification failure recovery, and explicit prompt
+activation or restore. Their manual status is **NOT RUN**. Use the original
+setup sections and the linked breakpoint inventory for these checks.

@@ -6,12 +6,13 @@ from sqlalchemy import update
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from eshopi_agent.shared.rows import CredentialRow, TaskRow
+from eshopi_agent.persistence.email.account_models import CredentialRow
+from eshopi_agent.persistence.tasks.models import TaskRow
+from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
 from eshopi_agent.shared.tasks import Frequency, Schedule
 from eshopi_agent.worker.credential_crypto import CredentialCipher
 from eshopi_agent.worker.email_monitor import email_preparation
 from eshopi_agent.worker.execution import WorkerIdentity
-from eshopi_agent.worker.repository import PostgresScheduledStore
 from tests.fixtures.credential_store import TEST_KEY
 from tests.test_email_monitor_repository import provision_monitor
 from tests.test_scheduled_repository import identity, run

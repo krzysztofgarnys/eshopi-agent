@@ -3,7 +3,7 @@ from uuid import uuid4
 
 import pytest
 
-from eshopi_agent.bot.outbound_email_repository import StatusResult
+from eshopi_agent.persistence.email.outbound_queue import StatusResult
 from eshopi_agent.shared.outbound_email import LABELS, EmailState, EmailStatus
 from tests.test_scheduled_repository import run
 from tests.test_smtp_email_bot import ORIGIN, SCOPE, outbound_app

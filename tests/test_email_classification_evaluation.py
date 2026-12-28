@@ -6,19 +6,13 @@ import httpx2 as httpx
 import pytest
 from openai import APIStatusError, APITimeoutError, RateLimitError
 
-from eshopi_agent.worker.email_classification import (
-    Category,
-    ModelOutput,
-    Reason,
-    Result,
-    minimize,
-    validate,
-)
-from eshopi_agent.worker.email_imap import MailContent
-from eshopi_agent.worker.openai_email_classification import (
+from eshopi_agent.integrations.openai_classification import (
     OpenAIEmailClassifier,
     retry_minimum,
 )
+from eshopi_agent.shared.classification import Category, ModelOutput, Reason, Result
+from eshopi_agent.shared.email_message import MailContent
+from eshopi_agent.worker.email_classification import minimize, validate
 
 PILOT = {
     Category.IMPORTANT: (

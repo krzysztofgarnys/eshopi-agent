@@ -5,10 +5,10 @@ import pytest
 from sqlalchemy import text
 
 from alembic import command
-from eshopi_agent.worker.openai_email_classification import (
+from eshopi_agent.integrations.openai_classification import (
     INSTRUCTIONS as CLASSIFICATION,
 )
-from eshopi_agent.worker.openai_email_reply import INSTRUCTIONS as REPLY
+from eshopi_agent.integrations.openai_reply import INSTRUCTIONS as REPLY
 from tests.fixtures.credential_store import restricted_roles
 from tests.fixtures.email_monitoring import isolated_database
 
@@ -19,7 +19,7 @@ def test_bot_can_resolve_the_prompt_foreign_key_in_isolation() -> None:
             sys.executable,
             "-I",
             "-c",
-            "from eshopi_agent.shared.email_reply import ReplyOperationRow; "
+            "from eshopi_agent.persistence.email.reply_models import ReplyOperationRow; "
             "key = next(iter(ReplyOperationRow.__table__.c.prompt_version_id.foreign_keys)); "
             "assert str(key.column) == 'email_prompt_versions.id'",
         ],

@@ -5,7 +5,7 @@ from collections.abc import Awaitable, Callable
 from time import monotonic
 from typing import Protocol
 
-from eshopi_agent.worker.email_imap import (
+from eshopi_agent.integrations.imap import (
     Endpoint,
     FailureKind,
     ImapFailure,
@@ -13,7 +13,7 @@ from eshopi_agent.worker.email_imap import (
     ReadCursor,
     scan,
 )
-from eshopi_agent.worker.email_repository import EmailNotice, ReadPermit
+from eshopi_agent.persistence.email.monitoring import EmailNotice, ReadPermit
 from eshopi_agent.worker.execution import (
     Claim,
     DeliveryResult,
@@ -46,23 +46,23 @@ class EmailReadStore(Protocol):
 
 def email_preparation(store: EmailReadStore, reader: MailReader = scan) -> Preparation:
     async def prepare(claim: Claim, identity: WorkerIdentity) -> None:
-        started = monotonic()
-        permit = await store.prepare_email_read(claim, identity)
-        if permit is None:
+        started_at = monotonic()
+        read_permit = await store.prepare_email_read(claim, identity)
+        if read_permit is None:
             return
-        password = permit.password
-        result: MailboxSnapshot | FailureKind = FailureKind.CREDENTIALS
+        password = read_permit.password
+        snapshot_or_failure: MailboxSnapshot | FailureKind = FailureKind.CREDENTIALS
         if password:
             try:
-                result = await reader(
-                    permit.endpoint,
+                snapshot_or_failure = await reader(
+                    read_permit.endpoint,
                     password,
-                    permit.cursor,
-                    permit.budget - (monotonic() - started),
+                    read_permit.cursor,
+                    read_permit.budget - (monotonic() - started_at),
                 )
             except ImapFailure as error:
-                result = error.kind
-        await store.finish_email_read(claim, identity, permit, result)
+                snapshot_or_failure = error.kind
+        await store.finish_email_read(claim, identity, read_permit, snapshot_or_failure)
 
     return prepare
 

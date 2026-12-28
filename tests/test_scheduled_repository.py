@@ -14,15 +14,16 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from alembic import command
-from eshopi_agent.bot.task_repository import PostgresTaskStore
-from eshopi_agent.shared.database import CONNECT_ARGS, database_url
-from eshopi_agent.shared.rows import (
-    AttemptRow,
+from eshopi_agent.persistence.database import CONNECT_ARGS, database_url
+from eshopi_agent.persistence.tasks.attempt_models import AttemptRow
+from eshopi_agent.persistence.tasks.models import (
     GrantRow,
     MissedRow,
     OccurrenceRow,
     TaskRow,
 )
+from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
+from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
 from eshopi_agent.shared.tasks import (
     Change,
     Definition,
@@ -39,7 +40,6 @@ from eshopi_agent.worker.execution import (
     execute_one,
     reminder_handler,
 )
-from eshopi_agent.worker.repository import PostgresScheduledStore
 
 pytestmark = pytest.mark.postgres
 BODY = "private reminder sentinel"
