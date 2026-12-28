@@ -164,8 +164,6 @@ src/eshopi_agent/
   tables registered. Bot, Worker, operator CLI, and both child module paths
   passed offline checks. The VS Code launch targets and PowerShell wrappers
   were checked without opening an interactive debugger or reading credentials.
-- Live provider, Telegram, and interactive debugger checks are pending. Use
-  the [final manual E2E verification plan](e2e-test-plan.md#final-architecture-refactor-e2e).
 
 ## Slice 9A verification
 
@@ -190,7 +188,6 @@ src/eshopi_agent/
 - All **95** production modules imported from the wheel with all **31** mapped
   tables. Both operator CLI entry points and the Bot's credential import
   boundary passed offline checks. Alembic still reports `0013_prompt_improvement`.
-- Live IMAP/SMTP account verification remains pending under the manual plan.
 
 ## Slice 9C verification
 
@@ -206,9 +203,16 @@ src/eshopi_agent/
   owners outside `persistence/`. The
   [database boundary audit](database-operation-inventory.md#database-boundary-audit)
   records the deployment and launch exceptions.
-- Live checks remain pending under the
-  [final manual E2E verification plan](e2e-test-plan.md#final-architecture-refactor-e2e).
-  Use the disposable targets to verify Telegram and VS Code startup, reminder
-  and mailbox recovery, classified mail, exact-revision reply and feedback,
-  SMTP approval and recovery, and a scoped prompt improvement with unchanged
-  activation until explicit approval.
+
+## Final manual E2E verification
+
+The operator reported successful startup, scheduler delivery and restart,
+mailbox monitoring and AI classification, reply generation and feedback,
+confirmed SMTP delivery, and prompt improvement on **2026-12-28**. The
+[manual E2E record](e2e-test-plan.md#final-architecture-refactor-e2e) contains
+the case-level observations, SQL checks, and debugger breakpoints.
+
+Manual authorization revocation, stale approvals and replay, ambiguous
+commits, SMTP failure recovery, and explicit prompt activation or restore
+remain **NOT RUN**. The manual record lists the corresponding automated
+coverage and the other unexecuted checks.

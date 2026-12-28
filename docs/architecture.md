@@ -145,7 +145,7 @@ Worker, and prompt evaluation launch configurations target the same entry points
 The [PostgreSQL operation inventory](database-operation-inventory.md) records
 the actual SQL, transaction owners, and debugger breakpoints. The
 [final architecture review](final-architecture-review.md) records the current
-tree, remaining ownership gaps, and verification plan.
+tree and remaining ownership gaps. The [manual E2E record](e2e-test-plan.md#final-architecture-refactor-e2e) records operator observations and unexecuted checks.
 
 Use PostgreSQL as the source of truth for task definitions and schedules, run claims and
 execution state, mailbox progress, classification and draft outcomes, notification outcomes,

@@ -43,6 +43,8 @@ For a separate explicit activation exercise on the disposable database, use the 
 
 ### Manual reply E2E
 
+For the separate **2026-12-28** refactoring run, see the [final architecture E2E record](../../docs/e2e-test-plan.md#final-architecture-refactor-e2e), case E2E-07.
+
 The operator reported a pass for the 2026-12-27 live run. A read-only check of the
 local E2E database corroborated the candidate registration, completed pair, dataset
 match, outcome, and current activation.
