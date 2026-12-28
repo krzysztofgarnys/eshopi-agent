@@ -12,6 +12,9 @@ from eshopi_agent.bot.email_reply_repository import NO_MATCH, PostgresReplyReque
 from eshopi_agent.bot.task_confirmation import Origin, PreviewReply
 from eshopi_agent.bot.task_management import BAD_CONFIRMATION, TaskManagement
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.integrations.imap import RecentMessage, reply_envelope
+from eshopi_agent.integrations.openai_reply import INSTRUCTIONS
+from eshopi_agent.integrations.smtp import mime_message
 from eshopi_agent.persistence.conversation.context import PostgresConversationContext
 from eshopi_agent.persistence.email.reply_execution import PostgresReplyWorker
 from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
@@ -33,10 +36,7 @@ from eshopi_agent.shared.tasks import (
     ReminderScope,
     Schedule,
 )
-from eshopi_agent.worker.email_imap import RecentMessage, reply_envelope
-from eshopi_agent.worker.openai_email_reply import INSTRUCTIONS
 from eshopi_agent.worker.outbound_email_repository import PostgresOutboundWorker
-from eshopi_agent.worker.smtp_transport import mime_message
 from tests.fixtures.credential_store import restricted_roles, scoped_store
 from tests.fixtures.email_monitoring import isolated_database
 from tests.fixtures.outbound_email import configured_queue

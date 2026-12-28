@@ -5,11 +5,13 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from enum import StrEnum
 from time import monotonic
 from typing import Protocol
 from uuid import UUID
 
+from eshopi_agent.shared.delivery import DeliveryResult as DeliveryResult
+from eshopi_agent.shared.delivery import Reason as Reason
+from eshopi_agent.shared.delivery import ResultKind as ResultKind
 from eshopi_agent.shared.tasks import ReminderScope
 
 LOG = logging.getLogger(__name__)
@@ -17,35 +19,6 @@ OWNERSHIP_SECONDS = 30
 SEND_SECONDS = 10
 RETRY_WINDOW = timedelta(minutes=10)
 MAX_ATTEMPTS = 3
-
-
-class ResultKind(StrEnum):
-    DELIVERED = "delivered"
-    TEMPORARY = "temporary_rejection"
-    PERMANENT = "permanent_rejection"
-    UNCERTAIN = "uncertain"
-
-
-class Reason(StrEnum):
-    RATE_LIMITED = "rate_limited"
-    REJECTED = "rejected"
-    DELIVERY_UNKNOWN = "delivery_unknown"
-    DISPATCH_EXPIRED = "dispatch_expired"
-    RETRY_EXHAUSTED = "retry_exhausted"
-    GRANT_REVOKED = "grant_revoked"
-    SCOPE_DENIED = "scope_denied"
-    UNSUPPORTED_TYPE = "unsupported_type"
-    SUPERSEDED = "superseded_or_late"
-    SCHEDULE_INVALID = "schedule_invalid"
-    PROTECTED_CONTENT = "protected_content"
-
-
-@dataclass(frozen=True)
-class DeliveryResult:
-    kind: ResultKind
-    reason: Reason | None = None
-    reference: str | None = field(default=None, repr=False)
-    retry_after: timedelta = timedelta()
 
 
 @dataclass(frozen=True)

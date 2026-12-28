@@ -7,6 +7,7 @@ from sqlalchemy import select, update
 from alembic import command
 from eshopi_agent.bot.result_notifications import deliver_one, render_notice
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.integrations.imap import FailureKind, MailboxSnapshot
 from eshopi_agent.persistence.conversation.result_notifications import (
     PostgresResultNotifications,
 )
@@ -24,7 +25,6 @@ from eshopi_agent.shared.rows import (
 from eshopi_agent.shared.tasks import Change, Frequency, OutcomeKind, Schedule, Task
 from eshopi_agent.worker.credential_crypto import CredentialCipher
 from eshopi_agent.worker.email_accounts import PostgresEmailAccounts
-from eshopi_agent.worker.email_imap import FailureKind, MailboxSnapshot
 from eshopi_agent.worker.execution import DeliveryResult, ResultKind
 from tests.fixtures.credential_store import TEST_KEY, restricted_roles, scoped_store
 from tests.fixtures.email_monitoring import isolated_database

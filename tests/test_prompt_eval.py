@@ -6,6 +6,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from eshopi_agent.integrations.openai_classification import OpenAIEmailClassifier
+from eshopi_agent.integrations.openai_reply import JudgeVerdicts, OpenAIEmailReply
 from eshopi_agent.prompt_eval import evaluate
 from eshopi_agent.prompt_eval_cases import (
     DATASETS,
@@ -15,15 +17,9 @@ from eshopi_agent.prompt_eval_cases import (
     revision_id,
     verify_definitions,
 )
+from eshopi_agent.shared.classification import ModelOutput
 from eshopi_agent.shared.email_execution import ProviderResult
-from eshopi_agent.worker.email_classification import ModelOutput
-from eshopi_agent.worker.openai_email_classification import OpenAIEmailClassifier
-from eshopi_agent.worker.openai_email_reply import (
-    PHRASES,
-    JudgeVerdicts,
-    OpenAIEmailReply,
-    RenderedReply,
-)
+from eshopi_agent.shared.reply_rendering import PHRASES, RenderedReply
 
 
 def test_revision_hashes_bind_reviewed_content() -> None:

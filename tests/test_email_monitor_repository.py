@@ -14,6 +14,13 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from eshopi_agent.integrations.imap import (
+    Endpoint,
+    FailureKind,
+    ImapFailure,
+    MailboxSnapshot,
+    ReadCursor,
+)
 from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
 from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
 from eshopi_agent.shared.rows import (
@@ -37,13 +44,6 @@ from eshopi_agent.shared.tasks import (
 )
 from eshopi_agent.worker.credential_crypto import CredentialCipher
 from eshopi_agent.worker.email_accounts import AccountConfig, PostgresEmailAccounts
-from eshopi_agent.worker.email_imap import (
-    Endpoint,
-    FailureKind,
-    ImapFailure,
-    MailboxSnapshot,
-    ReadCursor,
-)
 from eshopi_agent.worker.email_monitor import email_handler, email_preparation
 from eshopi_agent.worker.execution import (
     DeliveryResult,

@@ -2,13 +2,13 @@ import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import text
 
+from eshopi_agent.integrations.smtp import SmtpEndpoint
 from eshopi_agent.shared.outbound_email import mailbox
 from eshopi_agent.worker import smtp_profiles
 from eshopi_agent.worker.credential_crypto import CredentialCipher, CredentialError
 from eshopi_agent.worker.credential_store import save_password
 from eshopi_agent.worker.email_accounts import AccountConfig, PostgresEmailAccounts
 from eshopi_agent.worker.smtp_profiles import PostgresSmtpProfiles, SmtpSettings
-from eshopi_agent.worker.smtp_transport import SmtpEndpoint
 from tests.fixtures.credential_store import scoped_store
 from tests.fixtures.email_monitoring import isolated_database
 from tests.fixtures.outbound_email import configured_queue

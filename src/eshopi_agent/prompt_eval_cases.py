@@ -7,9 +7,9 @@ from dataclasses import asdict, dataclass
 from typing import Literal
 
 from eshopi_agent.prompt_types import Capability
+from eshopi_agent.shared.classification import Category, Reason
 from eshopi_agent.shared.email_reply import FEEDBACK_REASONS
-from eshopi_agent.worker.email_classification import Category, Reason
-from eshopi_agent.worker.openai_email_reply import Language
+from eshopi_agent.shared.reply_rendering import Language
 
 MAX_CASES = 24
 REVISION = re.compile(r"sha256:[0-9a-f]{64}")

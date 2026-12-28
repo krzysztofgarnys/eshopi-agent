@@ -15,6 +15,7 @@ from eshopi_agent.persistence.tasks.run_state import (
     hold_scheduled_task,
     update_occurrence_status,
 )
+from eshopi_agent.shared.classification import Category, Reason, Result
 from eshopi_agent.shared.database import database_now
 from eshopi_agent.shared.rows import (
     EmailAccountRow,
@@ -31,7 +32,7 @@ from eshopi_agent.shared.rows import (
 from eshopi_agent.shared.tasks import CLASSIFY_AND_NOTIFY, State
 from eshopi_agent.worker import email_recovery_repository as recovery
 from eshopi_agent.worker.credential_crypto import CredentialCipher
-from eshopi_agent.worker.email_classification import Category, Reason, Result, Work
+from eshopi_agent.worker.email_classification import Work
 from eshopi_agent.worker.execution import (
     MAX_ATTEMPTS,
     RETRY_WINDOW,

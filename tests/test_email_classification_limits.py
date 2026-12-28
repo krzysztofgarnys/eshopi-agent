@@ -4,8 +4,10 @@ from uuid import uuid4
 
 import pytest
 
+from eshopi_agent.integrations.imap import Endpoint
+from eshopi_agent.shared.classification import Category, ModelOutput
+from eshopi_agent.shared.email_message import MailContent
 from eshopi_agent.worker import email_classification as triage
-from eshopi_agent.worker.email_imap import Endpoint, MailContent
 from eshopi_agent.worker.execution import Claim, WorkerIdentity
 
 
@@ -16,11 +18,11 @@ def test_deadline_leaves_unprocessed_work_pending(
 
     async def classify(
         content: MailContent, budget: float, instructions: str
-    ) -> triage.ModelOutput:
+    ) -> ModelOutput:
         nonlocal now
         assert budget <= 8 and instructions == "Baseline instructions"
         now = 25.0
-        return triage.ModelOutput(category=triage.Category.SPAM, summary=None)
+        return ModelOutput(category=Category.SPAM, summary=None)
 
     monkeypatch.setattr(triage, "monotonic", lambda: now)
     store = Mock(
@@ -75,7 +77,7 @@ def test_model_call_count_is_bounded_even_if_more_work_is_available() -> None:
             return_value=MailContent("Update", "Synthetic message body.")
         )
         model = AsyncMock(
-            return_value=triage.ModelOutput(category=triage.Category.SPAM, summary=None)
+            return_value=ModelOutput(category=Category.SPAM, summary=None)
         )
         prepare = triage.classification_preparation(
             store, AsyncMock(), model, reader=reader

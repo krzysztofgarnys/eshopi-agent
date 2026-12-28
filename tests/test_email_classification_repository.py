@@ -5,9 +5,11 @@ import pytest
 from sqlalchemy import select, update
 from sqlalchemy.engine import URL
 
+from eshopi_agent.integrations.imap import MailboxSnapshot
 from eshopi_agent.persistence.email.monitoring import EmailNotice
 from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
 from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
+from eshopi_agent.shared.classification import Category, Reason, Result
 from eshopi_agent.shared.rows import (
     EmailClassificationRow,
     MailboxSyncRow,
@@ -21,8 +23,7 @@ from eshopi_agent.shared.tasks import (
     Task,
 )
 from eshopi_agent.worker.credential_crypto import CredentialCipher
-from eshopi_agent.worker.email_classification import Category, Reason, Result, Work
-from eshopi_agent.worker.email_imap import MailboxSnapshot
+from eshopi_agent.worker.email_classification import Work
 from eshopi_agent.worker.execution import DeliveryResult, ResultKind
 from tests.fixtures.credential_store import TEST_KEY
 from tests.test_email_monitor_repository import due, provision_monitor

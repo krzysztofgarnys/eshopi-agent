@@ -123,6 +123,20 @@ The same dispatch boundary can register future integration handlers.
    Worker maintenance clears expired text from the active database. Raw mail and raw
    provider responses remain outside application persistence.
 
+### External integrations
+
+Provider communication lives under [integrations](../src/eshopi_agent/integrations/).
+The OpenAI adapters handle Responses API calls for text and tool proposals,
+classification, reply drafting, and evaluation judging. Classification policy,
+local reply rendering, and evaluation orchestration remain in application modules.
+
+The IMAP and SMTP adapters own protocol handling and subprocess I/O. Their existing
+`python -I -B -m eshopi_agent.worker.email_imap` and
+`python -I -B -m eshopi_agent.worker.smtp_transport` commands still start the isolated
+children. The Telegram delivery adapter sends scheduled and conversational results.
+The Bot retains polling, authorization, and result presentation. The existing Bot,
+Worker, and prompt evaluation launch configurations target the same entry points.
+
 ## 6. Persistence strategy
 
 Use PostgreSQL as the source of truth for task definitions and schedules, run claims and

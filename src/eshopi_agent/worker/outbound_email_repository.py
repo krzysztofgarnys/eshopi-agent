@@ -8,8 +8,10 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eshopi_agent.integrations.smtp import CONNECTION_FAILURES, SmtpEndpoint
 from eshopi_agent.shared.database import PostgresStore, database_now
-from eshopi_agent.shared.email_reply import ReplyDraftRow, ReplyThread
+from eshopi_agent.shared.email_message import ReplyThread
+from eshopi_agent.shared.email_reply import ReplyDraftRow
 from eshopi_agent.shared.email_reply_authorization import active_grant, locked_source
 from eshopi_agent.shared.outbound_email import SAFE_REASONS, EmailState, MessageContent
 from eshopi_agent.shared.rows import (
@@ -28,7 +30,6 @@ from eshopi_agent.worker.credential_crypto import (
     CredentialError,
 )
 from eshopi_agent.worker.credential_store import verify_key
-from eshopi_agent.worker.smtp_transport import CONNECTION_FAILURES, SmtpEndpoint
 
 BATCH_SIZE = 50
 LEASE = timedelta(seconds=45)

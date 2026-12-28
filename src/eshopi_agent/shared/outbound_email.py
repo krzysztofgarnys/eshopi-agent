@@ -9,7 +9,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from eshopi_agent.shared.email_reply import ReplyThread
+from eshopi_agent.shared.email_message import ReplyThread
 
 
 class EmailState(StrEnum):

@@ -5,14 +5,11 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from pydantic import ValidationError
 
+from eshopi_agent.integrations.openai_reply import OpenAIEmailReply
+from eshopi_agent.shared.email_message import MailContent
 from eshopi_agent.shared.reply_facts import parcel_facts
-from eshopi_agent.worker.email_imap import MailContent
+from eshopi_agent.shared.reply_rendering import ReplyChoice, render_reply
 from eshopi_agent.worker.email_reply_service import safe_reply_input
-from eshopi_agent.worker.openai_email_reply import (
-    OpenAIEmailReply,
-    ReplyChoice,
-    render_reply,
-)
 
 
 @pytest.mark.parametrize(

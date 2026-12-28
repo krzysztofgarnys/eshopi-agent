@@ -40,14 +40,16 @@ from eshopi_agent.bot.conversational_email_replies import (
 from eshopi_agent.bot.email_reply_commands import COMMAND as LITERAL_REPLY
 from eshopi_agent.bot.email_reply_commands import ReplyCommands
 from eshopi_agent.bot.email_reply_repository import PostgresReplyRequests
-from eshopi_agent.bot.openai_llm import OpenAITextGenerator
 from eshopi_agent.bot.outbound_email_repository import PostgresOutboundQueue
 from eshopi_agent.bot.result_notifications import LOG as RESULT_LOG
-from eshopi_agent.bot.result_notifications import notification_loop, telegram_poster
+from eshopi_agent.bot.result_notifications import notification_loop
 from eshopi_agent.bot.task_confirmation import Origin, PreviewReply
 from eshopi_agent.bot.task_management import LOG as TASK_LOG
 from eshopi_agent.bot.task_management import UNAVAILABLE, TaskManagement, TaskReply
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.integrations.openai_text import OpenAITextGenerator
+from eshopi_agent.integrations.telegram_delivery import telegram_poster
+from eshopi_agent.integrations.telegram_identity import telegram_identity
 from eshopi_agent.persistence.conversation.context import PostgresConversationContext
 from eshopi_agent.persistence.conversation.result_notifications import (
     PostgresResultNotifications,
@@ -58,7 +60,6 @@ from eshopi_agent.shared.conversational_replies import CONVERSATIONAL_REPLIES_EN
 from eshopi_agent.shared.database import database_url
 from eshopi_agent.shared.email_reply import REPLY_ENABLED
 from eshopi_agent.shared.tasks import CLASSIFICATION_ENABLED
-from eshopi_agent.shared.telegram_identity import telegram_identity
 
 LOG = logging.getLogger("eshopi_agent.telegram_bot")
 

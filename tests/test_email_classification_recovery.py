@@ -5,6 +5,8 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import select, update
 
+from eshopi_agent.integrations.imap import Endpoint, MailboxSnapshot
+from eshopi_agent.integrations.openai_classification import INSTRUCTIONS
 from eshopi_agent.persistence.email.classification import (
     apply_item_result,
     mark_item_submitting,
@@ -15,7 +17,9 @@ from eshopi_agent.persistence.prompts.versions import PromptStore
 from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
 from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
 from eshopi_agent.prompt_ops import verify_activation
+from eshopi_agent.shared.classification import Category, Reason, Result
 from eshopi_agent.shared.email_execution import ModelObservation, ProviderResult
+from eshopi_agent.shared.email_message import MailContent
 from eshopi_agent.shared.rows import (
     EmailClassificationRow,
     MailBatchRow,
@@ -30,13 +34,7 @@ from eshopi_agent.shared.tasks import (
     Task,
 )
 from eshopi_agent.worker.credential_crypto import CredentialCipher
-from eshopi_agent.worker.email_classification import (
-    Category,
-    Reason,
-    Result,
-    classification_preparation,
-)
-from eshopi_agent.worker.email_imap import Endpoint, MailboxSnapshot, MailContent
+from eshopi_agent.worker.email_classification import classification_preparation
 from eshopi_agent.worker.execution import (
     Claim,
     DeliveryResult,
@@ -44,7 +42,6 @@ from eshopi_agent.worker.execution import (
     ResultKind,
     WorkerIdentity,
 )
-from eshopi_agent.worker.openai_email_classification import INSTRUCTIONS
 from eshopi_agent.worker.runtime import run_worker
 from tests.fixtures.credential_store import TEST_KEY, restricted_roles, scoped_store
 from tests.fixtures.email_monitoring import isolated_database

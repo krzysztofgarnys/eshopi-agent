@@ -16,6 +16,12 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eshopi_agent.integrations.smtp import (
+    SmtpEndpoint,
+    SmtpFailure,
+    verify_imap,
+    verify_smtp,
+)
 from eshopi_agent.shared.database import PostgresStore, database_url
 from eshopi_agent.shared.outbound_email import mailbox
 from eshopi_agent.shared.rows import CredentialRow, EmailAccountRow, SmtpProfileRow
@@ -31,12 +37,6 @@ from eshopi_agent.worker.smtp_profiles import (
     PostgresSmtpProfiles,
     SmtpSettings,
     account_selector,
-)
-from eshopi_agent.worker.smtp_transport import (
-    SmtpEndpoint,
-    SmtpFailure,
-    verify_imap,
-    verify_smtp,
 )
 
 INTEGRATION = "imap"

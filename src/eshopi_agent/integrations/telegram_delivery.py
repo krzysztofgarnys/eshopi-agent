@@ -1,8 +1,9 @@
-"""The scheduled reminder adapter makes one bounded send without Telegram polling."""
+"""Send scheduled notices and conversation results through Telegram."""
 
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 
-from telegram import Bot, LinkPreviewOptions
+from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
 from telegram.error import (
     BadRequest,
     Forbidden,
@@ -11,7 +12,8 @@ from telegram.error import (
     TelegramError,
 )
 
-from eshopi_agent.worker.execution import DeliveryResult, Reason, ResultKind
+from eshopi_agent.shared.conversation_views import Presentation, Scope
+from eshopi_agent.shared.delivery import DeliveryResult, Reason, ResultKind
 
 
 class TelegramDelivery:
@@ -39,3 +41,32 @@ class TelegramDelivery:
         if type(message_id) is not int or not 0 < message_id <= 2**63 - 1:
             return DeliveryResult(ResultKind.UNCERTAIN, Reason.DELIVERY_UNKNOWN)
         return DeliveryResult(ResultKind.DELIVERED, reference=str(message_id))
+
+
+def keyboard(result: Presentation) -> InlineKeyboardMarkup | None:
+    if not result.buttons:
+        return None
+    return InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton(button.label, callback_data=button.token)]
+            for button in result.buttons
+        ]
+    )
+
+
+type NoticePost = Callable[[Scope, Presentation], Awaitable[int]]
+
+
+def telegram_poster(bot: Bot) -> NoticePost:
+    async def post(scope: Scope, presentation: Presentation) -> int:
+        message = await bot.send_message(
+            chat_id=scope.chat,
+            text=presentation.text,
+            reply_markup=keyboard(presentation),
+            link_preview_options=LinkPreviewOptions(is_disabled=True),
+        )
+        if message.chat.id != scope.chat or not 0 < message.message_id <= 2**63 - 1:
+            raise ValueError("Unverified Telegram acknowledgement")
+        return message.message_id
+
+    return post

@@ -4,7 +4,6 @@ from uuid import uuid4
 
 import pytest
 
-from eshopi_agent.bot.llm import FunctionProposal
 from eshopi_agent.bot.task_confirmation import Origin, PreviewReply
 from eshopi_agent.bot.task_management import BAD_CONFIRMATION, TaskManagement
 from eshopi_agent.bot.tools import Scope
@@ -19,6 +18,7 @@ from eshopi_agent.shared.tasks import (
     State,
     Task,
 )
+from eshopi_agent.shared.text_generation import FunctionProposal
 from tests.test_scheduled_repository import run
 
 

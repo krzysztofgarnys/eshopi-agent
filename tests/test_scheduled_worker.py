@@ -5,15 +5,15 @@ from uuid import uuid4
 
 import pytest
 
+from eshopi_agent.integrations.imap import Endpoint
+from eshopi_agent.shared.classification import Reason, Result
+from eshopi_agent.shared.email_message import MailContent
 from eshopi_agent.shared.tasks import EMAIL_MONITOR, ReminderScope
 from eshopi_agent.worker.email_classification import (
     ClassificationStore,
-    Reason,
-    Result,
     Work,
     classification_preparation,
 )
-from eshopi_agent.worker.email_imap import Endpoint, MailContent
 from eshopi_agent.worker.execution import (
     Claim,
     DeliveryResult,

@@ -19,14 +19,6 @@ from telegram.error import (
 
 from eshopi_agent.bot import runtime as telegram_bot
 from eshopi_agent.bot.conversation import FALLBACK, TOO_LONG, Conversation, LLMSettings
-from eshopi_agent.bot.llm import (
-    FunctionProposal,
-    FunctionProposer,
-    GenerationFailure,
-    GenerationRequest,
-    TextGenerator,
-    TextMessage,
-)
 from eshopi_agent.bot.task_management import BAD_CONFIRMATION, TaskManagement
 from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
 from eshopi_agent.shared.tasks import (
@@ -45,6 +37,14 @@ from eshopi_agent.shared.tasks import (
     State,
     Task,
     TaskStore,
+)
+from eshopi_agent.shared.text_generation import (
+    FunctionProposal,
+    FunctionProposer,
+    GenerationFailure,
+    GenerationRequest,
+    TextGenerator,
+    TextMessage,
 )
 
 FAKE_TOKEN = "123:dummy-token-for-tests"

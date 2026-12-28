@@ -5,10 +5,10 @@ import pytest
 from sqlalchemy import text
 
 from alembic import command
-from eshopi_agent.worker.openai_email_classification import (
+from eshopi_agent.integrations.openai_classification import (
     INSTRUCTIONS as CLASSIFICATION,
 )
-from eshopi_agent.worker.openai_email_reply import INSTRUCTIONS as REPLY
+from eshopi_agent.integrations.openai_reply import INSTRUCTIONS as REPLY
 from tests.fixtures.credential_store import restricted_roles
 from tests.fixtures.email_monitoring import isolated_database
 

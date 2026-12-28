@@ -6,20 +6,21 @@ from time import monotonic
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from eshopi_agent.persistence.email.reply_execution import PostgresReplyWorker
-from eshopi_agent.shared.email_execution import ModelObservation, safe_model_id
-from eshopi_agent.shared.outbound_email import safe_content
-from eshopi_agent.shared.reply_facts import TRACKING_REFERENCE
-from eshopi_agent.shared.tasks import StoreUnavailable
-from eshopi_agent.worker.credential_crypto import CredentialCipher, CredentialError
-from eshopi_agent.worker.email_classification import minimize
-from eshopi_agent.worker.email_imap import (
+from eshopi_agent.integrations.imap import (
     ImapFailure,
-    MailContent,
     read_reply_source,
     recent_messages,
 )
-from eshopi_agent.worker.openai_email_reply import Language, OpenAIEmailReply
+from eshopi_agent.integrations.openai_reply import OpenAIEmailReply
+from eshopi_agent.persistence.email.reply_execution import PostgresReplyWorker
+from eshopi_agent.shared.email_execution import ModelObservation, safe_model_id
+from eshopi_agent.shared.email_message import MailContent
+from eshopi_agent.shared.outbound_email import safe_content
+from eshopi_agent.shared.reply_facts import TRACKING_REFERENCE
+from eshopi_agent.shared.reply_rendering import Language
+from eshopi_agent.shared.tasks import StoreUnavailable
+from eshopi_agent.worker.credential_crypto import CredentialCipher, CredentialError
+from eshopi_agent.worker.email_classification import minimize
 
 LOG = logging.getLogger(__name__)
 

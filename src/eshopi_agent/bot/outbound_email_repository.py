@@ -18,11 +18,8 @@ from eshopi_agent.persistence.conversation.result_notifications import (
 from eshopi_agent.persistence.email.draft_feedback import clear_feedback_comment
 from eshopi_agent.persistence.email.sender import load_enabled_sender
 from eshopi_agent.shared.database import PostgresStore, database_now
-from eshopi_agent.shared.email_reply import (
-    ReplyDraftPayloadRow,
-    ReplyDraftRow,
-    ReplyThread,
-)
+from eshopi_agent.shared.email_message import ReplyThread
+from eshopi_agent.shared.email_reply import ReplyDraftPayloadRow, ReplyDraftRow
 from eshopi_agent.shared.email_reply_authorization import active_grant, locked_source
 from eshopi_agent.shared.outbound_email import (
     ApprovedEmail,

@@ -2,9 +2,9 @@ import asyncio
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
+from eshopi_agent.integrations.imap import Endpoint, MailboxSnapshot, ReadCursor
 from eshopi_agent.persistence.email.monitoring import ReadPermit
 from eshopi_agent.shared.tasks import EMAIL_MONITOR
-from eshopi_agent.worker.email_imap import Endpoint, MailboxSnapshot, ReadCursor
 from eshopi_agent.worker.email_monitor import email_preparation
 from eshopi_agent.worker.execution import Claim, WorkerIdentity
 

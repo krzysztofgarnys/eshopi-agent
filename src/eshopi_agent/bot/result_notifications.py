@@ -2,17 +2,17 @@
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
 from datetime import datetime
 from time import monotonic
 from uuid import UUID
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
-from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
+from telegram import Bot
 from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
 
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.integrations.telegram_delivery import NoticePost, telegram_poster
 from eshopi_agent.persistence.conversation.context import PostgresConversationContext
 from eshopi_agent.persistence.conversation.result_notifications import (
     Notice,
@@ -28,7 +28,7 @@ from eshopi_agent.persistence.email.reply_requests import (
     ReplyDeliveryStatus,
     load_reply_delivery_status,
 )
-from eshopi_agent.shared.conversation_views import Presentation, Target, View
+from eshopi_agent.shared.conversation_views import Target, View
 from eshopi_agent.shared.email_recovery import ONGOING
 from eshopi_agent.shared.email_reply import ReplyDraftPayloadRow, ReplyDraftRow
 from eshopi_agent.shared.outbound_email import LABELS, EmailState
@@ -217,35 +217,6 @@ def render_delivery_status(status: ReplyDeliveryStatus, locale: str) -> View:
     return View(
         f"{status.account_alias}: {local(locale, LABELS[state], labels[state])}"
     )
-
-
-def keyboard(result: Presentation) -> InlineKeyboardMarkup | None:
-    if not result.buttons:
-        return None
-    return InlineKeyboardMarkup(
-        [
-            [InlineKeyboardButton(button.label, callback_data=button.token)]
-            for button in result.buttons
-        ]
-    )
-
-
-type NoticePost = Callable[[Scope, Presentation], Awaitable[int]]
-
-
-def telegram_poster(bot: Bot) -> NoticePost:
-    async def post(scope: Scope, presentation: Presentation) -> int:
-        message = await bot.send_message(
-            chat_id=scope.chat,
-            text=presentation.text,
-            reply_markup=keyboard(presentation),
-            link_preview_options=LinkPreviewOptions(is_disabled=True),
-        )
-        if message.chat.id != scope.chat or not 0 < message.message_id <= 2**63 - 1:
-            raise ValueError("Unverified Telegram acknowledgement")
-        return message.message_id
-
-    return post
 
 
 async def deliver_one(

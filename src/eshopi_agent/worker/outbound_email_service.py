@@ -4,12 +4,12 @@ import asyncio
 import logging
 from dataclasses import asdict
 
+from eshopi_agent.integrations.smtp import SmtpFailure, smtp_child
 from eshopi_agent.worker.credential_crypto import CredentialCipher
 from eshopi_agent.worker.outbound_email_repository import (
     OutboundClaim,
     PostgresOutboundWorker,
 )
-from eshopi_agent.worker.smtp_transport import SmtpFailure, smtp_child
 
 LOG = logging.getLogger("eshopi_agent.outbound_email")
 

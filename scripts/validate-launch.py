@@ -9,9 +9,9 @@ from contextlib import contextmanager
 from sqlalchemy import Connection, create_engine, text
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
+from eshopi_agent.integrations.telegram_identity import telegram_identity
 from eshopi_agent.shared.database import CONNECT_ARGS, database_url
 from eshopi_agent.shared.tasks import CLASSIFICATION_ENABLED
-from eshopi_agent.shared.telegram_identity import telegram_identity
 from eshopi_agent.worker.credential_crypto import CredentialCipher, CredentialError
 from eshopi_agent.worker.runtime import classification_provider_variables
 

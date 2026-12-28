@@ -14,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
+from eshopi_agent.integrations.imap import FailureKind, MailboxSnapshot
 from eshopi_agent.persistence.email import classification, monitoring
 from eshopi_agent.persistence.email.monitoring import ReadPermit
 from eshopi_agent.persistence.tasks.run_state import (
@@ -21,6 +22,7 @@ from eshopi_agent.persistence.tasks.run_state import (
     stage_missed_local_time_gap,
     update_occurrence_status,
 )
+from eshopi_agent.shared.classification import Result
 from eshopi_agent.shared.database import PostgresStore, database_now
 from eshopi_agent.shared.rows import (
     AttemptRow,
@@ -43,8 +45,7 @@ from eshopi_agent.shared.tasks import (
 )
 from eshopi_agent.worker import email_recovery_repository as recovery
 from eshopi_agent.worker.credential_crypto import CredentialCipher
-from eshopi_agent.worker.email_classification import Result, Work
-from eshopi_agent.worker.email_imap import FailureKind, MailboxSnapshot
+from eshopi_agent.worker.email_classification import Work
 from eshopi_agent.worker.execution import (
     OWNERSHIP_SECONDS,
     RETRY_WINDOW,

@@ -5,8 +5,7 @@ from collections.abc import Awaitable, Callable
 from time import monotonic
 from typing import Protocol
 
-from eshopi_agent.persistence.email.monitoring import EmailNotice, ReadPermit
-from eshopi_agent.worker.email_imap import (
+from eshopi_agent.integrations.imap import (
     Endpoint,
     FailureKind,
     ImapFailure,
@@ -14,6 +13,7 @@ from eshopi_agent.worker.email_imap import (
     ReadCursor,
     scan,
 )
+from eshopi_agent.persistence.email.monitoring import EmailNotice, ReadPermit
 from eshopi_agent.worker.execution import (
     Claim,
     DeliveryResult,

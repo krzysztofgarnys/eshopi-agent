@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from eshopi_agent.worker.email_imap import (
+from eshopi_agent.integrations.imap import (
     BoundedIMAP,
     Endpoint,
     FailureKind,
@@ -62,7 +62,7 @@ def test_malformed_or_out_of_range_response_does_not_advance(
 
 
 def test_tls_context_requires_trust_and_hostname() -> None:
-    with patch("eshopi_agent.worker.email_imap.BoundedIMAP") as connect:
+    with patch("eshopi_agent.integrations.imap.BoundedIMAP") as connect:
         client = connect.return_value
         client.login.return_value = ("OK", [b""])
         client.select.return_value = ("OK", [b"0"])
@@ -81,7 +81,7 @@ def test_tls_context_requires_trust_and_hostname() -> None:
 
 
 def test_hanging_child_is_killed_by_subprocess_timeout_without_secret_in_argv() -> None:
-    with patch("eshopi_agent.worker.email_imap.subprocess.run") as child:
+    with patch("eshopi_agent.integrations.imap.subprocess.run") as child:
         child.side_effect = TimeoutExpired(["placeholder"], 1)
         with pytest.raises(ImapFailure) as failure:
             _subprocess_read(

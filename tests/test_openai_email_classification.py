@@ -4,10 +4,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from eshopi_agent.integrations.openai_classification import OpenAIEmailClassifier
+from eshopi_agent.shared.classification import Category, ModelOutput, Reason
 from eshopi_agent.shared.email_execution import ProviderResult
-from eshopi_agent.worker.email_classification import Category, ModelOutput, Reason
-from eshopi_agent.worker.email_imap import MailContent
-from eshopi_agent.worker.openai_email_classification import OpenAIEmailClassifier
+from eshopi_agent.shared.email_message import MailContent
 
 
 def test_request_has_only_bounded_message_fields_and_no_tools(

@@ -11,8 +11,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import SQLAlchemyError
 
-from eshopi_agent.bot.llm import GenerationFailure, GenerationRequest, TextMessage
-from eshopi_agent.bot.openai_llm import OpenAITextGenerator
+from eshopi_agent.integrations.openai_text import OpenAITextGenerator
 from eshopi_agent.persistence.prompts.feedback_evidence import (
     load_authorized_negative_ratings,
 )
@@ -29,6 +28,11 @@ from eshopi_agent.prompt_eval import (
 from eshopi_agent.prompt_eval_cases import DATASETS, JUDGE, Dataset, verify_definitions
 from eshopi_agent.prompt_types import Capability, EvaluationReport
 from eshopi_agent.shared.email_reply import FEEDBACK_REASONS
+from eshopi_agent.shared.text_generation import (
+    GenerationFailure,
+    GenerationRequest,
+    TextMessage,
+)
 
 WORK_SECONDS = 660
 PROPOSAL_SECONDS = 10

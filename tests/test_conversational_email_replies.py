@@ -5,7 +5,7 @@ from eshopi_agent.bot.conversational_email_replies import (
     revision_instruction,
 )
 from eshopi_agent.bot.email_reply_repository import shorten_draft
-from eshopi_agent.worker.openai_email_reply import ReplyChoice, render_draft
+from eshopi_agent.shared.reply_rendering import ReplyChoice, render_draft
 
 
 @pytest.mark.parametrize(

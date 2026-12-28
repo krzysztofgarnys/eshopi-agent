@@ -3,7 +3,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from eshopi_agent.worker.email_imap import (
+from eshopi_agent.integrations.imap import (
     BODY_BYTES,
     ContentIMAP,
     ImapFailure,
@@ -52,7 +52,7 @@ def test_namespace_change_stops_before_content_fetch(
     client.select.return_value = ("OK", [])
     client.response.side_effect = [(None, [b""]), (None, [b"12"])]
     monkeypatch.setattr(
-        "eshopi_agent.worker.email_imap.ContentIMAP", lambda *args, **kwargs: client
+        "eshopi_agent.integrations.imap.ContentIMAP", lambda *args, **kwargs: client
     )
     with pytest.raises(ImapFailure) as error:
         _read_content("imap.test", 993, "fixture", "fixture", 11, 7)

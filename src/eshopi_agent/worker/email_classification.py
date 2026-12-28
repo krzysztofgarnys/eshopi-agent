@@ -5,34 +5,35 @@ import re
 import unicodedata
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
-from datetime import timedelta
-from enum import StrEnum
 from time import monotonic
 from typing import Protocol
 from uuid import UUID
 
-from pydantic import BaseModel
-
+from eshopi_agent.integrations.imap import (
+    READ_SECONDS,
+    Endpoint,
+    FailureKind,
+    ImapFailure,
+    read_content,
+)
+from eshopi_agent.shared.classification import (
+    ClassificationOutput,
+    ModelOutput,
+    Reason,
+    Result,
+)
 from eshopi_agent.shared.email_execution import (
     ModelObservation,
     ProviderResult,
     safe_model_id,
 )
-from eshopi_agent.worker.email_imap import (
-    READ_SECONDS,
-    Endpoint,
-    FailureKind,
-    ImapFailure,
-    MailContent,
-    read_content,
-)
+from eshopi_agent.shared.email_message import MailContent
 from eshopi_agent.worker.execution import Claim, Preparation, WorkerIdentity
 
 BATCH_SIZE = 5
 SUBJECT_LIMIT = 240
 BODY_LIMIT = 4000
 SUMMARY_LIMIT = 240
-OUTPUT_TOKENS = 256
 REQUEST_SECONDS = 8.0
 CLAIM_SECONDS = 25.0
 
@@ -57,45 +58,6 @@ _DIRECTIVE = re.compile(
 
 def has_sensitive_content(value: str) -> bool:
     return _SENSITIVE.search(value) is not None
-
-
-class Category(StrEnum):
-    IMPORTANT = "important"
-    RESPONSE = "requires_response"
-    INFORMATIONAL = "informational"
-    SPAM = "spam"
-    UNCLASSIFIED = "unclassified"
-
-    @property
-    def eligible(self) -> bool:
-        return self in (self.IMPORTANT, self.RESPONSE)
-
-
-class Reason(StrEnum):
-    CONFIGURATION = "classification_configuration"
-    INVALID = "classification_invalid"
-    UNSAFE = "classification_unsafe_input"
-    WITHHELD = "classification_summary_withheld"
-    EXPIRED = "classification_summary_expired"
-    TEMPORARY = "classification_temporary"
-    UNCERTAIN = "classification_unknown"
-    EXHAUSTED = "classification_retry_exhausted"
-    CANCELED = "classification_canceled"
-    DEFERRED = "classification_deferred"
-
-
-class ModelOutput(BaseModel, extra="forbid"):
-    category: Category
-    summary: str | None
-
-
-@dataclass(frozen=True)
-class Result:
-    category: Category = Category.UNCLASSIFIED
-    summary: str | None = field(default=None, repr=False)
-    reason: Reason | None = None
-    retry_after: timedelta = timedelta()
-    observation: ModelObservation | None = None
 
 
 def minimize(content: MailContent, protected: tuple[str, ...]) -> MailContent | None:
@@ -158,7 +120,6 @@ class Work:
     budget: float
 
 
-type ClassificationOutput = ModelOutput | Reason | Result
 type Model = Callable[
     [MailContent, float, str],
     Awaitable[ClassificationOutput | ProviderResult[ClassificationOutput]],

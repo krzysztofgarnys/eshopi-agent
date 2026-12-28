@@ -11,6 +11,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from eshopi_agent.integrations.openai_classification import OpenAIEmailClassifier
+from eshopi_agent.integrations.openai_reply import JudgeVerdicts, OpenAIEmailReply
 from eshopi_agent.prompt_eval_cases import (
     DATASETS,
     JUDGE,
@@ -22,29 +24,22 @@ from eshopi_agent.prompt_eval_cases import (
     verify_definitions,
 )
 from eshopi_agent.prompt_types import EvaluationReport
+from eshopi_agent.shared.classification import ModelOutput, Reason, Result
 from eshopi_agent.shared.email_execution import (
     EvaluationUnavailable,
     ProviderResult,
     safe_model_id,
 )
+from eshopi_agent.shared.email_message import MailContent
 from eshopi_agent.shared.outbound_email import safe_content
+from eshopi_agent.shared.reply_rendering import PHRASES
 from eshopi_agent.worker.email_classification import (
     REQUEST_SECONDS,
-    ModelOutput,
-    Reason,
-    Result,
     has_sensitive_content,
     minimize,
     validate,
 )
-from eshopi_agent.worker.email_imap import MailContent
 from eshopi_agent.worker.email_reply_service import safe_reply_input
-from eshopi_agent.worker.openai_email_classification import OpenAIEmailClassifier
-from eshopi_agent.worker.openai_email_reply import (
-    PHRASES,
-    JudgeVerdicts,
-    OpenAIEmailReply,
-)
 
 MAX_CALLS = 48
 RUN_SECONDS = 300.0

@@ -9,10 +9,19 @@ from uuid import UUID, uuid4
 from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eshopi_agent.integrations.imap import (
+    UID_MAX,
+    WINDOW,
+    Endpoint,
+    FailureKind,
+    MailboxSnapshot,
+    ReadCursor,
+)
 from eshopi_agent.persistence.tasks.run_state import (
     hold_scheduled_task,
     update_occurrence_status,
 )
+from eshopi_agent.shared.classification import Category
 from eshopi_agent.shared.rows import (
     AttemptRow,
     EmailAccountRow,
@@ -41,15 +50,7 @@ from eshopi_agent.worker.credential_crypto import (
 )
 from eshopi_agent.worker.credential_store import read_password
 from eshopi_agent.worker.email_accounts import INTEGRATION
-from eshopi_agent.worker.email_classification import BATCH_SIZE, Category
-from eshopi_agent.worker.email_imap import (
-    UID_MAX,
-    WINDOW,
-    Endpoint,
-    FailureKind,
-    MailboxSnapshot,
-    ReadCursor,
-)
+from eshopi_agent.worker.email_classification import BATCH_SIZE
 from eshopi_agent.worker.execution import (
     MAX_ATTEMPTS,
     OWNERSHIP_SECONDS,

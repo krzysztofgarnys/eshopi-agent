@@ -13,6 +13,7 @@ from eshopi_agent import prompt_improvement, prompt_ops
 from eshopi_agent.bot.email_reply_repository import PostgresReplyRequests
 from eshopi_agent.bot.task_confirmation import Origin
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.integrations.imap import RecentMessage
 from eshopi_agent.persistence.conversation.context import PostgresConversationContext
 from eshopi_agent.persistence.email.reply_execution import PostgresReplyWorker
 from eshopi_agent.persistence.prompts.versions import PromptStore
@@ -27,7 +28,6 @@ from eshopi_agent.shared.email_reply import (
     ReplyReferenceRow,
 )
 from eshopi_agent.shared.tasks import Definition, Frequency, ReminderScope, Schedule
-from eshopi_agent.worker.email_imap import RecentMessage
 from tests.fixtures.credential_store import restricted_roles, scoped_store
 from tests.fixtures.email_monitoring import isolated_database
 from tests.fixtures.outbound_email import configured_queue

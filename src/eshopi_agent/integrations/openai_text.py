@@ -5,7 +5,7 @@ from typing import Self
 from openai import APITimeoutError, AsyncOpenAI, DefaultAsyncHttpxClient, OpenAIError
 from openai.types.responses import ResponseInputParam, ToolParam
 
-from eshopi_agent.bot.llm import (
+from eshopi_agent.shared.text_generation import (
     FunctionDefinition,
     FunctionProposal,
     GenerationFailure,

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Self
 
 from eshopi_agent.bot.communication import reply_for
-from eshopi_agent.bot.llm import (
+from eshopi_agent.shared.text_generation import (
     GenerationFailure,
     GenerationRequest,
     TextGenerator,

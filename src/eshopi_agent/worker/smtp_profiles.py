@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import ColumnElement, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eshopi_agent.integrations.smtp import SmtpEndpoint
 from eshopi_agent.shared.database import PostgresStore
 from eshopi_agent.shared.rows import CredentialRow, EmailAccountRow, SmtpProfileRow
 from eshopi_agent.worker.credential_crypto import (
@@ -14,7 +15,6 @@ from eshopi_agent.worker.credential_crypto import (
     CredentialError,
 )
 from eshopi_agent.worker.credential_store import read_password, save_password
-from eshopi_agent.worker.smtp_transport import SmtpEndpoint
 
 SHARED_REPLACEMENT = "use replace-shared-password"
 

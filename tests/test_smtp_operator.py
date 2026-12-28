@@ -3,10 +3,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from eshopi_agent.integrations.smtp import SmtpEndpoint, SmtpFailure
 from eshopi_agent.worker import email_accounts
 from eshopi_agent.worker.credential_crypto import KEY_ENV
 from eshopi_agent.worker.smtp_profiles import PostgresSmtpProfiles, SmtpSettings
-from eshopi_agent.worker.smtp_transport import SmtpEndpoint, SmtpFailure
 from tests.fixtures.credential_store import TEST_KEY, scoped_store
 from tests.fixtures.email_monitoring import isolated_database
 from tests.fixtures.outbound_email import configured_queue
