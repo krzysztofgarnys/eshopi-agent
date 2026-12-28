@@ -6,9 +6,11 @@ from sqlalchemy.exc import ProgrammingError
 
 from eshopi_agent.bot.tools import Scope
 from eshopi_agent.integrations.imap import MailboxSnapshot
+from eshopi_agent.persistence.email.accounts import PostgresEmailAccounts
 from eshopi_agent.persistence.tasks.models import TaskRow
 from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
 from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
+from eshopi_agent.shared.email_accounts import AccountConfig
 from eshopi_agent.shared.tasks import (
     Change,
     Definition,
@@ -20,7 +22,6 @@ from eshopi_agent.shared.tasks import (
     Task,
 )
 from eshopi_agent.worker.credential_crypto import CredentialCipher
-from eshopi_agent.worker.email_accounts import AccountConfig, PostgresEmailAccounts
 from eshopi_agent.worker.execution import WorkerIdentity
 from eshopi_agent.worker.outbound_email_repository import PostgresOutboundWorker
 from tests.fixtures.credential_store import TEST_KEY, restricted_roles, scoped_store

@@ -22,6 +22,7 @@ from eshopi_agent.persistence.email.account_models import (
     EmailAccountRow,
     LockedEmailAccount,
 )
+from eshopi_agent.persistence.email.credentials import read_bound_password
 from eshopi_agent.persistence.email.monitoring_models import (
     EmailClassificationRow,
     MailBatchRow,
@@ -39,6 +40,7 @@ from eshopi_agent.persistence.tasks.run_state import (
     update_occurrence_status,
 )
 from eshopi_agent.shared.classification import Category
+from eshopi_agent.shared.email_accounts import IMAP_INTEGRATION
 from eshopi_agent.shared.scheduling import InvalidSchedule, due_slots
 from eshopi_agent.shared.tasks import (
     CLASSIFY_AND_NOTIFY,
@@ -52,8 +54,6 @@ from eshopi_agent.worker.credential_crypto import (
     CredentialCipher,
     CredentialError,
 )
-from eshopi_agent.worker.credential_store import read_password
-from eshopi_agent.worker.email_accounts import INTEGRATION
 from eshopi_agent.worker.email_classification import BATCH_SIZE
 from eshopi_agent.worker.execution import (
     MAX_ATTEMPTS,
@@ -194,10 +194,10 @@ async def load_mailbox_connection(
     password = None
     if cipher is not None:
         try:
-            password = await read_password(
+            password = await read_bound_password(
                 session,
                 cipher,
-                Binding(INTEGRATION, account_id, host, port),
+                Binding(IMAP_INTEGRATION, account_id, host, port),
             )
         except CredentialError as error:
             LOG.warning(

@@ -21,6 +21,7 @@ from eshopi_agent.integrations.imap import (
     MailboxSnapshot,
     ReadCursor,
 )
+from eshopi_agent.persistence.email.accounts import PostgresEmailAccounts
 from eshopi_agent.persistence.email.monitoring_models import (
     MailBatchRow,
     MailboxSyncRow,
@@ -33,6 +34,7 @@ from eshopi_agent.persistence.tasks.models import (
 )
 from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
 from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
+from eshopi_agent.shared.email_accounts import AccountConfig
 from eshopi_agent.shared.tasks import (
     EMAIL_MONITOR,
     Change,
@@ -45,7 +47,6 @@ from eshopi_agent.shared.tasks import (
     StoreUnavailable,
 )
 from eshopi_agent.worker.credential_crypto import CredentialCipher
-from eshopi_agent.worker.email_accounts import AccountConfig, PostgresEmailAccounts
 from eshopi_agent.worker.email_monitor import email_handler, email_preparation
 from eshopi_agent.worker.execution import (
     DeliveryResult,

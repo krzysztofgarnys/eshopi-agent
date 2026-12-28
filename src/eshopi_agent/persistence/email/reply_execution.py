@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eshopi_agent.integrations.imap import Endpoint, RecentMessage
 from eshopi_agent.persistence.database import PostgresStore, database_now
 from eshopi_agent.persistence.email.account_models import EmailAccountRow
+from eshopi_agent.persistence.email.credentials import read_bound_password
 from eshopi_agent.persistence.email.draft_feedback import clear_feedback_comment
 from eshopi_agent.persistence.email.reply_authorization import (
     active_grant,
@@ -27,7 +28,6 @@ from eshopi_agent.persistence.prompts.versions import selected_prompt
 from eshopi_agent.shared.email_execution import ModelObservation
 from eshopi_agent.shared.email_message import ReplyEnvelope
 from eshopi_agent.worker.credential_crypto import Binding, CredentialCipher
-from eshopi_agent.worker.credential_store import read_password
 
 
 @dataclass(frozen=True)
@@ -154,7 +154,7 @@ class PostgresReplyWorker(PostgresStore):
             account = await session.get(EmailAccountRow, operation.account_id)
             if account is None:
                 return None
-            password = await read_password(
+            password = await read_bound_password(
                 session, cipher, Binding("imap", account.id, account.host, account.port)
             )
             return ReplySourceAccess(

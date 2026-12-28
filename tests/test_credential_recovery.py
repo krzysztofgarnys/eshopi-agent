@@ -4,13 +4,17 @@ from uuid import uuid4
 import pytest
 from cryptography.fernet import Fernet
 
+from eshopi_agent.persistence.email.accounts import PostgresEmailAccounts
+from eshopi_agent.persistence.email.credentials import (
+    read_bound_password,
+    verify_credential_key,
+)
+from eshopi_agent.shared.email_accounts import AccountConfig
 from eshopi_agent.worker.credential_crypto import (
     Binding,
     CredentialCipher,
     CredentialError,
 )
-from eshopi_agent.worker.credential_store import read_password, verify_key
-from eshopi_agent.worker.email_accounts import AccountConfig, PostgresEmailAccounts
 from tests.fixtures.credential_store import TEST_KEY, scoped_store
 from tests.fixtures.email_monitoring import isolated_database
 from tests.test_scheduled_repository import run
@@ -57,14 +61,14 @@ def test_restore_needs_the_original_external_key() -> None:
             async with scoped_store(PostgresEmailAccounts(url), url) as accounts:
                 async with accounts._session() as session:
                     assert (
-                        await read_password(session, cipher, binding)
+                        await read_bound_password(session, cipher, binding)
                         == "restored-password"
                     )
                     wrong = CredentialCipher(Fernet.generate_key().decode("ascii"))
                     with pytest.raises(CredentialError, match="invalid_key"):
-                        await read_password(session, wrong, binding)
+                        await read_bound_password(session, wrong, binding)
                     with pytest.raises(CredentialError, match="invalid_key"):
-                        await verify_key(session, wrong, initialize=True)
+                        await verify_credential_key(session, wrong, initialize=True)
                     with pytest.raises(CredentialError, match="invalid_key"):
                         CredentialCipher("")
             restored.exec_driver_sql("DELETE FROM credential_key_checks")
@@ -72,7 +76,7 @@ def test_restore_needs_the_original_external_key() -> None:
             async with scoped_store(PostgresEmailAccounts(url), url) as accounts:
                 async with accounts._session() as session:
                     with pytest.raises(CredentialError, match="missing_key_check"):
-                        await verify_key(session, cipher, initialize=True)
+                        await verify_credential_key(session, cipher, initialize=True)
 
         run(scenario())
 

@@ -8,8 +8,8 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.persistence.email.smtp_profiles import PostgresSmtpProfiles
 from eshopi_agent.shared.outbound_email import EmailState
-from eshopi_agent.worker.smtp_profiles import PostgresSmtpProfiles
 from tests.fixtures.credential_store import scoped_store
 from tests.fixtures.email_monitoring import isolated_database
 from tests.fixtures.outbound_email import configured_queue

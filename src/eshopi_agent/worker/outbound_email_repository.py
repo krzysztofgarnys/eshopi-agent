@@ -8,13 +8,17 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eshopi_agent.integrations.smtp import CONNECTION_FAILURES, SmtpEndpoint
+from eshopi_agent.integrations.smtp import CONNECTION_FAILURES
 from eshopi_agent.persistence.database import PostgresStore, database_now
 from eshopi_agent.persistence.email.account_models import (
     CredentialRow,
     LockedEmailAccount,
     SmtpProfileRow,
     lock_email_account,
+)
+from eshopi_agent.persistence.email.credentials import (
+    load_credential_record,
+    verify_credential_key,
 )
 from eshopi_agent.persistence.email.outbound_models import (
     OutboundAttemptRow,
@@ -26,6 +30,8 @@ from eshopi_agent.persistence.email.reply_authorization import (
     locked_source,
 )
 from eshopi_agent.persistence.email.reply_models import ReplyDraftRow
+from eshopi_agent.persistence.email.sender import load_smtp_profile_for_job
+from eshopi_agent.shared.email_accounts import SmtpEndpoint
 from eshopi_agent.shared.email_message import ReplyThread
 from eshopi_agent.shared.outbound_email import SAFE_REASONS, EmailState, MessageContent
 from eshopi_agent.shared.tasks import StoreUnavailable
@@ -34,7 +40,6 @@ from eshopi_agent.worker.credential_crypto import (
     CredentialCipher,
     CredentialError,
 )
-from eshopi_agent.worker.credential_store import verify_key
 
 BATCH_SIZE = 50
 LEASE = timedelta(seconds=45)
@@ -120,15 +125,12 @@ async def _sender(
         or account.authorization_generation != job.account_generation
     ):
         return None
-    profile = await session.get(SmtpProfileRow, job.account_id)
-    if (
-        profile is None
-        or not profile.enabled
-        or profile.revision != job.profile_revision
-        or profile.credential_revision != job.credential_revision
-    ):
+    profile = await load_smtp_profile_for_job(
+        session, job.account_id, job.profile_revision, job.credential_revision
+    )
+    if profile is None:
         return None
-    credential = await session.get(CredentialRow, ("smtp", job.account_id))
+    credential = await load_credential_record(session, "smtp", job.account_id)
     payload = await session.get(OutboundPayloadRow, job.id)
     if (
         credential is None
@@ -320,7 +322,7 @@ class PostgresOutboundWorker(PostgresStore):
                 try:
                     if cipher is None:
                         raise CredentialError("invalid_key")
-                    await verify_key(session, cipher)
+                    await verify_credential_key(session, cipher)
                     password = cipher.decrypt(
                         Binding("smtp", job.account_id, profile.host, profile.port),
                         credential.envelope_version,

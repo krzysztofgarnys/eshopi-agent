@@ -171,6 +171,20 @@ the existing transaction ordering. The coordinated two-stage cutover preserves e
 account and scheduler state. Back up the key separately from PostgreSQL and verify that
 the original key can decrypt an isolated restore. Encryption key rotation is deferred.
 
+### Email accounts, credentials, and SMTP profiles
+
+The [account store](../src/eshopi_agent/persistence/email/accounts.py) owns
+operator transactions for provisioning, IMAP password replacement, and enable
+or disable. The [SMTP profile store](../src/eshopi_agent/persistence/email/smtp_profiles.py)
+locks and rechecks the expected account, profile, and credential state. Shared
+password replacement writes both bindings and the profile revision together.
+The [credential functions](../src/eshopi_agent/persistence/email/credentials.py)
+use the supplied session and delegate encryption and decryption to the existing
+[credential cipher](../src/eshopi_agent/worker/credential_crypto.py). Masked
+prompts and IMAP/SMTP verification stay in the operator workflow. Verification
+finishes before the profile write transaction begins. The Bot uses restricted
+sender metadata through [sender persistence](../src/eshopi_agent/persistence/email/sender.py).
+
 ### Task commands and scheduled execution
 
 The [task command store](../src/eshopi_agent/persistence/tasks/task_commands.py)

@@ -13,7 +13,7 @@ import subprocess
 import sys
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager, suppress
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict
 from datetime import UTC, datetime
 from email.header import Header
 from email.message import EmailMessage
@@ -23,6 +23,7 @@ from threading import Timer
 from uuid import UUID
 
 from eshopi_agent.integrations.imap import BoundedIMAP, ImapFailure
+from eshopi_agent.shared.email_accounts import SmtpEndpoint
 from eshopi_agent.shared.outbound_email import MessageContent, mailbox
 
 MAX_INPUT = 48_000
@@ -65,14 +66,6 @@ class StrictSMTPSSL(smtplib.SMTP_SSL):
 
 class SmtpFailure(Exception):
     pass
-
-
-@dataclass(frozen=True)
-class SmtpEndpoint:
-    host: str = field(repr=False)
-    port: int
-    tls_mode: str
-    login: str = field(repr=False)
 
 
 @contextmanager

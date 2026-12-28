@@ -2,13 +2,16 @@ import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import text
 
-from eshopi_agent.integrations.smtp import SmtpEndpoint
+from eshopi_agent.persistence.email import smtp_profiles
+from eshopi_agent.persistence.email.accounts import PostgresEmailAccounts
+from eshopi_agent.persistence.email.credentials import save_bound_password
+from eshopi_agent.persistence.email.smtp_profiles import (
+    PostgresSmtpProfiles,
+    SmtpSettings,
+)
+from eshopi_agent.shared.email_accounts import AccountConfig, SmtpEndpoint
 from eshopi_agent.shared.outbound_email import mailbox
-from eshopi_agent.worker import smtp_profiles
 from eshopi_agent.worker.credential_crypto import CredentialCipher, CredentialError
-from eshopi_agent.worker.credential_store import save_password
-from eshopi_agent.worker.email_accounts import AccountConfig, PostgresEmailAccounts
-from eshopi_agent.worker.smtp_profiles import PostgresSmtpProfiles, SmtpSettings
 from tests.fixtures.credential_store import scoped_store
 from tests.fixtures.email_monitoring import isolated_database
 from tests.fixtures.outbound_email import configured_queue
@@ -50,10 +53,10 @@ async def _exercise_shared_rotation(monkeypatch: pytest.MonkeyPatch) -> None:
             async def fail_second(*args, **kwargs):  # type: ignore[no-untyped-def]
                 if args[2].integration == "smtp":
                     return False
-                return await save_password(*args, **kwargs)
+                return await save_bound_password(*args, **kwargs)
 
             with monkeypatch.context() as patch:
-                patch.setattr(smtp_profiles, "save_password", fail_second)
+                patch.setattr(smtp_profiles, "save_bound_password", fail_second)
                 with pytest.raises(CredentialError, match="credential_conflict"):
                     await smtp.save(
                         snapshot, settings, "rollback", cipher, replace_shared=True

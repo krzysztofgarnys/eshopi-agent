@@ -1,4 +1,4 @@
-"""Read enabled email sender metadata for Bot-side authorization and display."""
+"""Read sender metadata using the caller's Bot or Worker scope."""
 
 from uuid import UUID
 
@@ -45,3 +45,21 @@ async def load_enabled_sender(
         profile_revision=row.revision,
         credential_revision=row.credential_revision,
     )
+
+
+async def load_smtp_profile_for_job(
+    session: AsyncSession,
+    account_id: UUID,
+    profile_revision: int,
+    credential_revision: int,
+) -> SmtpProfileRow | None:
+    """Check the approved profile revisions under the caller's account lock."""
+    profile = await session.get(SmtpProfileRow, account_id)
+    if (
+        profile is None
+        or not profile.enabled
+        or profile.revision != profile_revision
+        or profile.credential_revision != credential_revision
+    ):
+        return None
+    return profile

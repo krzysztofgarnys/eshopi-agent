@@ -4,7 +4,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from eshopi_agent.integrations import smtp as smtp_transport
-from eshopi_agent.integrations.smtp import SmtpEndpoint, SmtpFailure, connect
+from eshopi_agent.integrations.smtp import SmtpFailure, connect
+from eshopi_agent.shared.email_accounts import SmtpEndpoint
 
 
 def test_starttls_required_and_ehlo_repeated_before_login(

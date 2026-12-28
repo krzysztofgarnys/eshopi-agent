@@ -1,6 +1,6 @@
 """Transaction-scoped persistence of bound and encrypted credentials."""
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -18,7 +18,7 @@ from eshopi_agent.worker.credential_crypto import (
 )
 
 
-async def verify_key(
+async def verify_credential_key(
     session: AsyncSession, cipher: CredentialCipher, *, initialize: bool = False
 ) -> None:
     check = await session.get(CredentialKeyCheckRow, 1)
@@ -44,17 +44,27 @@ async def verify_key(
     cipher.verify_key(check.deployment_challenge, check.encryption_key_check)
 
 
-async def read_password(
+async def load_credential_record(
+    session: AsyncSession, integration: str, account_id: UUID
+) -> CredentialRow | None:
+    return await session.get(CredentialRow, (integration, account_id))
+
+
+async def read_bound_password(
     session: AsyncSession, cipher: CredentialCipher, binding: Binding
 ) -> str:
-    await verify_key(session, cipher)
-    row = await session.get(CredentialRow, (binding.integration, binding.account_id))
-    if row is None:
+    await verify_credential_key(session, cipher)
+    credential = await load_credential_record(
+        session, binding.integration, binding.account_id
+    )
+    if credential is None:
         raise CredentialError("missing_credential")
-    return cipher.decrypt(binding, row.envelope_version, row.revision, row.ciphertext)
+    return cipher.decrypt(
+        binding, credential.envelope_version, credential.revision, credential.ciphertext
+    )
 
 
-async def save_password(
+async def save_bound_password(
     session: AsyncSession,
     cipher: CredentialCipher,
     binding: Binding,
@@ -69,7 +79,7 @@ async def save_password(
         or expected_revision is None
     ):
         raise CredentialError("credential_conflict")
-    await verify_key(session, cipher, initialize=True)
+    await verify_credential_key(session, cipher, initialize=True)
     revision = 1 if expected_revision is None else expected_revision + 1
     values = dict(
         envelope_version=VERSION,
@@ -88,8 +98,8 @@ async def save_password(
             await session.scalar(statement.returning(CredentialRow.revision))
             is not None
         )
-    existing = await session.get(
-        CredentialRow, (binding.integration, binding.account_id)
+    existing = await load_credential_record(
+        session, binding.integration, binding.account_id
     )
     if existing is None or existing.revision != expected_revision:
         return False

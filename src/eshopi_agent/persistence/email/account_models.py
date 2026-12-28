@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
+    ColumnElement,
     ForeignKey,
     Integer,
     LargeBinary,
@@ -105,3 +106,10 @@ class SmtpProfileRow(Base):
     enabled: Mapped[bool]
     revision: Mapped[int] = mapped_column(BigInteger)
     credential_revision: Mapped[int] = mapped_column(BigInteger)
+
+
+def email_account_target_filter(target: str) -> ColumnElement[bool]:
+    try:
+        return EmailAccountRow.id == UUID(target)
+    except ValueError:
+        return EmailAccountRow.alias == target.strip().lower()

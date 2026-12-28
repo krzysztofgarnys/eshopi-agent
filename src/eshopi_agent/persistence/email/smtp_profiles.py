@@ -3,31 +3,26 @@
 from dataclasses import dataclass, field, replace
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eshopi_agent.integrations.smtp import SmtpEndpoint
 from eshopi_agent.persistence.database import PostgresStore
 from eshopi_agent.persistence.email.account_models import (
     CredentialRow,
     EmailAccountRow,
     SmtpProfileRow,
+    email_account_target_filter,
 )
+from eshopi_agent.persistence.email.credentials import (
+    read_bound_password,
+    save_bound_password,
+)
+from eshopi_agent.shared.email_accounts import SmtpEndpoint
 from eshopi_agent.worker.credential_crypto import (
     Binding,
     CredentialCipher,
     CredentialError,
 )
-from eshopi_agent.worker.credential_store import read_password, save_password
-
-SHARED_REPLACEMENT = "use replace-shared-password"
-
-
-def account_selector(target: str) -> ColumnElement[bool]:
-    try:
-        return EmailAccountRow.id == UUID(target)
-    except ValueError:
-        return EmailAccountRow.alias == target.strip().lower()
 
 
 @dataclass(frozen=True)
@@ -58,11 +53,13 @@ class SmtpSnapshot:
         return Binding("smtp", self.account_id, endpoint.host, endpoint.port)
 
 
-async def _snapshot(
+async def _lock_smtp_profile_snapshot(
     session: AsyncSession, target: str
 ) -> tuple[SmtpSnapshot, SmtpProfileRow | None] | None:
     account = await session.scalar(
-        select(EmailAccountRow).where(account_selector(target)).with_for_update()
+        select(EmailAccountRow)
+        .where(email_account_target_filter(target))
+        .with_for_update()
     )
     if account is None:
         return None
@@ -101,10 +98,10 @@ async def _snapshot(
     ), profile
 
 
-async def _current(
+async def _lock_matching_smtp_profile(
     session: AsyncSession, expected: SmtpSnapshot, *, check_imap: bool
 ) -> SmtpProfileRow | None:
-    current = await _snapshot(session, str(expected.account_id))
+    current = await _lock_smtp_profile_snapshot(session, str(expected.account_id))
     if current is None:
         raise CredentialError("credential_conflict")
     actual, profile = current
@@ -118,7 +115,7 @@ async def _current(
 class PostgresSmtpProfiles(PostgresStore):
     async def snapshot(self, target: str) -> SmtpSnapshot | None:
         async with self._session.begin() as session:
-            result = await _snapshot(session, target)
+            result = await _lock_smtp_profile_snapshot(session, target)
             return result[0] if result is not None else None
 
     async def password(
@@ -127,8 +124,10 @@ class PostgresSmtpProfiles(PostgresStore):
         if binding not in (expected.imap_binding, expected.smtp_binding):
             raise CredentialError("invalid_credential")
         async with self._session.begin() as session:
-            await _current(session, expected, check_imap=binding.integration == "imap")
-            return await read_password(session, cipher, binding)
+            await _lock_matching_smtp_profile(
+                session, expected, check_imap=binding.integration == "imap"
+            )
+            return await read_bound_password(session, cipher, binding)
 
     async def save(
         self,
@@ -142,7 +141,7 @@ class PostgresSmtpProfiles(PostgresStore):
         endpoint = settings.endpoint
         binding = Binding("smtp", expected.account_id, endpoint.host, endpoint.port)
         async with self._session.begin() as session:
-            profile = await _current(
+            profile = await _lock_matching_smtp_profile(
                 session, expected, check_imap=settings.credential_mode == "shared"
             )
             if settings.credential_mode == "shared":
@@ -156,7 +155,7 @@ class PostgresSmtpProfiles(PostgresStore):
                         expected.settings is None
                         or expected.settings.credential_mode != "shared"
                         or settings != expected.settings
-                        or not await save_password(
+                        or not await save_bound_password(
                             session,
                             cipher,
                             expected.imap_binding,
@@ -166,13 +165,13 @@ class PostgresSmtpProfiles(PostgresStore):
                     ):
                         raise CredentialError("credential_conflict")
                 elif (
-                    await read_password(session, cipher, expected.imap_binding)
+                    await read_bound_password(session, cipher, expected.imap_binding)
                     != password
                 ):
                     raise CredentialError("credential_conflict")
             elif replace_shared:
                 raise CredentialError("credential_conflict")
-            if not await save_password(
+            if not await save_bound_password(
                 session,
                 cipher,
                 binding,
@@ -198,7 +197,7 @@ class PostgresSmtpProfiles(PostgresStore):
         async with self._session.begin() as session:
             account = await session.scalar(
                 select(EmailAccountRow)
-                .where(account_selector(target))
+                .where(email_account_target_filter(target))
                 .with_for_update()
             )
             if account is None:

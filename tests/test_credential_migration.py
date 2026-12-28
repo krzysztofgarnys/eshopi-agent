@@ -3,8 +3,8 @@ from uuid import uuid4
 import pytest
 
 from alembic import command
+from eshopi_agent.persistence.email.accounts import PostgresEmailAccounts
 from eshopi_agent.worker.credential_crypto import KEY_ENV, CredentialCipher
-from eshopi_agent.worker.email_accounts import PostgresEmailAccounts
 from tests.fixtures.credential_store import TEST_KEY, scoped_store
 from tests.fixtures.email_monitoring import isolated_database
 from tests.test_scheduled_repository import run

@@ -4,12 +4,9 @@ import argparse
 import os
 
 from eshopi_agent.persistence.database import database_url
+from eshopi_agent.persistence.email.accounts import PostgresEmailAccounts
 from eshopi_agent.worker.credential_crypto import KEY_ENV, CredentialCipher
-from eshopi_agent.worker.email_accounts import (
-    PostgresEmailAccounts,
-    protected_input,
-    run_operator,
-)
+from eshopi_agent.worker.email_accounts import protected_input, run_operator
 
 
 async def import_account(alias: str) -> str:
