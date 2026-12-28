@@ -25,6 +25,12 @@ from eshopi_agent.bot.result_notification_repository import (
     PostgresResultNotifications,
 )
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.persistence.email.reply_requests import (
+    ReplyDeliveryStatus,
+    has_scope,
+    load_reply_delivery_status,
+    reply_source_is_authorized,
+)
 from eshopi_agent.shared.conversational_replies import ResultNotificationRow
 from eshopi_agent.shared.email_recovery import ONGOING, SUCCESS, matches
 from eshopi_agent.shared.email_reply import (
@@ -32,14 +38,11 @@ from eshopi_agent.shared.email_reply import (
     ReplyDraftRow,
     ReplyOperationRow,
     ReplyReferenceRow,
-    ReplySourceColumns,
 )
-from eshopi_agent.shared.email_reply_authorization import active_grant, locked_source
 from eshopi_agent.shared.outbound_email import LABELS, EmailState
 from eshopi_agent.shared.rows import (
     EmailAccountRow,
     GrantRow,
-    OutboundJobRow,
     RecoveryEpisodeRow,
     TaskRow,
     lock_email_account,
@@ -50,28 +53,6 @@ LOG = logging.getLogger(__name__)
 
 def local(locale: str, english: str, polish: str) -> str:
     return polish if locale == "pl" else english
-
-
-def same_scope(row: ReplySourceColumns, scope: Scope) -> bool:
-    return (row.actor_id, row.chat_id, row.bot_id) == (
-        scope.actor,
-        scope.chat,
-        scope.bot,
-    )
-
-
-async def entitled(
-    session: AsyncSession,
-    row: ReplySourceColumns,
-    scope: Scope,
-    uidvalidity: int | None,
-    grant_id: UUID | None = None,
-) -> bool:
-    return (
-        same_scope(row, scope)
-        and await locked_source(session, row, uidvalidity) is not None
-        and (grant_id is None or await active_grant(session, row, grant_id) is not None)
-    )
 
 
 def draft_view(
@@ -124,9 +105,9 @@ async def _operation_view(
         )
     )
     row = await session.get(ReplyOperationRow, notice.source_id)
-    if row is None or not same_scope(row, notice.scope):
+    if row is None or not has_scope(row, notice.scope):
         return None
-    if not await entitled(
+    if not await reply_source_is_authorized(
         session, row, notice.scope, row.uidvalidity, row.reply_ai_grant_id
     ):
         return unknown
@@ -195,7 +176,7 @@ async def _operation_view(
     draft = await session.get(ReplyDraftRow, row.draft_id) if row.draft_id else None
     if (
         draft is None
-        or not same_scope(draft, notice.scope)
+        or not has_scope(draft, notice.scope)
         or draft.account_id != row.account_id
     ):
         return unknown
@@ -275,34 +256,15 @@ async def _recovery_view(session: AsyncSession, notice: Notice) -> View | None:
 
 
 async def delivery_view(
-    session: AsyncSession,
-    scope: Scope,
-    job_id: UUID,
-    locale: str,
+    session: AsyncSession, scope: Scope, job_id: UUID, locale: str
 ) -> View | None:
-    job = (
-        await session.execute(
-            select(
-                OutboundJobRow.reply_draft_id,
-                OutboundJobRow.state,
-            ).where(
-                OutboundJobRow.id == job_id,
-                OutboundJobRow.actor_id == scope.actor,
-                OutboundJobRow.chat_id == scope.chat,
-                OutboundJobRow.bot_id == scope.bot,
-            )
-        )
-    ).one_or_none()
-    if job is None or job.reply_draft_id is None:
-        return None
-    draft = await session.get(ReplyDraftRow, job.reply_draft_id)
-    if (
-        draft is None
-        or not await entitled(
-            session, draft, scope, draft.uidvalidity, draft.reply_ai_grant_id
-        )
-        or await _sender(session, account_id=draft.account_id) is None
-    ):
+    status = await load_reply_delivery_status(session, scope, job_id)
+    return render_delivery_status(status, locale) if status is not None else None
+
+
+def render_delivery_status(status: ReplyDeliveryStatus, locale: str) -> View:
+    state = status.state
+    if state is None:
         return View(
             local(
                 locale,
@@ -320,11 +282,9 @@ async def delivery_view(
         EmailState.EXPIRED: "Termin wysyłki upłynął",
         EmailState.UNCERTAIN: "Wynik wysyłki jest niepewny. Sprawdź skrzynkę",
     }
-    state = EmailState(job.state)
-    alias = await session.scalar(
-        select(EmailAccountRow.alias).where(EmailAccountRow.id == draft.account_id)
+    return View(
+        f"{status.account_alias}: {local(locale, LABELS[state], labels[state])}"
     )
-    return View(f"{alias}: {local(locale, LABELS[state], labels[state])}")
 
 
 def keyboard(result: Presentation) -> InlineKeyboardMarkup | None:

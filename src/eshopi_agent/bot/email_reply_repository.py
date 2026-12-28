@@ -1,51 +1,42 @@
-"""Telegram-facing reply requests and draft lifecycle transitions."""
+"""Bot workflows for reply requests, feedback, and draft changes."""
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import timedelta
 from typing import Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 
-from sqlalchemy import delete, select
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import URL
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from eshopi_agent.bot.conversation_context_repository import Target, scope_key
-from eshopi_agent.bot.result_notification_repository import enroll
 from eshopi_agent.bot.task_confirmation import Origin
 from eshopi_agent.bot.tools import Scope
 from eshopi_agent.persistence.email.draft_feedback import (
-    clear_feedback_comment,
     insert_draft_feedback,
     load_locked_feedback_payload,
 )
-from eshopi_agent.shared.database import PostgresStore, database_now
+from eshopi_agent.persistence.email.reply_requests import (
+    ReplyDeliveryStatus,
+    apply_locked_draft_change,
+    apply_reply_policy,
+    find_discardable_revision,
+    find_reply_policy_target,
+    list_open_draft_candidates,
+    load_draft_delivery_status,
+    load_reply_draft,
+    lock_reply_draft_for_change,
+    queue_reply_request,
+    read_reply_request_status,
+    resolve_result_draft_revision,
+)
+from eshopi_agent.shared.database import PostgresStore
 from eshopi_agent.shared.email_reply import (
     FEEDBACK_COMMENT_LIMIT,
     FEEDBACK_REASONS,
-    ReplyAIGrantRow,
     ReplyDraftPayloadRow,
     ReplyDraftRow,
-    ReplyOperationInputRow,
-    ReplyOperationRow,
-    ReplyReferenceRow,
-    ReplyScopeColumns,
-    ReplySourceColumns,
-    source_columns,
-)
-from eshopi_agent.shared.email_reply_authorization import (
-    active_grant,
-    locked_source,
-    monitor_for_alias,
 )
 from eshopi_agent.shared.outbound_email import safe_content
-from eshopi_agent.shared.rows import (
-    EmailAccountRow,
-    OutboundJobRow,
-    ReceiptRow,
-    lock_email_account,
-)
 
 NO_MATCH = "No eligible email reply item matched that reference."
 _PRIVATE_COMMENT = re.compile(
@@ -67,21 +58,6 @@ REPLY_FAILURES = {
 }
 
 
-def has_scope(row: ReplyScopeColumns, scope: Scope) -> bool:
-    return (row.actor_id, row.chat_id, row.bot_id) == (
-        scope.actor,
-        scope.chat,
-        scope.bot,
-    )
-
-
-async def receipt(session: AsyncSession, key: str) -> bool:
-    statement = insert(ReceiptRow).values(delivery_key=key).on_conflict_do_nothing()
-    return (
-        await session.scalar(statement.returning(ReceiptRow.delivery_key)) is not None
-    )
-
-
 @dataclass(frozen=True)
 class ReplyRequest:
     text: str
@@ -98,45 +74,7 @@ class PostgresReplyRequests(PostgresStore):
         self, scope: Scope, alias: str, enable: bool
     ) -> tuple[UUID, int] | None:
         async with self._session() as session:
-            row = (
-                await session.execute(
-                    select(
-                        EmailAccountRow.id, EmailAccountRow.authorization_generation
-                    ).where(EmailAccountRow.alias == alias)
-                )
-            ).one_or_none()
-            if row is None:
-                return None
-            if (
-                enable
-                and await monitor_for_alias(
-                    session, scope.actor, scope.chat, scope.bot, alias
-                )
-                is None
-            ):
-                return None
-            if not enable:
-                grant = await self._grant_for_account(session, scope, row.id)
-                return (grant.id, grant.account_generation) if grant else None
-            return row.id, row.authorization_generation
-
-    @staticmethod
-    async def _grant_for_account(
-        session: AsyncSession, scope: Scope, account_id: UUID
-    ) -> ReplyAIGrantRow | None:
-        result = await session.scalars(
-            select(ReplyAIGrantRow)
-            .where(
-                ReplyAIGrantRow.account_id == account_id,
-                ReplyAIGrantRow.actor_id == scope.actor,
-                ReplyAIGrantRow.chat_id == scope.chat,
-                ReplyAIGrantRow.bot_id == scope.bot,
-                ReplyAIGrantRow.revoked_at.is_(None),
-            )
-            .order_by(ReplyAIGrantRow.activated_at.desc())
-            .limit(1)
-        )
-        return result.one_or_none()
+            return await find_reply_policy_target(session, scope, alias, enable)
 
     async def policy(
         self,
@@ -148,75 +86,14 @@ class PostgresReplyRequests(PostgresStore):
         enable: bool,
     ) -> str:
         async with self._session.begin() as session:
-            now = await database_now(session)
-            if not enable:
-                grant = await session.get(ReplyAIGrantRow, target)
-                if (
-                    grant is None
-                    or not has_scope(grant, scope)
-                    or grant.account_generation != generation
-                ):
-                    return NO_MATCH
-                account = await lock_email_account(session, grant.account_id)
-                await session.refresh(grant)
-                if (
-                    account is None
-                    or account.alias != alias
-                    or grant.revoked_at is not None
-                ):
-                    return NO_MATCH
-                if not await receipt(session, key):
-                    return NO_MATCH
-                grant.revoked_at = now
-                return "Mailbox AI reply authorization revoked."
-            source = await self._discovery(session, scope, alias)
-            if (
-                source is None
-                or source.account_id != target
-                or source.account_generation != generation
-                or await locked_source(session, source) is None
-            ):
-                return NO_MATCH
-            if not await receipt(session, key):
-                return NO_MATCH
-            if await active_grant(session, source) is None:
-                # Close older grants when the account's authorization generation changes.
-                prior = await self._grant_for_account(session, scope, source.account_id)
-                if prior is not None:
-                    prior.revoked_at = now
-                session.add(
-                    ReplyAIGrantRow(
-                        id=uuid4(),
-                        actor_id=scope.actor,
-                        chat_id=scope.chat,
-                        bot_id=scope.bot,
-                        account_id=target,
-                        account_generation=generation,
-                        mailbox="INBOX",
-                        activated_at=now,
-                    )
-                )
+            changed = await apply_reply_policy(
+                session, scope, key, target, generation, alias, enable
+            )
+        if not changed:
+            return NO_MATCH
+        if enable:
             return "Mailbox AI reply authorization enabled."
-
-    @staticmethod
-    async def _discovery(
-        session: AsyncSession, scope: Scope, alias: str
-    ) -> ReplyOperationRow | None:
-        grant = await monitor_for_alias(
-            session, scope.actor, scope.chat, scope.bot, alias
-        )
-        if grant is None:
-            return None
-        return ReplyOperationRow(
-            actor_id=scope.actor,
-            chat_id=scope.chat,
-            bot_id=scope.bot,
-            account_id=grant.email_account_id,
-            account_generation=grant.account_generation,
-            mailbox="INBOX",
-            task_id=grant.task_id,
-            monitor_grant_id=grant.id,
-        )
+        return "Mailbox AI reply authorization revoked."
 
     async def enqueue(
         self,
@@ -243,226 +120,66 @@ class PostgresReplyRequests(PostgresStore):
         expected_revision: int | None = None,
         locale: str = "en",
     ) -> ReplyRequest:
-        scope, key = origin.scope, origin.delivery_key
         async with self._session.begin() as session:
-            old = await session.scalar(
-                select(ReplyOperationRow).where(ReplyOperationRow.receipt_key == key)
+            queued = await queue_reply_request(
+                session,
+                origin.scope,
+                origin.delivery_key,
+                kind,
+                target,
+                language,
+                facts,
+                instructions,
+                expected_revision=expected_revision,
+                locale=locale,
+                notifications=self._notifications,
             )
-            if old is not None:
-                return (
-                    ReplyRequest(f"Email reply request {old.id}", operation_id=old.id)
-                    if has_scope(old, scope)
-                    else ReplyRequest(NO_MATCH)
-                )
-            now = await database_now(session)
-            source: ReplySourceColumns | None
-            uidvalidity = uid = None
-            grant_id = draft_id = None
-            revision = None
-            if kind == "discover":
-                source = await self._discovery(session, scope, str(target))
-            elif kind == "draft":
-                ref = await session.get(ReplyReferenceRow, target)
-                if ref is None or ref.expires_at <= now:
-                    return ReplyRequest(NO_MATCH)
-                source, uidvalidity, uid = ref, ref.uidvalidity, ref.uid
-            else:
-                draft = await session.get(ReplyDraftRow, target)
-                if draft is None or draft.state != "open" or draft.expires_at <= now:
-                    return ReplyRequest(NO_MATCH)
-                source, uidvalidity, uid = draft, draft.uidvalidity, draft.uid
-                grant_id, draft_id, revision = (
-                    draft.reply_ai_grant_id,
-                    draft.id,
-                    draft.revision,
-                )
-            if (
-                source is None
-                or not has_scope(source, scope)
-                or await locked_source(session, source, uidvalidity) is None
-            ):
-                return ReplyRequest(NO_MATCH)
-            if kind != "discover":
-                grant = await active_grant(session, source, grant_id)
-                if grant is None:
-                    return ReplyRequest(NO_MATCH)
-                grant_id = grant.id
-                if kind == "draft":
-                    existing = await session.scalar(
-                        select(ReplyDraftRow.id).where(
-                            ReplyDraftRow.reply_ai_grant_id == grant_id,
-                            ReplyDraftRow.uidvalidity == uidvalidity,
-                            ReplyDraftRow.uid == uid,
-                            ReplyDraftRow.state == "open",
-                            ReplyDraftRow.expires_at > now,
-                        )
-                    )
-                    if existing is not None:
-                        return ReplyRequest(
-                            f"Reply draft {existing} is already open.",
-                            draft_id=existing,
-                        )
-                if draft_id is not None:
-                    current = await session.get(
-                        ReplyDraftRow,
-                        draft_id,
-                        populate_existing=True,
-                        with_for_update=True,
-                    )
-                    if (
-                        current is None
-                        or current.state != "open"
-                        or current.revision != revision
-                        or (
-                            expected_revision is not None
-                            and current.revision != expected_revision
-                        )
-                        or current.expires_at <= now
-                    ):
-                        return ReplyRequest(NO_MATCH)
-                pending = await session.scalar(
-                    select(ReplyOperationRow.id).where(
-                        ReplyOperationRow.account_id == source.account_id,
-                        ReplyOperationRow.account_generation
-                        == source.account_generation,
-                        ReplyOperationRow.actor_id == scope.actor,
-                        ReplyOperationRow.chat_id == scope.chat,
-                        ReplyOperationRow.bot_id == scope.bot,
-                        ReplyOperationRow.uidvalidity == uidvalidity,
-                        ReplyOperationRow.uid == uid,
-                        ReplyOperationRow.state.in_(("queued", "claimed")),
-                    )
-                )
-                if pending is not None:
-                    return ReplyRequest(
-                        "A draft request for that message is already active.",
-                        operation_id=pending,
-                    )
-            if not await receipt(session, key):
-                old = await session.scalar(
-                    select(ReplyOperationRow).where(
-                        ReplyOperationRow.receipt_key == key
-                    )
-                )
-                return (
-                    ReplyRequest(f"Email reply request {old.id}", operation_id=old.id)
-                    if old and has_scope(old, scope)
-                    else ReplyRequest(NO_MATCH)
-                )
-            operation = ReplyOperationRow(
-                **source_columns(source),
-                id=uuid4(),
-                receipt_key=key,
-                kind=kind,
-                state="queued",
-                created_at=now,
-                eligible_until=now + timedelta(minutes=5),
-                reply_ai_grant_id=grant_id,
-                uidvalidity=uidvalidity,
-                uid=uid,
-                draft_id=draft_id,
-                draft_revision=revision,
-            )
-            session.add(operation)
-            await session.flush()
-            if kind != "discover":
-                session.add(
-                    ReplyOperationInputRow(
-                        operation_id=operation.id,
-                        language=language,
-                        facts=list(facts),
-                        instructions=instructions,
-                    )
-                )
-            if self._notifications:
-                enroll(session, scope, "reply_operation", operation.id, locale, now)
+        if queued is None:
+            return ReplyRequest(NO_MATCH)
+        if queued.kind == "open_draft":
             return ReplyRequest(
-                f"Email reply request {operation.id}", operation_id=operation.id
+                f"Reply draft {queued.id} is already open.", draft_id=queued.id
             )
+        if queued.kind == "pending":
+            return ReplyRequest(
+                "A draft request for that message is already active.",
+                operation_id=queued.id,
+            )
+        return ReplyRequest(f"Email reply request {queued.id}", operation_id=queued.id)
 
     async def show_request(
         self, scope: Scope, request_id: UUID, discovery: bool
     ) -> str:
         async with self._session.begin() as session:
-            row = await session.get(ReplyOperationRow, request_id)
-            now = await database_now(session)
-            if (
-                row is None
-                or not has_scope(row, scope)
-                or (row.kind == "discover") != discovery
-                or await locked_source(session, row, row.uidvalidity) is None
-                or (
-                    not discovery
-                    and await active_grant(session, row, row.reply_ai_grant_id) is None
-                )
-            ):
-                return NO_MATCH
-            if row.state in {"queued", "claimed"} and row.eligible_until <= now:
-                return "Email reply request expired."
-            if row.state != "completed":
-                reason = REPLY_FAILURES.get(
-                    row.safe_reason or "", row.safe_reason or ""
-                )
-                return f"Email reply request: {row.state}. {reason}".rstrip()
-            if not discovery:
-                return f"Reply draft {row.draft_id}"
-            refs = (
-                await session.scalars(
-                    select(ReplyReferenceRow)
-                    .where(
-                        ReplyReferenceRow.operation_id == row.id,
-                        ReplyReferenceRow.expires_at > now,
-                    )
-                    .order_by(ReplyReferenceRow.uid.desc())
-                )
-            ).all()
-            account = await session.scalar(
-                select(EmailAccountRow.alias).where(
-                    EmailAccountRow.id == row.account_id
-                )
+            status = await read_reply_request_status(
+                session, scope, request_id, discovery
             )
-            return (
-                "\n".join(
-                    f"{account} | {ref.received_at.isoformat()} | {ref.subject or '(no subject)'} | {ref.id}"
-                    for ref in refs
-                )
-                or "No recent email references are available."
+        if status is None:
+            return NO_MATCH
+        if status.expired_before_processing:
+            return "Email reply request expired."
+        if status.state != "completed":
+            reason = REPLY_FAILURES.get(
+                status.safe_reason or "", status.safe_reason or ""
             )
+            return f"Email reply request: {status.state}. {reason}".rstrip()
+        if not discovery:
+            return f"Reply draft {status.draft_id}"
+        return (
+            "\n".join(
+                f"{status.account_alias} | {ref.received_at.isoformat()} | {ref.subject or '(no subject)'} | {ref.id}"
+                for ref in status.references
+            )
+            or "No recent email references are available."
+        )
 
     async def draft(
         self, scope: Scope, draft_id: UUID, *, expected_revision: int | None = None
     ) -> tuple[ReplyDraftRow, ReplyDraftPayloadRow | None, UUID | None] | None:
         async with self._session.begin() as session:
-            draft = await session.get(ReplyDraftRow, draft_id)
-            now = await database_now(session)
-            if draft is None or not has_scope(draft, scope):
-                return None
-            if draft.state == "queued" and expected_revision is None:
-                job = await session.scalar(
-                    select(OutboundJobRow.id).where(
-                        OutboundJobRow.reply_draft_id == draft.id
-                    )
-                )
-                return draft, None, job
-            if (
-                draft.state != "open"
-                or draft.expires_at <= now
-                or await locked_source(session, draft, draft.uidvalidity) is None
-                or await active_grant(session, draft, draft.reply_ai_grant_id) is None
-            ):
-                return None
-            await session.refresh(draft, with_for_update=True)
-            if (
-                draft.state != "open"
-                or draft.expires_at <= now
-                or (
-                    expected_revision is not None
-                    and draft.revision != expected_revision
-                )
-            ):
-                return None
-            payload = await session.get(ReplyDraftPayloadRow, draft_id)
-            return draft, payload, None
+            return await load_reply_draft(
+                session, scope, draft_id, expected_revision=expected_revision
+            )
 
     async def save_feedback(
         self,
@@ -547,62 +264,60 @@ class PostgresReplyRequests(PostgresStore):
         shorten: bool = False,
     ) -> str:
         async with self._session.begin() as session:
-            draft = await session.get(ReplyDraftRow, draft_id)
-            if draft is None or not has_scope(draft, scope):
+            locked_draft = await lock_reply_draft_for_change(
+                session,
+                scope,
+                draft_id,
+                revision,
+                require_authorization=body is not None
+                or require_authorization
+                or shorten,
+            )
+            if locked_draft is None:
                 return NO_MATCH
-            if (body is not None or require_authorization or shorten) and (
-                await locked_source(session, draft, draft.uidvalidity) is None
-                or await active_grant(session, draft, draft.reply_ai_grant_id) is None
-            ):
-                return NO_MATCH
-            await session.refresh(draft, with_for_update=True)
-            now = await database_now(session)
-            if (
-                draft.state != "open"
-                or draft.expires_at <= now
-                or draft.revision != revision
-            ):
-                return NO_MATCH
-            payload = await session.get(ReplyDraftPayloadRow, draft_id)
-            if payload is None:
-                return NO_MATCH
+            draft, payload, now = locked_draft
             if shorten:
                 body = shorten_draft(payload.body, payload.courtesy_spans)
                 if body is None:
                     return "shortening_unavailable"
-            if not await receipt(session, key):
+            if not await apply_locked_draft_change(
+                session, key, draft, payload, body, now
+            ):
                 return NO_MATCH
-            await clear_feedback_comment(session, draft.id, draft.revision)
-            draft.updated_at = now
             if body is None:
-                draft.state = "discarded"
-                await session.execute(
-                    delete(ReplyDraftPayloadRow).where(
-                        ReplyDraftPayloadRow.draft_id == draft_id
-                    )
-                )
                 return "Reply draft discarded."
-            payload.body = body
-            payload.courtesy_spans = None
-            draft.revision += 1
-            draft.expires_at = now + timedelta(days=7)
             return f"Reply draft {draft.id} updated to revision {draft.revision}."
 
     async def discard_revision(self, scope: Scope, draft_id: UUID) -> int | None:
         async with self._session() as session:
-            now = await database_now(session)
-            return (
-                await session.scalars(
-                    select(ReplyDraftRow.revision).where(
-                        ReplyDraftRow.id == draft_id,
-                        ReplyDraftRow.actor_id == scope.actor,
-                        ReplyDraftRow.chat_id == scope.chat,
-                        ReplyDraftRow.bot_id == scope.bot,
-                        ReplyDraftRow.state == "open",
-                        ReplyDraftRow.expires_at > now,
-                    )
-                )
-            ).one_or_none()
+            return await find_discardable_revision(session, scope, draft_id)
+
+    async def resolve_result_draft(
+        self, scope: Scope, operation_id: UUID
+    ) -> Target | None:
+        async with self._session() as session:
+            resolved = await resolve_result_draft_revision(session, scope, operation_id)
+        return Target("draft", *resolved) if resolved is not None else None
+
+    async def open_draft_candidates(
+        self, scope: Scope, alias: str | None, focus: Target | None
+    ) -> tuple[bool, Sequence[tuple[UUID, int, UUID]]]:
+        async with self._session() as session:
+            return await list_open_draft_candidates(
+                session,
+                scope,
+                alias,
+                focus.kind if focus is not None else None,
+                focus.id if focus is not None else None,
+            )
+
+    async def delivery_status(
+        self, scope: Scope, draft_id: UUID, draft_revision: int
+    ) -> ReplyDeliveryStatus | None:
+        async with self._session.begin() as session:
+            return await load_draft_delivery_status(
+                session, scope, draft_id, draft_revision
+            )
 
 
 def safe_feedback_comment(

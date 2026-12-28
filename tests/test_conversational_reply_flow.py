@@ -30,6 +30,7 @@ from eshopi_agent.shared.email_reply import (
     ReplyOperationInputRow,
     ReplyOperationRow,
 )
+from eshopi_agent.shared.outbound_email import ApprovedEmail, EmailState
 from eshopi_agent.shared.tasks import Definition, Frequency, ReminderScope, Schedule
 from eshopi_agent.worker import email_reply_service
 from eshopi_agent.worker.email_imap import MailContent, RecentMessage, reply_envelope
@@ -451,6 +452,26 @@ def test_private_reply_flow_has_automatic_results_and_revision_bound_controls(
                 )
                 assert approval is not None
                 assert "Email queued." in await commands.confirm(approval)
+                queued_reply = ApprovedEmail.model_validate_json(
+                    approval.intent.arguments
+                )
+                draft_id = queued_reply.reply_draft_id
+                draft_revision = queued_reply.reply_revision
+                assert draft_id is not None and draft_revision is not None
+                status = await requests.delivery_status(SCOPE, draft_id, draft_revision)
+                assert status is not None and status.state == EmailState.QUEUED
+                assert (
+                    await requests.delivery_status(SCOPE, draft_id, draft_revision - 1)
+                    is None
+                )
+                assert (
+                    await requests.delivery_status(
+                        Scope(SCOPE.actor, SCOPE.chat + 1, SCOPE.bot),
+                        draft_id,
+                        draft_revision,
+                    )
+                    is None
+                )
                 assert (
                     confirmation.verify(
                         SCOPE, PreviewReply(preview.text, SCOPE.bot, SCOPE.chat)

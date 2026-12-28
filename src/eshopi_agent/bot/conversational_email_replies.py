@@ -4,9 +4,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from typing import Literal
-from uuid import UUID
 
-from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from eshopi_agent.bot.conversation_context_repository import (
@@ -21,13 +19,16 @@ from eshopi_agent.bot.email_reply_repository import (
     NO_MATCH,
     FeedbackOutcome,
     PostgresReplyRequests,
-    has_scope,
 )
 from eshopi_agent.bot.outbound_email_repository import (
     PostgresOutboundQueue,
     approved_reply,
 )
-from eshopi_agent.bot.result_notifications import delivery_view, draft_view, local
+from eshopi_agent.bot.result_notifications import (
+    draft_view,
+    local,
+    render_delivery_status,
+)
 from eshopi_agent.bot.task_confirmation import (
     CONTEXT_DISCARD,
     SEND_REPLY,
@@ -36,16 +37,12 @@ from eshopi_agent.bot.task_confirmation import (
 )
 from eshopi_agent.bot.tools import Intent, Prepared, Scope
 from eshopi_agent.shared.conversational_replies import ConversationViewRow
-from eshopi_agent.shared.database import database_now
 from eshopi_agent.shared.email_reply import (
     FEEDBACK_COMMENT_LIMIT,
     FEEDBACK_REASONS,
-    ReplyDraftRow,
-    ReplyOperationRow,
 )
 from eshopi_agent.shared.outbound_email import safe_content
 from eshopi_agent.shared.reply_facts import parcel_facts
-from eshopi_agent.shared.rows import EmailAccountRow, OutboundJobRow
 from eshopi_agent.shared.tasks import StoreUnavailable
 
 type Language = Literal["en", "pl"]
@@ -515,7 +512,7 @@ class ConversationalReplies:
                 return self._choose(locale)
             target, action = latest, "review"
         if target and target.kind == "operation":
-            target = await self._result_target(scope, target.id)
+            target = await self._requests.resolve_result_draft(scope, target.id)
             if target is None:
                 return Presentation(
                     local(
@@ -559,30 +556,12 @@ class ConversationalReplies:
                 )
             )
         if action == "status":
-            async with self._requests._session.begin() as session:
-                job_id = await session.scalar(
-                    select(OutboundJobRow.id)
-                    .join(
-                        ReplyDraftRow, ReplyDraftRow.id == OutboundJobRow.reply_draft_id
-                    )
-                    .where(
-                        ReplyDraftRow.id == target.id,
-                        ReplyDraftRow.revision == target.revision,
-                        OutboundJobRow.actor_id == scope.actor,
-                        OutboundJobRow.chat_id == scope.chat,
-                        OutboundJobRow.bot_id == scope.bot,
-                    )
-                )
-                view = (
-                    await delivery_view(session, scope, job_id, locale)
-                    if job_id
-                    else None
-                )
-                return (
-                    Presentation(view.text)
-                    if view is not None
-                    else self.unavailable(locale)
-                )
+            status = await self._requests.delivery_status(
+                scope, target.id, target.revision
+            )
+            if status is None:
+                return self.unavailable(locale)
+            return Presentation(render_delivery_status(status, locale).text)
         return await self._draft_action(
             origin, action, intent, target, version, locale, confirmation
         )
@@ -607,68 +586,28 @@ class ConversationalReplies:
             )
         )
 
-    async def _result_target(self, scope: Scope, operation_id: UUID) -> Target | None:
-        async with self._requests._session() as session:
-            row = await session.get(ReplyOperationRow, operation_id)
-            if row is None or not has_scope(row, scope) or row.draft_id is None:
-                return None
-            revision = (
-                row.result_draft_revision
-                if row.state == "completed"
-                else (
-                    row.draft_revision if row.state in {"failed", "expired"} else None
-                )
-            )
-            return Target("draft", row.draft_id, revision) if revision else None
-
     async def _latest(
         self, scope: Scope, alias: str | None, focus: Target | None
     ) -> Target | None:
-        async with self._requests._session() as session:
-            query = select(
-                ReplyDraftRow.id, ReplyDraftRow.revision, ReplyDraftRow.account_id
-            ).where(
-                ReplyDraftRow.actor_id == scope.actor,
-                ReplyDraftRow.chat_id == scope.chat,
-                ReplyDraftRow.bot_id == scope.bot,
-                ReplyDraftRow.state == "open",
-                ReplyDraftRow.expires_at > await database_now(session),
-            )
-            explicit = alias is not None
-            if alias is not None:
-                query = query.join(
-                    EmailAccountRow, EmailAccountRow.id == ReplyDraftRow.account_id
-                ).where(EmailAccountRow.alias == alias)
-            elif focus is not None and focus.kind in {"draft", "operation"}:
-                source = (
-                    await session.get(ReplyDraftRow, focus.id)
-                    if focus.kind == "draft"
-                    else await session.get(ReplyOperationRow, focus.id)
-                )
-                if source is not None and has_scope(source, scope):
-                    query = query.where(ReplyDraftRow.account_id == source.account_id)
-                    explicit = True
-            rows = (
-                await session.execute(
-                    query.order_by(
-                        ReplyDraftRow.updated_at.desc(), ReplyDraftRow.id
-                    ).limit(30)
-                )
-            ).all()
+        account_selected, candidates = await self._requests.open_draft_candidates(
+            scope, alias, focus
+        )
         found: Target | None = None
-        account = None
-        for draft_id, revision, account_id in rows:
-            if account_id == account:
+        found_account_id = None
+        for draft_id, revision, account_id in candidates:
+            if account_id == found_account_id:
                 continue
             if (
                 await self._requests.draft(scope, draft_id, expected_revision=revision)
-                is not None
+                is None
             ):
-                if found is not None:
-                    return None
-                found, account = Target("draft", draft_id, revision), account_id
-                if explicit:
-                    break
+                continue
+            if found is not None:
+                return None
+            found = Target("draft", draft_id, revision)
+            found_account_id = account_id
+            if account_selected:
+                break
         return found
 
     async def _draft_action(

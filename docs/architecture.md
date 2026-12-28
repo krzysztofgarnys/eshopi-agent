@@ -149,6 +149,16 @@ the existing transaction ordering. The coordinated two-stage cutover preserves e
 account and scheduler state. Back up the key separately from PostgreSQL and verify that
 the original key can decrypt an isolated restore. Encryption key rotation is deferred.
 
+### Bot-side email reply requests
+
+The [Bot reply workflow](../src/eshopi_agent/bot/email_reply_repository.py) owns
+its existing transactions and renders command outcomes. It passes the same
+session to the [reply request persistence functions](../src/eshopi_agent/persistence/email/reply_requests.py)
+for scoped lookups, locked authorization, receipts, and draft changes. Queueing
+commits the receipt, operation, temporary inputs, and any automatic result
+notice together. Conversational lookup uses the same restricted role and
+rechecks the exact draft revision before review or further action.
+
 ### Prompt versions and evaluation evidence
 
 The [prompt persistence package](../src/eshopi_agent/persistence/prompts/) owns
