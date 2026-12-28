@@ -11,7 +11,6 @@ from sqlalchemy.engine import URL
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eshopi_agent.bot.tools import Scope
 from eshopi_agent.persistence.conversation.result_notifications import (
     register_result_notification,
 )
@@ -35,6 +34,7 @@ from eshopi_agent.persistence.email.reply_models import (
 )
 from eshopi_agent.persistence.email.sender import load_enabled_sender
 from eshopi_agent.persistence.tasks.models import ReceiptRow
+from eshopi_agent.shared.conversation_views import Scope
 from eshopi_agent.shared.email_message import ReplyThread
 from eshopi_agent.shared.outbound_email import (
     ApprovedEmail,
@@ -57,7 +57,7 @@ class StatusResult:
     status: EmailStatus | None
 
 
-def approved_reply(
+def project_reply_for_approval(
     draft: ReplyDraftRow,
     payload: ReplyDraftPayloadRow,
     sender: SenderIdentity,
@@ -88,7 +88,7 @@ def approved_reply(
     )
 
 
-def _scope(scope: Scope) -> tuple[ColumnElement[bool], ...]:
+def _outbound_job_scope(scope: Scope) -> tuple[ColumnElement[bool], ...]:
     return (
         OutboundJobRow.actor_id == scope.actor,
         OutboundJobRow.chat_id == scope.chat,
@@ -96,11 +96,13 @@ def _scope(scope: Scope) -> tuple[ColumnElement[bool], ...]:
     )
 
 
-async def _receipt(session: AsyncSession, scope: Scope, key: str) -> UUID | None:
+async def _find_scoped_job_by_receipt(
+    session: AsyncSession, scope: Scope, key: str
+) -> UUID | None:
     return (
         await session.scalars(
             select(OutboundJobRow.id).where(
-                OutboundJobRow.receipt_key == key, *_scope(scope)
+                OutboundJobRow.receipt_key == key, *_outbound_job_scope(scope)
             )
         )
     ).one_or_none()
@@ -125,7 +127,7 @@ class PostgresOutboundQueue(PostgresStore):
         except (SQLAlchemyError, ValueError):
             raise StoreUnavailable from None
 
-    async def _locked_reply(
+    async def _lock_authorized_reply_for_queueing(
         self, session: AsyncSession, scope: Scope, email: ApprovedEmail
     ) -> tuple[LockedEmailAccount | None, ReplyDraftRow | None]:
         draft = await session.get(ReplyDraftRow, email.reply_draft_id)
@@ -153,10 +155,12 @@ class PostgresOutboundQueue(PostgresStore):
             async with self._session.begin() as session:
                 draft = None
                 if email.reply_draft_id is not None:
-                    account, draft = await self._locked_reply(session, scope, email)
+                    account, draft = await self._lock_authorized_reply_for_queueing(
+                        session, scope, email
+                    )
                 else:
                     account = await lock_email_account(session, sender.account_id)
-                existing = await _receipt(session, scope, key)
+                existing = await _find_scoped_job_by_receipt(session, scope, key)
                 if existing is not None:
                     return QueueResult(existing, "queued")
                 if (
@@ -172,7 +176,8 @@ class PostgresOutboundQueue(PostgresStore):
                         return QueueResult(None, "authorization_changed")
                     linked = await session.scalar(
                         select(OutboundJobRow.id).where(
-                            OutboundJobRow.reply_draft_id == draft.id, *_scope(scope)
+                            OutboundJobRow.reply_draft_id == draft.id,
+                            *_outbound_job_scope(scope),
                         )
                     )
                     if linked is not None:
@@ -182,7 +187,7 @@ class PostgresOutboundQueue(PostgresStore):
                         draft.state != "open"
                         or draft.expires_at <= await database_now(session)
                         or payload is None
-                        or approved_reply(
+                        or project_reply_for_approval(
                             draft, payload, sender, locale=email.reply_locale
                         )
                         != email
@@ -195,7 +200,7 @@ class PostgresOutboundQueue(PostgresStore):
                     .returning(ReceiptRow.delivery_key)
                 )
                 if receipt is None:
-                    existing = await _receipt(session, scope, key)
+                    existing = await _find_scoped_job_by_receipt(session, scope, key)
                     return QueueResult(
                         existing, "queued" if existing else "already_processed"
                     )
@@ -260,7 +265,7 @@ class PostgresOutboundQueue(PostgresStore):
         except (SQLAlchemyError, ValueError):
             try:
                 async with self._session() as session:
-                    saved = await _receipt(session, scope, key)
+                    saved = await _find_scoped_job_by_receipt(session, scope, key)
                     if saved is not None:
                         return QueueResult(saved, "queued")
             except SQLAlchemyError:
@@ -279,7 +284,9 @@ class PostgresOutboundQueue(PostgresStore):
                             OutboundJobRow.created_at,
                             OutboundJobRow.updated_at,
                             OutboundJobRow.settled_at,
-                        ).where(OutboundJobRow.id == job_id, *_scope(scope))
+                        ).where(
+                            OutboundJobRow.id == job_id, *_outbound_job_scope(scope)
+                        )
                     )
                 ).one_or_none()
                 if row is None:

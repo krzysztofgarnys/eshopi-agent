@@ -6,10 +6,12 @@ from uuid import UUID
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from eshopi_agent.bot.email_reply_repository import NO_MATCH, PostgresReplyRequests
-from eshopi_agent.bot.outbound_email_repository import (
-    PostgresOutboundQueue,
-    approved_reply,
+from eshopi_agent.bot.reply_messages import (
+    NO_MATCH,
+    render_draft_change,
+    render_reply_policy_change,
+    render_reply_request,
+    render_reply_request_status,
 )
 from eshopi_agent.bot.task_confirmation import (
     CONTEXT_DISCARD,
@@ -18,6 +20,11 @@ from eshopi_agent.bot.task_confirmation import (
     Origin,
 )
 from eshopi_agent.bot.tools import Approval, Intent, Prepared
+from eshopi_agent.persistence.email.outbound_queue import (
+    PostgresOutboundQueue,
+    project_reply_for_approval,
+)
+from eshopi_agent.persistence.email.reply_store import PostgresReplyRequests
 from eshopi_agent.shared.outbound_email import ApprovedEmail, safe_content
 from eshopi_agent.shared.tasks import StoreUnavailable
 
@@ -66,7 +73,10 @@ class ReplyCommands:
                 if extra or re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", argument) is None:
                     return NO_MATCH
                 if command == "list recent email in":
-                    return await self._requests.enqueue(origin, "discover", argument)
+                    queued = await self._requests.queue_request(
+                        scope, origin.delivery_key, "discover", argument
+                    )
+                    return render_reply_request(queued)
                 enable = command.startswith("enable")
                 policy = await self._requests.policy_target(scope, argument, enable)
                 if policy is None:
@@ -127,13 +137,22 @@ class ReplyCommands:
                 if not all(safe_content(value) for value in [instructions, *facts]):
                     return NO_MATCH
                 kind = "draft" if command == "draft a reply to" else "regenerate"
-                return await self._requests.enqueue(
-                    origin, kind, target, language, tuple(facts), instructions
+                queued = await self._requests.queue_request(
+                    scope,
+                    origin.delivery_key,
+                    kind,
+                    target,
+                    language,
+                    tuple(facts),
+                    instructions,
                 )
+                return render_reply_request(queued)
             if command in {"show recent email", "show reply request"} and not extra:
-                return await self._requests.show_request(
-                    scope, target, command == "show recent email"
+                discovery = command == "show recent email"
+                status = await self._requests.read_request_status(
+                    scope, target, discovery
                 )
+                return render_reply_request_status(status, discovery)
             return await self._draft_command(
                 origin, confirmation, command, target, extra
             )
@@ -194,15 +213,16 @@ class ReplyCommands:
                 or not safe_content(body, multiline=True)
             ):
                 return "Supply a bounded plain-text reply."
-            return await self._requests.change(
+            changed = await self._requests.change_draft(
                 scope, origin.delivery_key, draft.id, draft.revision, body
             )
+            return render_draft_change(draft.id, changed)
         if extra or payload is None:
             return NO_MATCH
         if command != "send reply draft":
             return NO_MATCH
         sender = await self._outbound.reply_sender(draft.account_id)
-        email = approved_reply(draft, payload, sender) if sender else None
+        email = project_reply_for_approval(draft, payload, sender) if sender else None
         if email is None:
             return "Sending is unavailable for this draft."
         prepared = Prepared(Intent(SEND_REPLY, email.model_dump_json()))
@@ -231,10 +251,11 @@ class ReplyCommands:
                 return NO_MATCH
             data = json.loads(raw)
             if operation in {DISCARD, CONTEXT_DISCARD}:
-                changed = await self._requests.change(
+                draft_id = UUID(data["draft"])
+                changed = await self._requests.change_draft(
                     scope,
                     key,
-                    UUID(data["draft"]),
+                    draft_id,
                     data["revision"],
                     None,
                     require_authorization=operation == CONTEXT_DISCARD,
@@ -242,12 +263,12 @@ class ReplyCommands:
                 if operation == CONTEXT_DISCARD and data.get("locale") == "pl":
                     return (
                         "Odrzucono wersję roboczą."
-                        if changed != NO_MATCH
+                        if changed is not None
                         else "Ta wersja robocza jest niedostępna."
                     )
-                return changed
+                return render_draft_change(draft_id, changed)
             if operation == POLICY:
-                return await self._requests.policy(
+                changed = await self._requests.apply_policy(
                     scope,
                     key,
                     UUID(data["target"]),
@@ -255,6 +276,7 @@ class ReplyCommands:
                     data["alias"],
                     data["enable"],
                 )
+                return render_reply_policy_change(changed, data["enable"])
         except (ValueError, TypeError, KeyError, SQLAlchemyError, StoreUnavailable):
             pass
         return NO_MATCH

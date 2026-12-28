@@ -3,8 +3,8 @@ from contextlib import asynccontextmanager
 
 from sqlalchemy.engine import URL
 
-from eshopi_agent.bot.outbound_email_repository import PostgresOutboundQueue
 from eshopi_agent.persistence.email.accounts import PostgresEmailAccounts
+from eshopi_agent.persistence.email.outbound_queue import PostgresOutboundQueue
 from eshopi_agent.persistence.email.smtp_profiles import (
     PostgresSmtpProfiles,
     SmtpSettings,

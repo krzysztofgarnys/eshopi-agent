@@ -11,7 +11,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
-from eshopi_agent.bot.outbound_email_repository import QueueResult, StatusResult
 from eshopi_agent.bot.smtp_email_tools import OutboundQueue, smtp_tools
 from eshopi_agent.bot.tools import (
     Intent,
@@ -22,6 +21,7 @@ from eshopi_agent.bot.tools import (
     ToolExecutor,
     ToolRejected,
 )
+from eshopi_agent.persistence.email.outbound_queue import QueueResult, StatusResult
 from eshopi_agent.shared.tasks import (
     Change,
     Definition,

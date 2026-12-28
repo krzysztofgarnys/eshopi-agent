@@ -8,7 +8,11 @@ import pytest
 from sqlalchemy import select, update
 
 from eshopi_agent.bot.email_reply_commands import ReplyCommands
-from eshopi_agent.bot.email_reply_repository import NO_MATCH, PostgresReplyRequests
+from eshopi_agent.bot.reply_messages import (
+    NO_MATCH,
+    render_reply_request,
+    render_reply_request_status,
+)
 from eshopi_agent.bot.task_confirmation import Origin, PreviewReply
 from eshopi_agent.bot.task_management import BAD_CONFIRMATION, TaskManagement
 from eshopi_agent.bot.tools import Scope
@@ -16,6 +20,7 @@ from eshopi_agent.integrations.imap import RecentMessage, reply_envelope
 from eshopi_agent.integrations.openai_reply import INSTRUCTIONS
 from eshopi_agent.integrations.smtp import mime_message
 from eshopi_agent.persistence.conversation.context import PostgresConversationContext
+from eshopi_agent.persistence.email.outbound_execution import PostgresOutboundWorker
 from eshopi_agent.persistence.email.outbound_models import (
     OutboundAttemptRow,
     OutboundJobRow,
@@ -28,6 +33,7 @@ from eshopi_agent.persistence.email.reply_models import (
     ReplyOperationInputRow,
     ReplyOperationRow,
 )
+from eshopi_agent.persistence.email.reply_store import PostgresReplyRequests
 from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
 from eshopi_agent.shared.conversation_views import Target, View
 from eshopi_agent.shared.email_execution import ModelObservation
@@ -39,7 +45,6 @@ from eshopi_agent.shared.tasks import (
     ReminderScope,
     Schedule,
 )
-from eshopi_agent.worker.outbound_email_repository import PostgresOutboundWorker
 from tests.fixtures.credential_store import restricted_roles, scoped_store
 from tests.fixtures.email_monitoring import isolated_database
 from tests.fixtures.outbound_email import configured_queue
@@ -132,7 +137,12 @@ def test_user_requested_reply_lifecycle_and_revocation() -> None:
                     (await ask(f"Show recent email {discovery}")).split()[-1]
                 )
                 assert (
-                    await requests.show_request(Scope(99, 101, 102), discovery, True)
+                    render_reply_request_status(
+                        await requests.read_request_status(
+                            Scope(99, 101, 102), discovery, True
+                        ),
+                        True,
+                    )
                     == NO_MATCH
                 )
                 assert await ask(f"Draft a reply to {reference}") == NO_MATCH
@@ -373,24 +383,23 @@ def test_expired_model_dispatch_claim_is_never_retried() -> None:
                 ).kind == OutcomeKind.CREATED
                 target = await requests.policy_target(SCOPE, "outbox", True)
                 assert target is not None
-                assert (
-                    await requests.policy(SCOPE, "grant", *target, "outbox", True)
-                    != NO_MATCH
+                assert await requests.apply_policy(
+                    SCOPE, "grant", *target, "outbox", True
                 )
-                clock = int(datetime.now(UTC).timestamp())
-                lookup = await requests.enqueue(
-                    Origin(SCOPE, "discover", clock), "discover", "outbox"
+                lookup = render_reply_request(
+                    await requests.queue_request(
+                        SCOPE, "discover", "discover", "outbox"
+                    )
                 )
                 claim = await worker.claim_next_operation(SCOPE.actor, SCOPE.bot)
                 assert claim and str(claim.id) in lookup
                 await worker.publish_recent_references(
                     claim, 7, [RecentMessage(42, datetime.now(UTC), "Question")]
                 )
-                ref = UUID(
-                    (await requests.show_request(SCOPE, claim.id, True)).split()[-1]
-                )
-                response = await requests.enqueue(
-                    Origin(SCOPE, "draft", clock), "draft", ref
+                status = await requests.read_request_status(SCOPE, claim.id, True)
+                ref = UUID(render_reply_request_status(status, True).split()[-1])
+                response = render_reply_request(
+                    await requests.queue_request(SCOPE, "draft", "draft", ref)
                 )
                 claim = await worker.claim_next_operation(SCOPE.actor, SCOPE.bot)
                 assert claim and str(claim.id) in response
@@ -422,7 +431,10 @@ def test_expired_model_dispatch_claim_is_never_retried() -> None:
                     assert await session.get(ReplyOperationInputRow, claim.id) is None
                 assert (
                     "earlier model request could not be verified"
-                    in await requests.show_request(SCOPE, claim.id, False)
+                    in render_reply_request_status(
+                        await requests.read_request_status(SCOPE, claim.id, False),
+                        False,
+                    )
                 )
 
         run(scenario())

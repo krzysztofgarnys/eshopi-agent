@@ -24,14 +24,15 @@ from uuid import UUID
 
 from eshopi_agent.integrations.imap import BoundedIMAP, ImapFailure
 from eshopi_agent.shared.email_accounts import SmtpEndpoint
-from eshopi_agent.shared.outbound_email import MessageContent, mailbox
+from eshopi_agent.shared.outbound_email import (
+    CONNECTION_FAILURES,
+    MessageContent,
+    mailbox,
+)
 
 MAX_INPUT = 48_000
 TRANSPORT_SECONDS = 30
 OPERATION_SECONDS = 8
-CONNECTION_FAILURES = frozenset(
-    {"connection_failed", "tls_failed", "authentication_failed"}
-)
 
 
 def _strict_reply(self: smtplib.SMTP) -> tuple[int, bytes]:

@@ -10,8 +10,6 @@ import pytest
 from sqlalchemy import event, insert, select, update
 
 from eshopi_agent import prompt_improvement, prompt_ops
-from eshopi_agent.bot.email_reply_repository import PostgresReplyRequests
-from eshopi_agent.bot.task_confirmation import Origin
 from eshopi_agent.bot.tools import Scope
 from eshopi_agent.integrations.imap import RecentMessage
 from eshopi_agent.persistence.conversation.context import PostgresConversationContext
@@ -23,6 +21,7 @@ from eshopi_agent.persistence.email.reply_models import (
     ReplyOperationRow,
     ReplyReferenceRow,
 )
+from eshopi_agent.persistence.email.reply_store import PostgresReplyRequests
 from eshopi_agent.persistence.prompts.versions import PromptStore
 from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
 from eshopi_agent.prompt_eval_cases import DATASETS, ReplyCase, content_id
@@ -113,14 +112,11 @@ def test_retained_feedback_drives_additive_synthetic_regression(
                 )
                 target = await requests.policy_target(SCOPE, alias, True)
                 assert target is not None
-                await requests.policy(SCOPE, "improvement-policy", *target, alias, True)
+                await requests.apply_policy(
+                    SCOPE, "improvement-policy", *target, alias, True
+                )
 
-                def origin() -> Origin:
-                    return Origin(
-                        SCOPE, uuid4().hex, int(datetime.now(UTC).timestamp())
-                    )
-
-                await requests.request(origin(), "discover", alias)
+                await requests.queue_request(SCOPE, uuid4().hex, "discover", alias)
                 lookup = await worker.claim_next_operation(SCOPE.actor, SCOPE.bot)
                 assert lookup is not None
                 await worker.publish_recent_references(
@@ -138,9 +134,15 @@ def test_retained_feedback_drives_additive_synthetic_regression(
                     (None, {}),
                 )
                 for index, (reason, lifecycle) in enumerate(history, start=1):
-                    request = await requests.request(origin(), "draft", reference)
+                    request = await requests.queue_request(
+                        SCOPE, uuid4().hex, "draft", reference
+                    )
                     work = await worker.claim_next_operation(SCOPE.actor, SCOPE.bot)
-                    assert work is not None and work.id == request.operation_id
+                    assert (
+                        request is not None
+                        and work is not None
+                        and work.id == request.id
+                    )
                     assert await worker.record_model_dispatch(work) is not None
                     await worker.publish_generated_draft(
                         work, "Private draft sentinel for feedback test.", None

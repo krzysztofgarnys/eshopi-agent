@@ -7,15 +7,6 @@ from typing import Literal
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from eshopi_agent.bot.email_reply_repository import (
-    NO_MATCH,
-    FeedbackOutcome,
-    PostgresReplyRequests,
-)
-from eshopi_agent.bot.outbound_email_repository import (
-    PostgresOutboundQueue,
-    approved_reply,
-)
 from eshopi_agent.bot.result_notifications import (
     draft_view,
     local,
@@ -33,6 +24,14 @@ from eshopi_agent.persistence.conversation.context import (
     PostgresConversationContext,
 )
 from eshopi_agent.persistence.conversation.models import ConversationViewRow
+from eshopi_agent.persistence.email.outbound_queue import (
+    PostgresOutboundQueue,
+    project_reply_for_approval,
+)
+from eshopi_agent.persistence.email.reply_store import (
+    FeedbackOutcome,
+    PostgresReplyRequests,
+)
 from eshopi_agent.shared.conversation_views import (
     CALLBACK_PREFIX,
     Presentation,
@@ -476,8 +475,8 @@ class ConversationalReplies:
         if revision_followup and (focus is None or focus.kind != "draft"):
             return self.unavailable(locale)
         if action == "discover" and intent.alias:
-            request = await self._requests.request(
-                origin, "discover", intent.alias, locale=locale
+            request = await self._requests.queue_request(
+                scope, origin.delivery_key, "discover", intent.alias, locale=locale
             )
             return (
                 Presentation(
@@ -487,7 +486,7 @@ class ConversationalReplies:
                         "Opublikuję tutaj listę ostatnich e-maili.",
                     )
                 )
-                if request.operation_id
+                if request is not None and request.kind != "open_draft"
                 else self.unavailable(locale)
             )
         if anchor_id is not None:
@@ -526,12 +525,12 @@ class ConversationalReplies:
         if target is None:
             return self._choose(locale)
         if action == "draft" and target.kind == "email":
-            request = await self._requests.request(
-                origin, "draft", target.id, locale=locale
+            request = await self._requests.queue_request(
+                scope, origin.delivery_key, "draft", target.id, locale=locale
             )
-            if request.operation_id:
+            if request is not None and request.kind != "open_draft":
                 await self.context.set_focus(
-                    scope, version, Target("operation", request.operation_id)
+                    scope, version, Target("operation", request.id)
                 )
                 return Presentation(
                     local(
@@ -540,8 +539,8 @@ class ConversationalReplies:
                         "Opublikuję tutaj wynik przygotowania odpowiedzi.",
                     )
                 )
-            if request.draft_id:
-                current = await self._requests.draft(scope, request.draft_id)
+            if request is not None and request.kind == "open_draft":
+                current = await self._requests.draft(scope, request.id)
                 if current is not None and current[1] is not None:
                     target = Target("draft", current[0].id, current[0].revision)
                     action = "review"
@@ -633,8 +632,9 @@ class ConversationalReplies:
         if payload is None:
             return self.unavailable(locale)
         if action == "regenerate":
-            request = await self._requests.request(
-                origin,
+            request = await self._requests.queue_request(
+                scope,
+                origin.delivery_key,
                 "regenerate",
                 draft_id,
                 intent.language,
@@ -643,9 +643,9 @@ class ConversationalReplies:
                 expected_revision=revision,
                 locale=locale,
             )
-            if request.operation_id:
+            if request is not None and request.kind != "open_draft":
                 await self.context.set_focus(
-                    scope, version, Target("operation", request.operation_id)
+                    scope, version, Target("operation", request.id)
                 )
                 return Presentation(
                     local(
@@ -656,7 +656,7 @@ class ConversationalReplies:
                 )
             return self.unavailable(locale)
         if action in {"shorten", "edit"}:
-            changed = await self._requests.change(
+            changed = await self._requests.change_draft(
                 scope,
                 origin.delivery_key,
                 draft_id,
@@ -673,7 +673,7 @@ class ConversationalReplies:
                         "Wyślij krótszą odpowiedź w bloku Treść:.",
                     )
                 )
-            if changed == NO_MATCH:
+            if changed is None:
                 return self.unavailable(locale)
             return await self._draft_action(
                 origin,
@@ -716,7 +716,7 @@ class ConversationalReplies:
                 )
             )
         elif action == "send" and sender is not None:
-            email = approved_reply(
+            email = project_reply_for_approval(
                 draft, payload, sender, locale="pl" if locale == "pl" else "en"
             )
             if email is None:

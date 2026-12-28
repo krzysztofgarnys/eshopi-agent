@@ -1,15 +1,11 @@
-"""Bot workflows for reply requests, feedback, and draft changes."""
+"""Bot-role transactions for reply requests, feedback, and draft changes."""
 
-import re
 from collections.abc import Sequence
-from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
 from sqlalchemy.engine import URL
 
-from eshopi_agent.bot.task_confirmation import Origin
-from eshopi_agent.bot.tools import Scope
 from eshopi_agent.persistence.conversation.context import scope_key
 from eshopi_agent.persistence.database import PostgresStore
 from eshopi_agent.persistence.email.draft_feedback import (
@@ -21,7 +17,9 @@ from eshopi_agent.persistence.email.reply_models import (
     ReplyDraftRow,
 )
 from eshopi_agent.persistence.email.reply_requests import (
+    QueuedReplyRequest,
     ReplyDeliveryStatus,
+    ReplyRequestStatus,
     apply_locked_draft_change,
     apply_reply_policy,
     find_discardable_revision,
@@ -34,38 +32,15 @@ from eshopi_agent.persistence.email.reply_requests import (
     read_reply_request_status,
     resolve_result_draft_revision,
 )
-from eshopi_agent.shared.conversation_views import Target
+from eshopi_agent.shared.conversation_views import Scope, Target
 from eshopi_agent.shared.email_reply import (
-    FEEDBACK_COMMENT_LIMIT,
     FEEDBACK_REASONS,
+    safe_feedback_comment,
 )
-from eshopi_agent.shared.outbound_email import safe_content
-
-NO_MATCH = "No eligible email reply item matched that reference."
-_PRIVATE_COMMENT = re.compile(
-    r"(?im)^\s*(?:>|(?:from|to|cc|bcc|subject|date|sent|od|do|temat):)"
-    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:password|passcode|otp|api[ _-]?key|"
-    r"secret|access token|hasło|klucz)\s*[:=]|\b(?:sk-|gh[pousr]_|github_pat_)[a-z0-9_-]{16,}"
-    r"|\b\d{7,12}:[a-z0-9_-]{28,}\b|(?<!\w)[a-z0-9_-]{43}=(?!\w)"
-    r"|\b(?:akia|asia)[a-z0-9]{16}\b|\b(?:bearer|basic)\s+[a-z0-9+/_.=-]{16,}"
-    r"|\w[\w.+-]*@[\w.-]+\.[a-z]{2,}|://"
-)
+from eshopi_agent.shared.reply_rendering import shorten_draft
 
 type FeedbackOutcome = Literal["saved", "recorded", "unavailable", "invalid"]
-REPLY_FAILURES = {
-    "draft_unavailable": "Try specifying Language: en or Language: pl, or edit the existing draft.",
-    "source_unavailable": "The original could not be read as a supported plain-text email.",
-    "generation_unverified": "The earlier model request could not be verified. Send a new draft request if needed.",
-    "unsafe_reply_inputs": "Remove sensitive data or contact information from your instructions and facts.",
-    "draft_changed": "The draft changed while the revision was being generated.",
-}
-
-
-@dataclass(frozen=True)
-class ReplyRequest:
-    text: str
-    operation_id: UUID | None = None
-    draft_id: UUID | None = None
+type DraftChange = int | Literal["discarded", "shortening_unavailable"] | None
 
 
 class PostgresReplyRequests(PostgresStore):
@@ -79,7 +54,7 @@ class PostgresReplyRequests(PostgresStore):
         async with self._session() as session:
             return await find_reply_policy_target(session, scope, alias, enable)
 
-    async def policy(
+    async def apply_policy(
         self,
         scope: Scope,
         key: str,
@@ -87,33 +62,16 @@ class PostgresReplyRequests(PostgresStore):
         generation: int,
         alias: str,
         enable: bool,
-    ) -> str:
+    ) -> bool:
         async with self._session.begin() as session:
-            changed = await apply_reply_policy(
+            return await apply_reply_policy(
                 session, scope, key, target, generation, alias, enable
             )
-        if not changed:
-            return NO_MATCH
-        if enable:
-            return "Mailbox AI reply authorization enabled."
-        return "Mailbox AI reply authorization revoked."
 
-    async def enqueue(
+    async def queue_request(
         self,
-        origin: Origin,
-        kind: str,
-        target: str | UUID,
-        language: str | None = None,
-        facts: tuple[str, ...] = (),
-        instructions: str = "",
-    ) -> str:
-        return (
-            await self.request(origin, kind, target, language, facts, instructions)
-        ).text
-
-    async def request(
-        self,
-        origin: Origin,
+        scope: Scope,
+        delivery_key: str,
         kind: str,
         target: str | UUID,
         language: str | None = None,
@@ -122,12 +80,12 @@ class PostgresReplyRequests(PostgresStore):
         *,
         expected_revision: int | None = None,
         locale: str = "en",
-    ) -> ReplyRequest:
+    ) -> QueuedReplyRequest | None:
         async with self._session.begin() as session:
-            queued = await queue_reply_request(
+            return await queue_reply_request(
                 session,
-                origin.scope,
-                origin.delivery_key,
+                scope,
+                delivery_key,
                 kind,
                 target,
                 language,
@@ -137,44 +95,14 @@ class PostgresReplyRequests(PostgresStore):
                 locale=locale,
                 notifications=self._notifications,
             )
-        if queued is None:
-            return ReplyRequest(NO_MATCH)
-        if queued.kind == "open_draft":
-            return ReplyRequest(
-                f"Reply draft {queued.id} is already open.", draft_id=queued.id
-            )
-        if queued.kind == "pending":
-            return ReplyRequest(
-                "A draft request for that message is already active.",
-                operation_id=queued.id,
-            )
-        return ReplyRequest(f"Email reply request {queued.id}", operation_id=queued.id)
 
-    async def show_request(
+    async def read_request_status(
         self, scope: Scope, request_id: UUID, discovery: bool
-    ) -> str:
+    ) -> ReplyRequestStatus | None:
         async with self._session.begin() as session:
-            status = await read_reply_request_status(
+            return await read_reply_request_status(
                 session, scope, request_id, discovery
             )
-        if status is None:
-            return NO_MATCH
-        if status.expired_before_processing:
-            return "Email reply request expired."
-        if status.state != "completed":
-            reason = REPLY_FAILURES.get(
-                status.safe_reason or "", status.safe_reason or ""
-            )
-            return f"Email reply request: {status.state}. {reason}".rstrip()
-        if not discovery:
-            return f"Reply draft {status.draft_id}"
-        return (
-            "\n".join(
-                f"{status.account_alias} | {ref.received_at.isoformat()} | {ref.subject or '(no subject)'} | {ref.id}"
-                for ref in status.references
-            )
-            or "No recent email references are available."
-        )
 
     async def draft(
         self, scope: Scope, draft_id: UUID, *, expected_revision: int | None = None
@@ -242,7 +170,9 @@ class PostgresReplyRequests(PostgresStore):
             payload, checked_at = locked_feedback
             if comment is not None:
                 comment = comment.strip()
-                if not safe_feedback_comment(comment, payload, protected):
+                if not safe_feedback_comment(
+                    comment, payload.body, payload.subject, protected
+                ):
                     return "invalid"
             inserted = await insert_draft_feedback(
                 session,
@@ -255,7 +185,7 @@ class PostgresReplyRequests(PostgresStore):
             )
             return "saved" if inserted else "recorded"
 
-    async def change(
+    async def change_draft(
         self,
         scope: Scope,
         key: str,
@@ -265,7 +195,7 @@ class PostgresReplyRequests(PostgresStore):
         *,
         require_authorization: bool = False,
         shorten: bool = False,
-    ) -> str:
+    ) -> DraftChange:
         async with self._session.begin() as session:
             locked_draft = await lock_reply_draft_for_change(
                 session,
@@ -277,7 +207,7 @@ class PostgresReplyRequests(PostgresStore):
                 or shorten,
             )
             if locked_draft is None:
-                return NO_MATCH
+                return None
             draft, payload, now = locked_draft
             if shorten:
                 body = shorten_draft(payload.body, payload.courtesy_spans)
@@ -286,10 +216,10 @@ class PostgresReplyRequests(PostgresStore):
             if not await apply_locked_draft_change(
                 session, key, draft, payload, body, now
             ):
-                return NO_MATCH
+                return None
             if body is None:
-                return "Reply draft discarded."
-            return f"Reply draft {draft.id} updated to revision {draft.revision}."
+                return "discarded"
+            return draft.revision
 
     async def discard_revision(self, scope: Scope, draft_id: UUID) -> int | None:
         async with self._session() as session:
@@ -321,36 +251,3 @@ class PostgresReplyRequests(PostgresStore):
             return await load_draft_delivery_status(
                 session, scope, draft_id, draft_revision
             )
-
-
-def safe_feedback_comment(
-    comment: str, payload: ReplyDraftPayloadRow, protected: tuple[str, ...]
-) -> bool:
-    if (
-        not 1 <= len(comment) <= FEEDBACK_COMMENT_LIMIT
-        or not safe_content(comment, multiline=True)
-        or _PRIVATE_COMMENT.search(comment)
-        or any(secret and secret in comment for secret in protected)
-    ):
-        return False
-    normalized = " ".join(comment.casefold().split())
-    return all(
-        not text or " ".join(text.casefold().split()) not in normalized
-        for text in (payload.body, payload.subject)
-        if text and text.strip()
-    )
-
-
-def shorten_draft(body: str, spans: list[int] | None) -> str | None:
-    if spans is None or len(spans) not in {2, 4}:
-        return None
-    parts: list[str] = []
-    offset = 0
-    for start, end in zip(spans[::2], spans[1::2], strict=True):
-        if not offset <= start < end <= len(body):
-            return None
-        parts.append(body[offset:start])
-        offset = end
-    parts.append(body[offset:])
-    shortened = "".join(parts).strip("\n")
-    return shortened if shortened.strip() and len(shortened) < len(body) else None

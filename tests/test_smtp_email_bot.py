@@ -5,11 +5,11 @@ from uuid import uuid4
 
 import pytest
 
-from eshopi_agent.bot.outbound_email_repository import QueueResult
 from eshopi_agent.bot.smtp_email_tools import OutboundQueue, SendArgs
 from eshopi_agent.bot.task_confirmation import Origin, PreviewReply
 from eshopi_agent.bot.task_management import BAD_CONFIRMATION, TaskManagement
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.persistence.email.outbound_queue import QueueResult
 from eshopi_agent.shared.outbound_email import SenderIdentity
 from eshopi_agent.shared.tasks import TaskStore
 from eshopi_agent.shared.text_generation import FunctionProposal, FunctionProposer

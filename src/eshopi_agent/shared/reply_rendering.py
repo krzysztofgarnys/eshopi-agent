@@ -94,3 +94,18 @@ def render_reply(
 ) -> str | None:
     result = render_draft(choice, facts, language)
     return result.body if result else None
+
+
+def shorten_draft(body: str, spans: list[int] | None) -> str | None:
+    if spans is None or len(spans) not in {2, 4}:
+        return None
+    parts: list[str] = []
+    offset = 0
+    for start, end in zip(spans[::2], spans[1::2], strict=True):
+        if not offset <= start < end <= len(body):
+            return None
+        parts.append(body[offset:start])
+        offset = end
+    parts.append(body[offset:])
+    shortened = "".join(parts).strip("\n")
+    return shortened if shortened.strip() and len(shortened) < len(body) else None

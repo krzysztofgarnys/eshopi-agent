@@ -6,7 +6,6 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
-from eshopi_agent.bot.outbound_email_repository import QueueResult, StatusResult
 from eshopi_agent.bot.tools import (
     Intent,
     Prepared,
@@ -15,6 +14,7 @@ from eshopi_agent.bot.tools import (
     ToolError,
     ToolRejected,
 )
+from eshopi_agent.persistence.email.outbound_queue import QueueResult, StatusResult
 from eshopi_agent.shared.outbound_email import (
     ApprovedEmail,
     MessageContent,

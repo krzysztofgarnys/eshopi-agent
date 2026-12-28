@@ -55,10 +55,10 @@ behavior and authorization are defined, without adding that domain's rules to th
 
 | Package | Owns |
 |---|---|
-| `eshopi_agent.bot` | Telegram polling, ingress authorization, conversation routing, command confirmation, and presentation. Some role-specific stores still live here. |
-| `eshopi_agent.worker` | Scheduler loop and email workflows, plus credential operator entry points and remaining Worker stores. |
+| `eshopi_agent.bot` | Telegram polling, ingress authorization, conversation routing, command confirmation, and presentation. |
+| `eshopi_agent.worker` | Scheduler loop, email workflows, and credential operator entry points. |
 | `eshopi_agent.integrations` | OpenAI, IMAP, SMTP, shared Telegram identity, and Telegram result/notification delivery. |
-| `eshopi_agent.persistence` | Database infrastructure, the canonical ORM mappings, task execution, email and scoped reply authorization, recovery state, conversation context/results, and prompt storage. |
+| `eshopi_agent.persistence` | All application database access, transaction owners, and canonical ORM mappings, organized by capability. |
 | `eshopi_agent.shared` | Provider-neutral values, configuration, and rules. |
 | `eshopi_agent.prompt_ops`, `prompt_eval`, `prompt_improvement` | Prompt operator entry point, evaluation orchestration, and improvement orchestration. |
 
@@ -218,15 +218,30 @@ The Bot renders and sends through Telegram. The send runs after dispatch intent
 commits. A final transaction checks the claim token, records the outcome, and
 binds a verified Telegram message to its saved view.
 
-### Bot-side email reply requests
+### Bot-side email reply requests and outbound queue
 
-The [Bot reply workflow](../src/eshopi_agent/bot/email_reply_repository.py) owns
-its existing transactions and renders command outcomes. It passes the same
-session to the [reply request persistence functions](../src/eshopi_agent/persistence/email/reply_requests.py)
-for scoped lookups, locked authorization, receipts, and draft changes. Queueing
-commits the receipt, operation, temporary inputs, and any automatic result
-notice together. Conversational lookup uses the same restricted role and
-rechecks the exact draft revision before review or further action.
+The [reply store](../src/eshopi_agent/persistence/email/reply_store.py) owns the
+Bot-role transactions for scoped requests, draft changes, and feedback.
+It delegates session-scoped queries and writes to
+[reply requests](../src/eshopi_agent/persistence/email/reply_requests.py) and
+returns structured outcomes. The [Bot reply messages](../src/eshopi_agent/bot/reply_messages.py)
+render the existing command text.
+
+The Bot verifies the signed confirmation of the exact approved message before
+calling the [outbound queue](../src/eshopi_agent/persistence/email/outbound_queue.py).
+The queue locks and checks the account, grants, and exact draft revision as
+applicable. It commits the receipt, job, temporary payload, draft handoff, and
+optional result notice together. A fresh scoped receipt lookup handles an
+ambiguous commit.
+
+### Worker-side outbound email
+
+The [outbound execution store](../src/eshopi_agent/persistence/email/outbound_execution.py)
+owns claim, preparation, durable DATA permit, settlement, and recovery
+transactions. The [Worker service](../src/eshopi_agent/worker/outbound_email_service.py)
+coordinates the SMTP adapter and invokes DATA only after the store verifies the
+permit. Unknown post-permit outcomes remain uncertain. Terminal settlement
+purges the temporary payload under the existing fence.
 
 ### Worker-side email reply execution
 

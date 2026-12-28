@@ -11,8 +11,7 @@ from telegram.error import TimedOut
 
 from eshopi_agent.bot.conversational_email_replies import ConversationalReplies
 from eshopi_agent.bot.email_reply_commands import ReplyCommands
-from eshopi_agent.bot.email_reply_repository import PostgresReplyRequests
-from eshopi_agent.bot.outbound_email_repository import PostgresOutboundQueue
+from eshopi_agent.bot.reply_messages import render_reply_policy_change
 from eshopi_agent.bot.result_notifications import deliver_one
 from eshopi_agent.bot.runtime import TaskMode, handle_update
 from eshopi_agent.bot.task_confirmation import Confirmation, Origin, PreviewReply
@@ -25,12 +24,15 @@ from eshopi_agent.persistence.conversation.models import ResultNotificationRow
 from eshopi_agent.persistence.conversation.result_notifications import (
     PostgresResultNotifications,
 )
+from eshopi_agent.persistence.email.outbound_execution import PostgresOutboundWorker
+from eshopi_agent.persistence.email.outbound_queue import PostgresOutboundQueue
 from eshopi_agent.persistence.email.reply_execution import PostgresReplyWorker
 from eshopi_agent.persistence.email.reply_models import (
     DraftFeedbackRow,
     ReplyOperationInputRow,
     ReplyOperationRow,
 )
+from eshopi_agent.persistence.email.reply_store import PostgresReplyRequests
 from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
 from eshopi_agent.shared.conversation_views import Presentation
 from eshopi_agent.shared.email_message import MailContent
@@ -38,7 +40,6 @@ from eshopi_agent.shared.outbound_email import ApprovedEmail, EmailState
 from eshopi_agent.shared.reply_rendering import PHRASES, Language, ReplyChoice
 from eshopi_agent.shared.tasks import Definition, Frequency, ReminderScope, Schedule
 from eshopi_agent.worker import email_reply_service
-from eshopi_agent.worker.outbound_email_repository import PostgresOutboundWorker
 from tests.fixtures.credential_store import restricted_roles, scoped_store
 from tests.fixtures.email_monitoring import isolated_database
 from tests.fixtures.outbound_email import configured_queue
@@ -90,8 +91,11 @@ def test_private_reply_flow_has_automatic_results_and_revision_bound_controls(
                 )
                 policy = await requests.policy_target(SCOPE, alias, True)
                 assert policy is not None
+                changed = await requests.apply_policy(
+                    SCOPE, "context-policy", *policy, alias, True
+                )
                 assert (
-                    await requests.policy(SCOPE, "context-policy", *policy, alias, True)
+                    render_reply_policy_change(changed, True)
                     == "Mailbox AI reply authorization enabled."
                 )
                 flow = ConversationalReplies(context, requests, outbound, ())
@@ -501,10 +505,11 @@ def test_private_reply_flow_has_automatic_results_and_revision_bound_controls(
                 assert revoked is not None
                 revoke_grant = await requests.policy_target(SCOPE, alias, False)
                 assert revoke_grant is not None
+                changed = await requests.apply_policy(
+                    SCOPE, "context-revoke", *revoke_grant, alias, False
+                )
                 assert (
-                    await requests.policy(
-                        SCOPE, "context-revoke", *revoke_grant, alias, False
-                    )
+                    render_reply_policy_change(changed, False)
                     == "Mailbox AI reply authorization revoked."
                 )
                 assert await worker.authorize_source_read(revoked, cipher) is None

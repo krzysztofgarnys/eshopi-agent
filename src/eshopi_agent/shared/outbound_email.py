@@ -34,6 +34,10 @@ LABELS = {
     EmailState.UNCERTAIN: "Uncertain — review required",
 }
 
+CONNECTION_FAILURES = frozenset(
+    {"connection_failed", "tls_failed", "authentication_failed"}
+)
+
 SAFE_REASONS = {
     "connection_failed": "The SMTP connection failed.",
     "tls_failed": "The configured SMTP TLS check failed.",

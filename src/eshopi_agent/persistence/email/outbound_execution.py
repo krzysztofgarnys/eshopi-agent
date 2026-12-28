@@ -8,7 +8,6 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eshopi_agent.integrations.smtp import CONNECTION_FAILURES
 from eshopi_agent.persistence.database import PostgresStore, database_now
 from eshopi_agent.persistence.email.account_models import (
     CredentialRow,
@@ -33,7 +32,12 @@ from eshopi_agent.persistence.email.reply_models import ReplyDraftRow
 from eshopi_agent.persistence.email.sender import load_smtp_profile_for_job
 from eshopi_agent.shared.email_accounts import SmtpEndpoint
 from eshopi_agent.shared.email_message import ReplyThread
-from eshopi_agent.shared.outbound_email import SAFE_REASONS, EmailState, MessageContent
+from eshopi_agent.shared.outbound_email import (
+    CONNECTION_FAILURES,
+    SAFE_REASONS,
+    EmailState,
+    MessageContent,
+)
 from eshopi_agent.shared.tasks import StoreUnavailable
 from eshopi_agent.worker.credential_crypto import (
     Binding,
@@ -62,7 +66,9 @@ class SubmissionInput:
     content: MessageContent = field(repr=False)
 
 
-async def _attempt(session: AsyncSession, job: OutboundJobRow) -> OutboundAttemptRow:
+async def _load_claimed_submission_attempt(
+    session: AsyncSession, job: OutboundJobRow
+) -> OutboundAttemptRow:
     return (
         await session.scalars(
             select(OutboundAttemptRow).where(
@@ -73,7 +79,7 @@ async def _attempt(session: AsyncSession, job: OutboundJobRow) -> OutboundAttemp
     ).one()
 
 
-async def _settle(
+async def _settle_job_and_purge_payload(
     session: AsyncSession,
     job: OutboundJobRow,
     state: EmailState,
@@ -81,7 +87,7 @@ async def _settle(
     now: datetime,
 ) -> None:
     if job.claim_token is not None:
-        attempt = await _attempt(session, job)
+        attempt = await _load_claimed_submission_attempt(session, job)
         attempt.phase = "settled"
         attempt.finished_at = now
         attempt.safe_reason = reason
@@ -96,7 +102,7 @@ async def _settle(
     )
 
 
-async def _fenced_job(
+async def _lock_job_for_claim(
     session: AsyncSession, claim: OutboundClaim
 ) -> OutboundJobRow | None:
     return (
@@ -114,7 +120,7 @@ async def _fenced_job(
     ).one_or_none()
 
 
-async def _sender(
+async def _load_authorized_submission_source(
     session: AsyncSession,
     account: LockedEmailAccount | None,
     job: OutboundJobRow,
@@ -142,7 +148,7 @@ async def _sender(
     return profile, credential, payload
 
 
-async def _locked_delivery_account(
+async def _lock_delivery_account(
     session: AsyncSession, claim: OutboundClaim
 ) -> LockedEmailAccount | None:
     linked_id = await session.scalar(
@@ -169,6 +175,7 @@ async def _locked_delivery_account(
 
 class PostgresOutboundWorker(PostgresStore):
     async def recover(self) -> int:
+        """Recover expired work without replaying an unverified submission."""
         try:
             async with self._session.begin() as session:
                 now = await database_now(session)
@@ -212,7 +219,7 @@ class PostgresOutboundWorker(PostgresStore):
                         and job.lease_until
                         and job.lease_until <= now
                     ):
-                        await _settle(
+                        await _settle_job_and_purge_payload(
                             session,
                             job,
                             EmailState.UNCERTAIN,
@@ -225,11 +232,13 @@ class PostgresOutboundWorker(PostgresStore):
                         and job.lease_until <= now
                     ):
                         if job.eligible_until <= now:
-                            await _settle(
+                            await _settle_job_and_purge_payload(
                                 session, job, EmailState.EXPIRED, "expired", now
                             )
                         else:
-                            attempt = await _attempt(session, job)
+                            attempt = await _load_claimed_submission_attempt(
+                                session, job
+                            )
                             attempt.phase = "interrupted"
                             attempt.finished_at = now
                             attempt.safe_reason = "transport_interrupted"
@@ -241,12 +250,15 @@ class PostgresOutboundWorker(PostgresStore):
                         job.state in (EmailState.QUEUED, EmailState.CLAIMED)
                         and job.eligible_until <= now
                     ):
-                        await _settle(session, job, EmailState.EXPIRED, "expired", now)
+                        await _settle_job_and_purge_payload(
+                            session, job, EmailState.EXPIRED, "expired", now
+                        )
                 return len(jobs)
         except SQLAlchemyError:
             raise StoreUnavailable from None
 
     async def claim(self, actor: int, bot: int) -> OutboundClaim | None:
+        """Lease one eligible job and create its fenced submission attempt."""
         try:
             async with self._session.begin() as session:
                 now = await database_now(session)
@@ -263,7 +275,7 @@ class PostgresOutboundWorker(PostgresStore):
                 if job is None:
                     return None
                 if (job.actor_id, job.bot_id) != (actor, bot):
-                    await _settle(
+                    await _settle_job_and_purge_payload(
                         session, job, EmailState.REVOKED, "authorization_changed", now
                     )
                     return None
@@ -297,10 +309,11 @@ class PostgresOutboundWorker(PostgresStore):
         claim: OutboundClaim,
         cipher: CredentialCipher | None,
     ) -> SubmissionInput | None:
+        """Load the authorized submission inputs for the current claim."""
         try:
             async with self._session.begin() as session:
-                account = await _locked_delivery_account(session, claim)
-                job = await _fenced_job(session, claim)
+                account = await _lock_delivery_account(session, claim)
+                job = await _lock_job_for_claim(session, claim)
                 now = await database_now(session)
                 if (
                     job is None
@@ -310,11 +323,13 @@ class PostgresOutboundWorker(PostgresStore):
                 ):
                     return None
                 if job.eligible_until <= now:
-                    await _settle(session, job, EmailState.EXPIRED, "expired", now)
+                    await _settle_job_and_purge_payload(
+                        session, job, EmailState.EXPIRED, "expired", now
+                    )
                     return None
-                sender = await _sender(session, account, job)
+                sender = await _load_authorized_submission_source(session, account, job)
                 if sender is None:
-                    await _settle(
+                    await _settle_job_and_purge_payload(
                         session, job, EmailState.REVOKED, "authorization_changed", now
                     )
                     return None
@@ -348,7 +363,7 @@ class PostgresOutboundWorker(PostgresStore):
                         thread=thread,
                     )
                 except (CredentialError, ValueError):
-                    await _settle(
+                    await _settle_job_and_purge_payload(
                         session, job, EmailState.FAILED, "connection_failed", now
                     )
                     return None
@@ -364,10 +379,11 @@ class PostgresOutboundWorker(PostgresStore):
             raise StoreUnavailable from None
 
     async def permit(self, claim: OutboundClaim) -> bool:
+        """Durably record and verify permission to submit SMTP DATA."""
         try:
             async with self._session.begin() as session:
-                account = await _locked_delivery_account(session, claim)
-                job = await _fenced_job(session, claim)
+                account = await _lock_delivery_account(session, claim)
+                job = await _lock_job_for_claim(session, claim)
                 now = await database_now(session)
                 if (
                     job is None
@@ -377,14 +393,19 @@ class PostgresOutboundWorker(PostgresStore):
                 ):
                     return False
                 if job.eligible_until <= now:
-                    await _settle(session, job, EmailState.EXPIRED, "expired", now)
+                    await _settle_job_and_purge_payload(
+                        session, job, EmailState.EXPIRED, "expired", now
+                    )
                     return False
-                if await _sender(session, account, job) is None:
-                    await _settle(
+                if (
+                    await _load_authorized_submission_source(session, account, job)
+                    is None
+                ):
+                    await _settle_job_and_purge_payload(
                         session, job, EmailState.REVOKED, "authorization_changed", now
                     )
                     return False
-                attempt = await _attempt(session, job)
+                attempt = await _load_claimed_submission_attempt(session, job)
                 attempt.phase = "permitted"
                 attempt.data_permitted_at = now
                 job.state = EmailState.PERMITTED
@@ -394,24 +415,28 @@ class PostgresOutboundWorker(PostgresStore):
             pass
         try:
             async with self._session.begin() as session:
-                account = await _locked_delivery_account(session, claim)
-                job = await _fenced_job(session, claim)
+                account = await _lock_delivery_account(session, claim)
+                job = await _lock_job_for_claim(session, claim)
                 now = await database_now(session)
                 if (
                     job is None
                     or job.state != EmailState.PERMITTED
                     or not job.lease_until
                     or min(job.eligible_until, job.lease_until) <= now
-                    or await _sender(session, account, job) is None
+                    or await _load_authorized_submission_source(session, account, job)
+                    is None
                 ):
                     return False
-                return (await _attempt(session, job)).data_permitted_at is not None
+                return (
+                    await _load_claimed_submission_attempt(session, job)
+                ).data_permitted_at is not None
         except SQLAlchemyError:
             return False
 
     async def finish(
         self, claim: OutboundClaim, result: str, *, permitted: bool
     ) -> bool:
+        """Settle the fenced outcome and purge the terminal payload."""
         expected = EmailState.PERMITTED if permitted else EmailState.CLAIMED
         state = EmailState.FAILED
         if permitted:
@@ -428,7 +453,7 @@ class PostgresOutboundWorker(PostgresStore):
         reason = result if result in SAFE_REASONS else None
         try:
             async with self._session.begin() as session:
-                job = await _fenced_job(session, claim)
+                job = await _lock_job_for_claim(session, claim)
                 now = await database_now(session)
                 if (
                     job is None
@@ -437,7 +462,7 @@ class PostgresOutboundWorker(PostgresStore):
                     or job.lease_until <= now
                 ):
                     return False
-                await _settle(session, job, state, reason, now)
+                await _settle_job_and_purge_payload(session, job, state, reason, now)
             return True
         except SQLAlchemyError:
             try:

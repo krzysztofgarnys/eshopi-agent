@@ -5,11 +5,11 @@ import logging
 from dataclasses import asdict
 
 from eshopi_agent.integrations.smtp import SmtpFailure, smtp_child
-from eshopi_agent.worker.credential_crypto import CredentialCipher
-from eshopi_agent.worker.outbound_email_repository import (
+from eshopi_agent.persistence.email.outbound_execution import (
     OutboundClaim,
     PostgresOutboundWorker,
 )
+from eshopi_agent.worker.credential_crypto import CredentialCipher
 
 LOG = logging.getLogger("eshopi_agent.outbound_email")
 
@@ -28,35 +28,37 @@ class OutboundEmailService:
         self._cipher = cipher
 
     async def _deliver(self, claim: OutboundClaim) -> None:
-        data = await self._store.prepare(claim, self._cipher)
-        if data is None:
+        submission = await self._store.prepare(claim, self._cipher)
+        if submission is None:
             return
         permitted = False
-        result = "connection_failed"
+        smtp_result = "connection_failed"
         try:
             async with smtp_child() as child:
-                result = await child.begin(
+                smtp_result = await child.begin(
                     {
                         "id": str(claim.id),
-                        "endpoint": asdict(data.endpoint),
-                        "password": data.password,
-                        "from_address": data.from_address,
-                        "content": data.content.model_dump_json(),
+                        "endpoint": asdict(submission.endpoint),
+                        "password": submission.password,
+                        "from_address": submission.from_address,
+                        "content": submission.content.model_dump_json(),
                     }
                 )
-                if result == "ready":
+                if smtp_result == "ready":
                     permitted = await self._store.permit(claim)
                     if not permitted:
                         return
-                    result = await child.submit()
+                    smtp_result = await child.submit()
         except SmtpFailure as error:
-            result = str(error)
-        saved = await self._store.finish(claim, result, permitted=permitted)
+            smtp_result = str(error)
+        outcome_recorded = await self._store.finish(
+            claim, smtp_result, permitted=permitted
+        )
         LOG.info(
             "job=%s actor=%s operation=smtp_submit result=%s",
             claim.id,
             claim.actor,
-            "settled" if saved else "unverified",
+            "settled" if outcome_recorded else "unverified",
         )
 
     async def run_one(self, stop: asyncio.Event) -> bool:

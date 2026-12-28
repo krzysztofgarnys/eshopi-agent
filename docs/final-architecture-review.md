@@ -1,11 +1,10 @@
 # Final architecture and readability review
 
-The refactor established provider and persistence packages across the main Bot,
-Worker, and prompt workflows. Both outbound stores and the Bot reply
-transaction owner still sit outside
-the target persistence boundary. The original checkout's staged proposal and
-inventory were preserved. This review and the refreshed
-[PostgreSQL inventory](database-operation-inventory.md) live on the refactoring branch.
+The refactor established provider and persistence packages across the Bot,
+Worker, and prompt workflows. Slice 9C moved the last application transaction
+owners into `persistence/`. The original checkout's staged proposal and
+inventory were preserved. The [PostgreSQL inventory](database-operation-inventory.md)
+records the current transaction owners, deployment exceptions and debugger breakpoints.
 
 ## Compliance with the approved proposal and AGENTS.md
 
@@ -13,15 +12,13 @@ inventory were preserved. This review and the refreshed
 | --- | --- |
 | Bot and Worker roles | Telegram authorization, command routing, confirmation and presentation remain in Bot. Scheduling, mail workflows, and retries remain in Worker. The two processes retain separate launch paths. |
 | Provider boundary | OpenAI, IMAP, SMTP, and Telegram notification delivery are under `integrations/`. Each adapter can import without Bot, Worker, or SQLAlchemy. Bot polling remains in its runtime. |
-| Database ownership | Task scheduling and commands, monitoring, classification, reply execution, conversation context/results, and prompt persistence have feature-named locations. Recovery and locked reply authorization moved intact in slice 9. Slice 9B moved the account, credential, and SMTP profile stores. Cross-feature operations keep their original session and transaction owner. |
+| Database ownership | Task scheduling and commands, monitoring, classification, reply execution, conversation context/results, and prompt persistence have feature-named locations. Recovery and locked reply authorization moved intact in slice 9. Slice 9B moved account, credential, and SMTP profile stores. Slice 9C moved both outbound stores and the Bot reply store. Cross-feature operations keep their original transaction boundaries and locking. |
 | ORM and Alembic | All 31 mappings use one declarative Base. Alembic now registers mapping groups explicitly and uses the canonical `Base.metadata`. Slice 9A located all mappings and database infrastructure under `persistence/`. Migrations and grants retain their existing files. |
 | Feature navigation | The shallow hybrid exists in practice. Workflows still live under the process that owns them, and prompt orchestration remains at the package root. The previously proposed top-level `tasks/`, `email/`, `conversation/`, `prompts/`, and `operators/` packages are deferred. |
 | Contracts and compatibility | Legacy Bot/Worker launch modules and the IMAP/SMTP child modules remain supported entry points. The credential import command still has an operator role. The two obsolete recovery and reply-authorization paths were removed after callers were migrated. |
 
 ## Readability findings and follow-up boundaries
 
-- **Outbound email.** `bot/outbound_email_repository.py` and `worker/outbound_email_repository.py` are concrete stores for different database roles. Move them separately while preserving the Bot's atomic receipt/queue/draft handoff and the Worker's DATA permit, settlement and recovery. Worker `_attempt`, `_sender` and `_settle` would benefit from names that identify the locked attempt, revalidated sender, and terminal payload purge.
-- **Bot reply transaction ownership.** `bot/email_reply_repository.py` still opens sessions and coordinates writes using persistence helpers. Move the concrete store only after preserving the order of receipt insertion, scope rechecks and mutations. Keep command handling and presentation in Bot.
 - **Large flows.** `TaskManagement.propose` spans 163 source lines, `ConversationalReplies._interact` spans 119, and Bot `handle_update` spans 114. Extract steps only where branch order can be verified. Generalized handler registries would add indirection to these paths. `PostgresScheduledStore._classification_transaction` still returns related values positionally. Improve the names where those values are unpacked before considering another type.
 - **Repeated checks and similar writes.** Reply paths repeat actor/chat/bot comparison in places that also check grants or exact revisions. Verify that scope tuples have the same ordering and semantics before sharing a helper. Bot and Worker sender validation and enrollment writes have different role or execution constraints. Keep both paths explicit until equivalence is demonstrated.
 - **Remaining low-level names.** SQL aliases such as `ep` and `row` are still easy to confuse in multi-record transactions. Slice 9 names the potentially mutating recovery lookup `lock_recovery_episode_and_close_if_stale`. The breakpoint inventory identifies the surrounding reads and durable writes.
@@ -30,14 +27,14 @@ All proposed larger moves are for separate review. No schema change is needed fo
 
 ## Before and after
 
-| Measure | Feature 015 baseline `a7bb111` | After slice 8 `3807682` | After slice 9 `f3d59bf` | After slice 9A `4e1e283` | After slice 9B |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Production Python modules | 67 | 88 | 88 | 93 | 95 |
-| Physical lines in production Python | 16,420 | 17,176 | 17,203 | 17,351 | 17,409 |
-| Python modules under `persistence/` | 0 | 21 | 23 | 31 | 34 |
-| Python modules under `integrations/` | 0 | 8 | 8 | 8 | 8 |
-| Modules outside `persistence/` with query constructors, SQL expressions, or session operations | 23 | 12 | 10 | 6 | 3 |
-| ORM table mappings under `persistence/` | 0 of 31 | 4 of 31 | 4 of 31 | 31 of 31 | 31 of 31 |
+| Measure | Feature 015 baseline `a7bb111` | After slice 8 `3807682` | After slice 9 `f3d59bf` | After slice 9A `4e1e283` | After slice 9B `fa90f03` | After slice 9C |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Production Python modules | 67 | 88 | 88 | 93 | 95 | 96 |
+| Physical lines in production Python | 16,420 | 17,176 | 17,203 | 17,351 | 17,409 | 17,480 |
+| Python modules under `persistence/` | 0 | 21 | 23 | 31 | 34 | 37 |
+| Python modules under `integrations/` | 0 | 8 | 8 | 8 | 8 | 8 |
+| Modules outside `persistence/` with query constructors, SQL expressions, or session operations | 23 | 12 | 10 | 6 | 3 | 0 |
+| ORM table mappings under `persistence/` | 0 of 31 | 4 of 31 | 4 of 31 | 31 of 31 | 31 of 31 | 31 of 31 |
 
 Counts cover all `.py` files under `src/eshopi_agent/`, including package
 initializers and entry points. The database count uses AST scans for imported
@@ -57,8 +54,7 @@ src/eshopi_agent/
 |   |-- conversation.py
 |   |-- conversational_email_replies.py
 |   |-- email_reply_commands.py
-|   |-- email_reply_repository.py
-|   |-- outbound_email_repository.py
+|   |-- reply_messages.py
 |   |-- result_notifications.py
 |   |-- runtime.py
 |   |-- smtp_email_tools.py
@@ -91,12 +87,15 @@ src/eshopi_agent/
 |   |   |-- draft_feedback.py
 |   |   |-- monitoring.py
 |   |   |-- monitoring_models.py
+|   |   |-- outbound_execution.py
 |   |   |-- outbound_models.py
+|   |   |-- outbound_queue.py
 |   |   |-- recovery.py
 |   |   |-- reply_authorization.py
 |   |   |-- reply_execution.py
 |   |   |-- reply_models.py
 |   |   |-- reply_requests.py
+|   |   |-- reply_store.py
 |   |   |-- sender.py
 |   |   +-- smtp_profiles.py
 |   |-- prompts/
@@ -141,7 +140,6 @@ src/eshopi_agent/
 |   |-- email_monitor.py
 |   |-- email_reply_service.py
 |   |-- execution.py
-|   |-- outbound_email_repository.py
 |   |-- outbound_email_service.py
 |   |-- retry_policy.py
 |   |-- runtime.py
@@ -193,3 +191,24 @@ src/eshopi_agent/
   tables. Both operator CLI entry points and the Bot's credential import
   boundary passed offline checks. Alembic still reports `0013_prompt_improvement`.
 - Live IMAP/SMTP account verification remains pending under the manual plan.
+
+## Slice 9C verification
+
+- Locked dependency and Python 3.13.18 checks, Ruff, mypy, **315** default tests,
+  and **72** PostgreSQL integration tests passed. Focused runs passed **57**
+  application tests and **14** PostgreSQL tests covering outbound approvals,
+  exact draft revisions, rollback, SMTP dispatch fencing, and delivery recovery.
+- All **96** modules imported from the wheel and all **31** mapped tables
+  registered. Alembic still reports `0013_prompt_improvement`. Public entry
+  points, both child protocols, VS Code launch targets, and Bot credential
+  import isolation passed offline checks.
+- The production audit found no direct SQL, ORM writes, or application session
+  owners outside `persistence/`. The
+  [database boundary audit](database-operation-inventory.md#database-boundary-audit)
+  records the deployment and launch exceptions.
+- Live checks remain pending under the
+  [final manual E2E verification plan](e2e-test-plan.md#final-architecture-refactor-e2e).
+  Use the disposable targets to verify Telegram and VS Code startup, reminder
+  and mailbox recovery, classified mail, exact-revision reply and feedback,
+  SMTP approval and recovery, and a scoped prompt improvement with unchanged
+  activation until explicit approval.

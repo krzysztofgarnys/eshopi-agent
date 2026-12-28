@@ -10,7 +10,6 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eshopi_agent.bot.tools import Scope
 from eshopi_agent.persistence.conversation.result_notifications import (
     register_result_notification,
 )
@@ -39,6 +38,7 @@ from eshopi_agent.persistence.email.reply_models import (
 )
 from eshopi_agent.persistence.email.sender import load_enabled_sender
 from eshopi_agent.persistence.tasks.models import ReceiptRow
+from eshopi_agent.shared.conversation_views import Scope
 from eshopi_agent.shared.outbound_email import EmailState
 
 
