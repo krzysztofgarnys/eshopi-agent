@@ -172,6 +172,18 @@ results commit together. The Bot reads the completed operation through the
 existing notification queue. A lost result after durable dispatch is recorded
 as unverified on recovery, so it cannot cause a second model call.
 
+### Classification dispatch and recovery
+
+The [classification workflow](../src/eshopi_agent/worker/email_classification.py)
+uses an existing scheduled occurrence or a classification recovery lease.
+The scheduled store owns the transactions, and the
+[classification persistence module](../src/eshopi_agent/persistence/email/classification.py)
+checks authorization, selects eligible work, and records the pinned prompt and
+attempt token together before the model call. IMAP and model calls run outside
+those transactions. Settlement rechecks the claim and attempt token before
+recording the result or retry. Recovery treats abandoned submissions as
+uncertain and keeps the existing summary retention limit.
+
 ### Prompt versions and evaluation evidence
 
 The [prompt persistence package](../src/eshopi_agent/persistence/prompts/) owns

@@ -167,13 +167,13 @@ type Reader = Callable[[Endpoint, str, int, int, float], Awaitable[MailContent]]
 
 
 class ClassificationStore(Protocol):
-    async def classification_work(
+    async def load_classification_work(
         self, claim: Claim, identity: WorkerIdentity
     ) -> Work | None: ...
-    async def begin_classification(
+    async def record_classification_dispatch(
         self, claim: Claim, identity: WorkerIdentity, work: Work
     ) -> str | None: ...
-    async def finish_classification(
+    async def persist_classification_result(
         self,
         claim: Claim,
         identity: WorkerIdentity,
@@ -197,7 +197,7 @@ def classification_preparation(
         await discovery(claim, identity)
         for _ in range(BATCH_SIZE):
             selected_at = monotonic()
-            work = await store.classification_work(claim, identity)
+            work = await store.load_classification_work(claim, identity)
             if work is None:
                 return
             deadline = min(started + CLAIM_SECONDS, selected_at + work.budget)
@@ -205,12 +205,12 @@ def classification_preparation(
             if remaining <= READ_SECONDS + 1:
                 return
             if work.password is None:
-                await store.finish_classification(
+                await store.persist_classification_result(
                     claim, identity, work, Result(reason=Reason.CONFIGURATION)
                 )
                 continue
             try:
-                raw = await reader(
+                email_content = await reader(
                     work.endpoint, work.password, work.uidvalidity, work.uid, remaining
                 )
             except ImapFailure as error:
@@ -219,7 +219,7 @@ def classification_preparation(
                     reason = Reason.TEMPORARY
                 elif error.kind in {FailureKind.CREDENTIALS, FailureKind.TLS}:
                     reason = Reason.CONFIGURATION
-                await store.finish_classification(
+                await store.persist_classification_result(
                     claim,
                     identity,
                     work,
@@ -228,16 +228,18 @@ def classification_preparation(
                 )
                 continue
             protected_here = (*protected, work.endpoint.login, work.password)
-            content = minimize(raw, protected_here)
-            if content is None:
-                await store.finish_classification(
+            model_context = minimize(email_content, protected_here)
+            if model_context is None:
+                await store.persist_classification_result(
                     claim, identity, work, Result(reason=Reason.UNSAFE)
                 )
                 continue
             if deadline - monotonic() <= 1:
                 return
-            selection = await store.begin_classification(claim, identity, work)
-            if not selection:
+            pinned_instructions = await store.record_classification_dispatch(
+                claim, identity, work
+            )
+            if not pinned_instructions:
                 return
             remaining = min(REQUEST_SECONDS, deadline - monotonic())
             result = Result(
@@ -248,7 +250,9 @@ def classification_preparation(
                 submitted_at = monotonic()
                 try:
                     async with asyncio.timeout(remaining):
-                        output = await model(content, remaining, selection)
+                        output = await model(
+                            model_context, remaining, pinned_instructions
+                        )
                 except Exception:
                     # The provider may have accepted the request. Settle the
                     # existing intent as uncertain without retrying.
@@ -262,11 +266,11 @@ def classification_preparation(
                 elif isinstance(output, Reason):
                     result = Result(reason=output)
                 else:
-                    result = validate(output, raw, protected_here)
+                    result = validate(output, email_content, protected_here)
                 result = replace(
                     result, observation=ModelObservation(model_id, duration_ms)
                 )
-            await store.finish_classification(
+            await store.persist_classification_result(
                 claim, identity, work, result, submitted=True
             )
 

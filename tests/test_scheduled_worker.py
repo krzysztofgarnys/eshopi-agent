@@ -82,8 +82,10 @@ def test_worker_shutdown_during_classification(cancel: bool) -> None:
         work = Work(
             uuid4(), 7, 42, Endpoint("inbox.example.test", 993, "user"), "fixture", 25
         )
-        classifications.classification_work.side_effect = [work, None]
-        classifications.begin_classification.return_value = "Baseline instructions"
+        classifications.load_classification_work.side_effect = [work, None]
+        classifications.record_classification_dispatch.return_value = (
+            "Baseline instructions"
+        )
 
         async def model(_: MailContent, budget: float, instructions: str) -> Result:
             submitting.set()
@@ -111,12 +113,12 @@ def test_worker_shutdown_during_classification(cancel: bool) -> None:
                 worker.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await worker
-                classifications.finish_classification.assert_not_awaited()
+                classifications.persist_classification_result.assert_not_awaited()
             else:
                 stop.set()
                 release.set()
                 await worker
-                classifications.finish_classification.assert_awaited_once_with(
+                classifications.persist_classification_result.assert_awaited_once_with(
                     claim,
                     IDENTITY,
                     work,

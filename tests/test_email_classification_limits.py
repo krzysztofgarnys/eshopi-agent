@@ -24,7 +24,7 @@ def test_deadline_leaves_unprocessed_work_pending(
 
     monkeypatch.setattr(triage, "monotonic", lambda: now)
     store = Mock(
-        classification_work=AsyncMock(
+        load_classification_work=AsyncMock(
             return_value=triage.Work(
                 uuid4(),
                 9,
@@ -34,8 +34,8 @@ def test_deadline_leaves_unprocessed_work_pending(
                 30,
             )
         ),
-        begin_classification=AsyncMock(return_value="Baseline instructions"),
-        finish_classification=AsyncMock(),
+        record_classification_dispatch=AsyncMock(return_value="Baseline instructions"),
+        persist_classification_result=AsyncMock(),
     )
     reader = AsyncMock(return_value=MailContent("Update", "Synthetic message body."))
     prepare = triage.classification_preparation(
@@ -49,14 +49,14 @@ def test_deadline_leaves_unprocessed_work_pending(
 
     asyncio.run(scenario())
     reader.assert_awaited_once()
-    store.begin_classification.assert_awaited_once()
-    store.finish_classification.assert_awaited_once()
+    store.record_classification_dispatch.assert_awaited_once()
+    store.persist_classification_result.assert_awaited_once()
 
 
 def test_model_call_count_is_bounded_even_if_more_work_is_available() -> None:
     async def scenario() -> None:
         store = Mock(
-            classification_work=AsyncMock(
+            load_classification_work=AsyncMock(
                 return_value=triage.Work(
                     uuid4(),
                     9,
@@ -66,8 +66,10 @@ def test_model_call_count_is_bounded_even_if_more_work_is_available() -> None:
                     30,
                 )
             ),
-            begin_classification=AsyncMock(return_value="Baseline instructions"),
-            finish_classification=AsyncMock(),
+            record_classification_dispatch=AsyncMock(
+                return_value="Baseline instructions"
+            ),
+            persist_classification_result=AsyncMock(),
         )
         reader = AsyncMock(
             return_value=MailContent("Update", "Synthetic message body.")

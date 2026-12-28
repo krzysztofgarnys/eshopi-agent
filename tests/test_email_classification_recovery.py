@@ -6,6 +6,11 @@ import pytest
 from sqlalchemy import select, update
 
 from eshopi_agent.bot.task_repository import PostgresTaskStore
+from eshopi_agent.persistence.email.classification import (
+    apply_item_result,
+    mark_item_submitting,
+    select_pending_item,
+)
 from eshopi_agent.persistence.prompts.versions import PromptStore
 from eshopi_agent.prompt_ops import verify_activation
 from eshopi_agent.shared.email_execution import ModelObservation, ProviderResult
@@ -31,7 +36,6 @@ from eshopi_agent.worker.email_classification import (
 )
 from eshopi_agent.worker.email_imap import Endpoint, MailboxSnapshot, MailContent
 from eshopi_agent.worker.email_repository import EmailNotice
-from eshopi_agent.worker.email_work_repository import begin, find_work, finish
 from eshopi_agent.worker.execution import (
     Claim,
     DeliveryResult,
@@ -57,14 +61,14 @@ def test_retry_budget_and_ambiguous_intent() -> None:
     now = datetime.now(UTC)
     item = EmailClassificationRow(status="pending", attempt_count=0)
     owner = claim()
-    assert begin(item, owner, now, 1)
-    finish(item, Result(reason=Reason.DEFERRED), now, submitted=True)
+    assert mark_item_submitting(item, owner, now, 1)
+    apply_item_result(item, Result(reason=Reason.DEFERRED), now, submitted=True)
     assert item.model_id is None and item.model_duration_ms is None
     assert item.attempt_count == 0 and item.first_attempt_at is None
     assert item.status == "pending" and item.ready_at is None
     assert item.prompt_version_id == 1
-    assert begin(item, owner, now, 1)
-    finish(
+    assert mark_item_submitting(item, owner, now, 1)
+    apply_item_result(
         item,
         Result(
             reason=Reason.TEMPORARY, observation=ModelObservation("first-model", 10)
@@ -74,9 +78,9 @@ def test_retry_budget_and_ambiguous_intent() -> None:
     )
     assert item.model_id == "first-model" and item.model_duration_ms == 10
     assert item.ready_at == now + timedelta(seconds=30)
-    assert not begin(item, owner, now + timedelta(seconds=29), 1)
-    assert begin(item, owner, now + timedelta(seconds=30), 1)
-    assert find_work([item], claim(), now + timedelta(seconds=61)) is None
+    assert not mark_item_submitting(item, owner, now + timedelta(seconds=29), 1)
+    assert mark_item_submitting(item, owner, now + timedelta(seconds=30), 1)
+    assert select_pending_item([item], claim(), now + timedelta(seconds=61)) is None
     assert item.status == "unclassified" and item.reason == Reason.UNCERTAIN
     assert item.model_id is None and item.model_duration_ms is None
 
@@ -85,8 +89,8 @@ def test_provider_delay_cannot_extend_existing_item_retry_window() -> None:
     now = datetime.now(UTC)
     item = EmailClassificationRow(status="pending", attempt_count=0)
     owner = claim()
-    assert begin(item, owner, now, 1)
-    finish(
+    assert mark_item_submitting(item, owner, now, 1)
+    apply_item_result(
         item,
         Result(reason=Reason.TEMPORARY),
         now,
@@ -96,7 +100,7 @@ def test_provider_delay_cannot_extend_existing_item_retry_window() -> None:
     assert item.status == "unclassified" and item.reason == Reason.EXHAUSTED
     assert (
         item.ready_at is None
-        and find_work([item], claim(), now + timedelta(minutes=16)) is None
+        and select_pending_item([item], claim(), now + timedelta(minutes=16)) is None
     )
 
 
@@ -293,20 +297,34 @@ def test_classification_recovery_releases_counts_and_never_replays_an_uncertain_
 
                 await scan(MailboxSnapshot(7, 42))
                 initial = await scan(MailboxSnapshot(7, 45, (43, 44, 45)))
-                work = await worker.classification_work(initial, who)
+                work = await worker.load_classification_work(initial, who)
                 assert work is not None and work.uid == 43
                 assert (
-                    await worker.begin_classification(initial, who, work)
+                    await worker.record_classification_dispatch(initial, who, work)
                     == INSTRUCTIONS
                 )
-                await worker.finish_classification(
+                assert (
+                    await worker.record_classification_dispatch(initial, who, work)
+                    is None
+                )
+                async with worker._session() as session:
+                    dispatched = await session.get(
+                        EmailClassificationRow,
+                        (task, email.id, work.uidvalidity, work.uid),
+                    )
+                    assert dispatched is not None
+                    assert dispatched.status == "submitting"
+                    assert dispatched.attempt_token == initial.token
+                    assert dispatched.prompt_version_id is not None
+                    assert dispatched.attempt_count == 1
+                await worker.persist_classification_result(
                     initial,
                     who,
                     work,
                     Result(reason=Reason.TEMPORARY, retry_after=timedelta(seconds=100)),
                     submitted=True,
                 )
-                assert await worker.classification_work(initial, who) is None
+                assert await worker.load_classification_work(initial, who) is None
                 message = await worker.permit(initial, who, True)
                 assert message is not None and isinstance(message.payload, EmailNotice)
                 assert (
@@ -364,10 +382,10 @@ def test_classification_recovery_releases_counts_and_never_replays_an_uncertain_
                 ]
                 assert len(claims) == 1
                 recovery = claims[0]
-                item_43 = await restart.classification_work(recovery, who)
+                item_43 = await restart.load_classification_work(recovery, who)
                 assert item_43 is not None and item_43.uid == 43
                 assert (
-                    await restart.begin_classification(recovery, who, item_43)
+                    await restart.record_classification_dispatch(recovery, who, item_43)
                     == INSTRUCTIONS
                 )
                 async with worker._session.begin() as session:
@@ -378,15 +396,16 @@ def test_classification_recovery_releases_counts_and_never_replays_an_uncertain_
                     )
                 recovered = await worker.claim_classification_recovery(who)
                 assert recovered is not None and recovered.token != recovery.token
-                work = await worker.classification_work(recovered, who)
+                work = await worker.load_classification_work(recovered, who)
                 assert work is not None and work.uid == 44
-                await restart.finish_classification(
+                await restart.persist_classification_result(
                     recovery, who, item_43, Result(Category.SPAM), submitted=True
                 )
                 assert (
-                    await worker.begin_classification(recovered, who, work) == revised
+                    await worker.record_classification_dispatch(recovered, who, work)
+                    == revised
                 )
-                await worker.finish_classification(
+                await worker.persist_classification_result(
                     recovered, who, work, Result(Category.SPAM), submitted=True
                 )
                 assert await restart.claim_classification_recovery(who) is None
@@ -394,10 +413,12 @@ def test_classification_recovery_releases_counts_and_never_replays_an_uncertain_
 
                 normal = await scan(MailboxSnapshot(7, 46, (46,)))
                 for expected in (46, 45):
-                    work = await restart.classification_work(normal, who)
+                    work = await restart.load_classification_work(normal, who)
                     assert work is not None and work.uid == expected
-                    assert await restart.begin_classification(normal, who, work)
-                    await restart.finish_classification(
+                    assert await restart.record_classification_dispatch(
+                        normal, who, work
+                    )
+                    await restart.persist_classification_result(
                         normal, who, work, Result(Category.SPAM), submitted=True
                     )
                 message = await restart.permit(normal, who, True)
@@ -420,11 +441,11 @@ def test_classification_recovery_releases_counts_and_never_replays_an_uncertain_
                     assert episode.retry_count == 2
 
                 permanent = await scan(MailboxSnapshot(7, 47, (47,)))
-                work = await worker.classification_work(permanent, who)
-                assert work is not None and await worker.begin_classification(
+                work = await worker.load_classification_work(permanent, who)
+                assert work is not None and await worker.record_classification_dispatch(
                     permanent, who, work
                 )
-                await worker.finish_classification(
+                await worker.persist_classification_result(
                     permanent,
                     who,
                     work,
@@ -441,7 +462,7 @@ def test_classification_recovery_releases_counts_and_never_replays_an_uncertain_
                     DeliveryResult(ResultKind.DELIVERED, reference="fixture-message"),
                 )
                 after = await scan(MailboxSnapshot(7, 48, (48,)))
-                assert await worker.classification_work(after, who) is None
+                assert await worker.load_classification_work(after, who) is None
                 assert await worker.claim_classification_recovery(who) is None
                 count = await worker.permit(after, who, True)
                 assert count is not None and isinstance(count.payload, EmailNotice)
