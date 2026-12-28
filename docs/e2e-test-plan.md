@@ -552,3 +552,35 @@ migration `0007_smtp_email_sending` and reapply the credential-store grants. Run
 walkthrough for implicit TLS with shared credentials and STARTTLS with separate credentials.
 Record observed provider acceptance, exact content, scoped status and IMAP compatibility
 separately from automated coverage. See the [Feature 009 verification record](../specs/009-smtp-email-sending/quickstart.md#verification-record) for confirmed and pending cases.
+
+
+## Final architecture refactor E2E
+
+Run this release check on the reviewed refactoring revision before merging.
+The checks below are **Pending** until a human executes and records them on
+that revision. Automated QA and the earlier Feature 015 manual result are
+separate evidence.
+
+Use the isolated PostgreSQL setup above, the Bot/Worker/credential operator
+roles and protected E2E launch profiles, a disposable Telegram bot and private
+test chat, and synthetic IMAP and SMTP accounts. Use an approved test provider
+project for OpenAI. Migrate to `0013_prompt_improvement` and apply the existing
+role grants. Record the Git revision, UTC time, test ID, and Pass/Fail with safe
+identifiers and state transitions. Keep provider messages, prompt bodies, and
+credentials out of the evidence.
+
+| ID | Exercise | Expected observation |
+| --- | --- | --- |
+| E2E-01 | Launch **Debug Bot + Worker (E2E)**. Check `/start` from the authorized private chat and repeat with another account. Run **Debug Classification Eval (E2E)** on the approved disposable provider configuration. | Each process starts with its role. The authorized chat responds and the other account gets no user-visible result. Evaluation reports the selected capability and dataset revision. |
+| E2E-02 | Create and confirm a short recurring reminder. Replay the confirmation, let it deliver, then pause or delete it. Restart Worker with another due occurrence. | One mutation receipt commits per confirmed action. Each due occurrence is delivered at most once. Restart resumes eligible work and respects the saved schedule. |
+| E2E-03 | Enable monitoring for two synthetic inboxes. Deliver new mail, restart Worker, and repeat poll/refresh. Exercise mailbox reset only on a disposable inbox. | Delivery count and classification work agree with persisted UIDs. Polling and restart do not duplicate notices. UIDVALIDITY changes follow the existing hold/reset path. |
+| E2E-04 | Authorize classification for one monitor. Send examples for the documented categories. Temporarily interrupt a disposable mailbox connection, restore it, then repeat with the grant revoked before recovery. | The prompt version is pinned before classification dispatch. Count-only/summary behavior follows the grant. Recovery resumes only while authorized. A delivered outage can be followed by one recovery notice. |
+| E2E-05 | Discover recent mail, request and revise a draft, then rate the exact revision with `factual_issue`. Retry feedback and attempt to act on an older saved view or from a denied scope. | Results appear in the same private chat with usable anchors. Retrying preserves one rating for that revision. Stale or unauthorized controls do not write feedback or send mail. |
+| E2E-06 | Configure and verify a disposable SMTP profile. Approve an exact current draft and send it to the test inbox. Replay the confirmation. Exercise shared password replacement only on the synthetic account. | One job and one SMTP submission. The Bot binds the verified result message. Both credential bindings advance together on successful shared replacement. Terminal payload/comment retention follows the existing policy. |
+| E2E-07 | Use the [Feature 015 scoped feedback quickstart](../specs/015-prompt-improvement-agent/quickstart.md#manual-e2e-smoke) on authorized evidence. Record baseline and candidate report IDs, dataset revisions, outcome, and before/after active prompt and activation ID. | Candidate and reports use the same reviewed dataset. A full-pass tie reports `no_improvement`; uncovered evidence themes are listed. Improvement alone leaves activation unchanged. Test explicit activation/restore only on a disposable database with eligible reviewed evidence. |
+| E2E-08 | Use the deterministic PostgreSQL tests or provider doubles for a lost acknowledgment after an intent commits, expired claims, a conflicting fence, and a grant revocation. | Recovery may reclaim eligible pre-dispatch work. An unresolved post-dispatch result becomes uncertain and does not send again. No stale token commits a result. |
+
+Use the [debugger breakpoint inventory](database-operation-inventory.md#recommended-debugger-breakpoints)
+to trace write ownership. Keep one polling session per token. On completion, stop
+both debug sessions and clear the protected launch environment. Preserve the
+recorded outcomes before discarding the disposable test resources.

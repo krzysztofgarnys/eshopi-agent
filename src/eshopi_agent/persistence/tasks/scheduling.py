@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
 from eshopi_agent.integrations.imap import FailureKind, MailboxSnapshot
-from eshopi_agent.persistence.email import classification, monitoring
+from eshopi_agent.persistence.email import classification, monitoring, recovery
 from eshopi_agent.persistence.email.monitoring import ReadPermit
 from eshopi_agent.persistence.tasks.run_state import (
     hold_scheduled_task,
@@ -43,7 +43,6 @@ from eshopi_agent.shared.tasks import (
     State,
     StoreUnavailable,
 )
-from eshopi_agent.worker import email_recovery_repository as recovery
 from eshopi_agent.worker.credential_crypto import CredentialCipher
 from eshopi_agent.worker.email_classification import Work
 from eshopi_agent.worker.execution import (

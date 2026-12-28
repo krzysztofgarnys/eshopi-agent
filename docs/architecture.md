@@ -1,6 +1,6 @@
 # eshopi-agent architecture
 
-This document describes the MVP architecture, including components planned for later increments. The [product vision](product-vision.md) defines
+This document describes the current MVP and its application boundaries. The [product vision](product-vision.md) defines
 product scope. The [ratified constitution](../.specify/memory/constitution.md) governs design
 and delivery, and [AGENTS.md](../AGENTS.md) describes the repository workflow.
 
@@ -55,11 +55,14 @@ behavior and authorization are defined, without adding that domain's rules to th
 
 | Package | Owns |
 |---|---|
-| `eshopi_agent.bot` | Telegram polling and replies, conversation and model integration, tool calling, task confirmation, and task mutations. |
-| `eshopi_agent.worker` | Occurrence claiming and recovery, scheduled execution, retries, handler dispatch, and send-only Telegram delivery. |
-| `eshopi_agent.shared` | Task domain types, schedule calculations, Telegram identity validation, PostgreSQL connection settings, and schema mappings. |
+| `eshopi_agent.bot` | Telegram polling, ingress authorization, conversation routing, command confirmation, and presentation. Some role-specific stores still live here. |
+| `eshopi_agent.worker` | Scheduler loop and email workflows, plus credential operator entry points and remaining Worker stores. |
+| `eshopi_agent.integrations` | OpenAI, IMAP, SMTP, shared Telegram identity, and Telegram result/notification delivery. |
+| `eshopi_agent.persistence` | Task execution, email and scoped reply authorization, email recovery state, conversation context/results, and prompt storage. |
+| `eshopi_agent.shared` | Provider-neutral values and rules, plus existing database infrastructure and non-prompt ORM mappings. |
+| `eshopi_agent.prompt_ops`, `prompt_eval`, `prompt_improvement` | Prompt operator entry point, evaluation orchestration, and improvement orchestration. |
 
-Both processes depend on `shared` and start independently. Alembic imports the shared schema.
+Both processes start independently. Alembic registers shared and prompt mappings on one metadata registry.
 
 Task types identify executable responsibilities, tools expose bounded application operations,
 and skills describe reusable ways to perform work. Keep their registration and authorization
@@ -138,6 +141,11 @@ The Bot retains polling, authorization, and result presentation. The existing Bo
 Worker, and prompt evaluation launch configurations target the same entry points.
 
 ## 6. Persistence strategy
+
+The [PostgreSQL operation inventory](database-operation-inventory.md) records
+the actual SQL, transaction owners, and debugger breakpoints. The
+[final architecture review](final-architecture-review.md) records the current
+tree, remaining ownership gaps, and verification plan.
 
 Use PostgreSQL as the source of truth for task definitions and schedules, run claims and
 execution state, mailbox progress, classification and draft outcomes, notification outcomes,

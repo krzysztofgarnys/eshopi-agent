@@ -4,6 +4,10 @@ from uuid import UUID
 
 from sqlalchemy import and_, func, or_, select, tuple_
 
+from eshopi_agent.persistence.email.reply_authorization import (
+    active_grant,
+    locked_source,
+)
 from eshopi_agent.persistence.prompts.versions import PromptStore, require_owner
 from eshopi_agent.shared.email_reply import (
     FEEDBACK_REASONS,
@@ -11,7 +15,6 @@ from eshopi_agent.shared.email_reply import (
     ReplyDraftRow,
     ReplyOperationRow,
 )
-from eshopi_agent.shared.email_reply_authorization import active_grant, locked_source
 
 FEEDBACK_LIMIT = 100
 

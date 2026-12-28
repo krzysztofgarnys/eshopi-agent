@@ -1,0 +1,165 @@
+# Final architecture and readability review
+
+The refactor established provider and persistence packages across the main Bot,
+Worker, and prompt workflows. Credential and account operations, outbound mail
+stores, the Bot reply transaction owner, and most mappings still sit outside
+the target persistence boundary. The original checkout's staged proposal and
+inventory were preserved. This review and the refreshed
+[PostgreSQL inventory](database-operation-inventory.md) live on the refactoring branch.
+
+## Compliance with the approved proposal and AGENTS.md
+
+| Area | Finding |
+| --- | --- |
+| Bot and Worker roles | Telegram authorization, command routing, confirmation and presentation remain in Bot. Scheduling, mail workflows, and retries remain in Worker. The two processes retain separate launch paths. |
+| Provider boundary | OpenAI, IMAP, SMTP, and Telegram notification delivery are under `integrations/`. Each adapter can import without Bot, Worker, or SQLAlchemy. Bot polling remains in its runtime. |
+| Database ownership | Task scheduling and commands, monitoring, classification, reply execution, conversation context/results, and prompt persistence have feature-named locations. Recovery and locked reply authorization moved intact in this slice. Cross-feature operations keep their original session and transaction owner. |
+| ORM and Alembic | All 31 mappings use one declarative Base. Alembic now registers mapping groups explicitly and uses the canonical `Base.metadata`. Only prompt tables are physically under `persistence/`. Migrations and grants retain their existing files. |
+| Feature navigation | The shallow hybrid exists in practice. Workflows still live under the process that owns them, and prompt orchestration remains at the package root. The previously proposed top-level `tasks/`, `email/`, `conversation/`, `prompts/`, and `operators/` packages are deferred. |
+| Contracts and compatibility | Legacy Bot/Worker launch modules and the IMAP/SMTP child modules remain supported entry points. The credential import command still has an operator role. The two obsolete recovery and reply-authorization paths were removed after callers were migrated. |
+
+## Readability findings and follow-up boundaries
+
+- **Credential and account changes.** `worker/email_accounts.py` combines CLI prompting, network verification and store methods. `worker/smtp_profiles.py` owns the shared-password update across both bindings. Move these together with `worker/credential_store.py` in a separately reviewed slice. Keep role, key-check, account lock, expected binding and revisions visible at the call site. Preserve atomic replacement of both credentials.
+- **Outbound email.** `bot/outbound_email_repository.py` and `worker/outbound_email_repository.py` are concrete stores for different database roles. Move them separately while preserving the Bot's atomic receipt/queue/draft handoff and the Worker's DATA permit, settlement and recovery. Worker `_attempt`, `_sender` and `_settle` would benefit from names that identify the locked attempt, revalidated sender, and terminal payload purge.
+- **Database infrastructure and mappings.** Move engine/session/clock infrastructure and the restricted account-lock call with their callers. Split the 27 non-prompt mappings by owning domain in a separate slice. Verify the table registry, constraints, grants and populated-schema upgrade before removing any import path used by migration tooling.
+- **Bot reply transaction ownership.** `bot/email_reply_repository.py` still opens sessions and coordinates writes using persistence helpers. Move the concrete store only after preserving the order of receipt insertion, scope rechecks and mutations. Keep command handling and presentation in Bot.
+- **Large flows.** `TaskManagement.propose` spans 163 source lines, `ConversationalReplies._interact` spans 119, and Bot `handle_update` spans 114. Extract steps only where branch order can be verified. Generalized handler registries would add indirection to these paths. `PostgresScheduledStore._classification_transaction` still returns related values positionally. Improve the names where those values are unpacked before considering another type.
+- **Repeated checks and similar writes.** Reply paths repeat actor/chat/bot comparison in places that also check grants or exact revisions. Verify that scope tuples have the same ordering and semantics before sharing a helper. Bot and Worker sender validation and enrollment writes have different role or execution constraints. Keep both paths explicit until equivalence is demonstrated.
+- **Remaining low-level names.** SQL aliases such as `ep` and `row` are still easy to confuse in multi-record transactions. Slice 9 names the potentially mutating recovery lookup `lock_recovery_episode_and_close_if_stale`. The breakpoint inventory identifies the surrounding reads and durable writes.
+
+All proposed larger moves are for separate review. No schema change is needed for the moves described here.
+
+## Before and after
+
+| Measure | Feature 015 baseline `a7bb111` | After slice 8 `3807682` | Slice 9 working tree |
+| --- | ---: | ---: | ---: |
+| Production Python modules | 67 | 88 | 88 |
+| Physical lines in production Python | 16,420 | 17,176 | 17,203 |
+| Python modules under `persistence/` | 0 | 21 | 23 |
+| Python modules under `integrations/` | 0 | 8 | 8 |
+| Modules outside `persistence/` with query constructors, SQL expressions, or session operations | 23 | 12 | 10 |
+| ORM table mappings under `persistence/` | 0 of 31 | 4 of 31 | 4 of 31 |
+
+Counts cover all `.py` files under `src/eshopi_agent/`, including package
+initializers and entry points. The database count uses AST scans for imported
+SQL constructors and explicit session operations, then direct inspection of the
+matching modules. It includes mapping expressions and excludes exceptions and
+type-only imports. The extra modules make ownership easier to locate while
+retaining the existing behavior and process boundaries.
+
+## Final production tree
+
+```text
+src/eshopi_agent/
+|-- bot/
+|   |-- __init__.py
+|   |-- __main__.py
+|   |-- communication.py
+|   |-- conversation.py
+|   |-- conversational_email_replies.py
+|   |-- email_reply_commands.py
+|   |-- email_reply_repository.py
+|   |-- outbound_email_repository.py
+|   |-- result_notifications.py
+|   |-- runtime.py
+|   |-- smtp_email_tools.py
+|   |-- task_confirmation.py
+|   |-- task_management.py
+|   |-- task_tools.py
+|   +-- tools.py
+|-- integrations/
+|   |-- __init__.py
+|   |-- imap.py
+|   |-- openai_classification.py
+|   |-- openai_reply.py
+|   |-- openai_text.py
+|   |-- smtp.py
+|   |-- telegram_delivery.py
+|   +-- telegram_identity.py
+|-- persistence/
+|   |-- conversation/
+|   |   |-- __init__.py
+|   |   |-- context.py
+|   |   |-- result_notifications.py
+|   |   +-- result_sources.py
+|   |-- email/
+|   |   |-- __init__.py
+|   |   |-- classification.py
+|   |   |-- draft_feedback.py
+|   |   |-- monitoring.py
+|   |   |-- recovery.py
+|   |   |-- reply_authorization.py
+|   |   |-- reply_execution.py
+|   |   |-- reply_requests.py
+|   |   +-- sender.py
+|   |-- prompts/
+|   |   |-- __init__.py
+|   |   |-- feedback_evidence.py
+|   |   |-- models.py
+|   |   +-- versions.py
+|   |-- tasks/
+|   |   |-- __init__.py
+|   |   |-- run_state.py
+|   |   |-- scheduling.py
+|   |   +-- task_commands.py
+|   |-- __init__.py
+|   +-- base.py
+|-- shared/
+|   |-- __init__.py
+|   |-- classification.py
+|   |-- conversation_views.py
+|   |-- conversational_replies.py
+|   |-- database.py
+|   |-- delivery.py
+|   |-- email_execution.py
+|   |-- email_message.py
+|   |-- email_recovery.py
+|   |-- email_reply.py
+|   |-- outbound_email.py
+|   |-- reply_facts.py
+|   |-- reply_rendering.py
+|   |-- rows.py
+|   |-- scheduling.py
+|   |-- tasks.py
+|   +-- text_generation.py
+|-- worker/
+|   |-- __init__.py
+|   |-- __main__.py
+|   |-- credential_admin.py
+|   |-- credential_crypto.py
+|   |-- credential_store.py
+|   |-- email_accounts.py
+|   |-- email_classification.py
+|   |-- email_imap.py
+|   |-- email_monitor.py
+|   |-- email_reply_service.py
+|   |-- execution.py
+|   |-- outbound_email_repository.py
+|   |-- outbound_email_service.py
+|   |-- retry_policy.py
+|   |-- runtime.py
+|   |-- smtp_profiles.py
+|   +-- smtp_transport.py
+|-- __init__.py
+|-- prompt_eval.py
+|-- prompt_eval_cases.py
+|-- prompt_improvement.py
+|-- prompt_ops.py
+|-- prompt_types.py
+|-- scheduled_worker.py
++-- telegram_bot.py
+```
+
+## Verification
+
+- Locked dependency and Python 3.13.18 checks, Ruff and mypy passed.
+- The default suite passed **315** tests. The PostgreSQL suite passed **72** tests,
+  including migration and Alembic schema-drift checks. A focused PostgreSQL run
+  passed **16** recovery, authorization, and role regressions.
+- All **88** production modules imported from the wheel, and all **31** mapped
+  tables registered. Bot, Worker, operator CLI, and both child module paths
+  passed offline checks. The VS Code launch targets and PowerShell wrappers
+  were checked without opening an interactive debugger or reading credentials.
+- Live provider, Telegram, and interactive debugger checks are pending. Use
+  the [final manual E2E verification plan](e2e-test-plan.md#final-architecture-refactor-e2e).

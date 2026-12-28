@@ -9,10 +9,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eshopi_agent.integrations.smtp import CONNECTION_FAILURES, SmtpEndpoint
+from eshopi_agent.persistence.email.reply_authorization import (
+    active_grant,
+    locked_source,
+)
 from eshopi_agent.shared.database import PostgresStore, database_now
 from eshopi_agent.shared.email_message import ReplyThread
 from eshopi_agent.shared.email_reply import ReplyDraftRow
-from eshopi_agent.shared.email_reply_authorization import active_grant, locked_source
 from eshopi_agent.shared.outbound_email import SAFE_REASONS, EmailState, MessageContent
 from eshopi_agent.shared.rows import (
     CredentialRow,

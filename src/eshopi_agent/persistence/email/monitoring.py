@@ -17,6 +17,7 @@ from eshopi_agent.integrations.imap import (
     MailboxSnapshot,
     ReadCursor,
 )
+from eshopi_agent.persistence.email import recovery
 from eshopi_agent.persistence.tasks.run_state import (
     hold_scheduled_task,
     update_occurrence_status,
@@ -42,7 +43,6 @@ from eshopi_agent.shared.tasks import (
     ReminderScope,
     State,
 )
-from eshopi_agent.worker import email_recovery_repository as recovery
 from eshopi_agent.worker.credential_crypto import (
     Binding,
     CredentialCipher,
@@ -133,7 +133,9 @@ async def prepare_mailbox_access(
     now: datetime,
     cipher: CredentialCipher | None,
 ) -> ReadPermit | None:
-    episode = await recovery.active(session, task, grant, recovery.IMAP, now)
+    episode = await recovery.lock_recovery_episode_and_close_if_stale(
+        session, task, grant, recovery.IMAP, now
+    )
     if await lock_pending_notification_batch(session, task.id) is not None:
         return None
     try:
@@ -213,22 +215,26 @@ async def persist_mailbox_read(
     snapshot_or_failure: MailboxSnapshot | FailureKind,
     now: datetime,
 ) -> None:
-    episode = await recovery.active(session, task, grant, recovery.IMAP, now)
+    episode = await recovery.lock_recovery_episode_and_close_if_stale(
+        session, task, grant, recovery.IMAP, now
+    )
     mailbox_sync = await session.get(MailboxSyncRow, task.id, with_for_update=True)
     if permit.revision != (mailbox_sync.revision if mailbox_sync is not None else 0):
         return
     if snapshot_or_failure == FailureKind.TEMPORARY:
         if episode is None:
-            episode = recovery.make_episode(
+            episode = recovery.build_recovery_episode(
                 task, grant, recovery.IMAP, now, snapshot_or_failure, row.id
             )
             session.add(episode)
-        due = await recovery.failed(session, episode, now, snapshot_or_failure)
+        due = await recovery.record_recovery_failure(
+            session, episode, now, snapshot_or_failure
+        )
         update_occurrence_status(row, "retry_wait", now, ready_at=due)
     elif isinstance(snapshot_or_failure, FailureKind):
         if episode is not None:
             episode.last_failed_at = now
-            recovery.close(episode, now, snapshot_or_failure)
+            recovery.close_recovery_episode(episode, now, snapshot_or_failure)
         hold_scheduled_task(task, grant, now, snapshot_or_failure)
         update_occurrence_status(row, "failed", now, snapshot_or_failure)
     else:
@@ -238,10 +244,12 @@ async def persist_mailbox_read(
         if episode is not None and episode.occurrence_id == row.id:
             if row.status in {"failed", "review_required"}:
                 episode.last_failed_at = now
-                recovery.close(episode, now, row.reason or "email_protocol")
+                recovery.close_recovery_episode(
+                    episode, now, row.reason or "email_protocol"
+                )
             else:
                 task.next_due_at = due_slots(task.schedule(), row.due_at, now).next_due
-                await recovery.recovered(session, episode, now)
+                await recovery.record_recovery_success(session, episode, now)
     LOG.info(
         "actor=%s task=%s occurrence=%s operation=email_read result=%s",
         row.actor_id,
@@ -323,7 +331,9 @@ async def _persist_mailbox_snapshot(
     classification_authorized = grant.action == CLASSIFY_AND_NOTIFY
     stage_classification = (
         classification_authorized
-        and not await recovery.classification_stopped(session, task.id, grant.id)
+        and not await recovery.classification_recovery_is_stopped(
+            session, task.id, grant.id
+        )
     )
     new_message_uids = (
         snapshot.uids[:BATCH_SIZE] if stage_classification else snapshot.uids
@@ -467,9 +477,9 @@ async def record_notification_dispatch(
             settle_notification_batch(batch, "canceled", now, Reason.GRANT_REVOKED)
             update_occurrence_status(row, "canceled", now, Reason.GRANT_REVOKED)
             return None
-        if await recovery.active(
+        if await recovery.lock_recovery_episode_and_close_if_stale(
             session, task, grant, recovery.CLASSIFICATION, now
-        ) is None and not await recovery.classification_stopped(
+        ) is None and not await recovery.classification_recovery_is_stopped(
             session, task.id, grant.id
         ):
             classified = await _prepare_classification_notice(

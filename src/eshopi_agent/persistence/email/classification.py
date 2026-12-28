@@ -9,7 +9,7 @@ from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
-from eshopi_agent.persistence.email import monitoring
+from eshopi_agent.persistence.email import monitoring, recovery
 from eshopi_agent.persistence.prompts.versions import selected_prompt
 from eshopi_agent.persistence.tasks.run_state import (
     hold_scheduled_task,
@@ -30,7 +30,6 @@ from eshopi_agent.shared.rows import (
     lock_email_account,
 )
 from eshopi_agent.shared.tasks import CLASSIFY_AND_NOTIFY, State
-from eshopi_agent.worker import email_recovery_repository as recovery
 from eshopi_agent.worker.credential_crypto import CredentialCipher
 from eshopi_agent.worker.email_classification import Work
 from eshopi_agent.worker.execution import (
@@ -109,7 +108,9 @@ async def authorize_classification_work(
         )
     ):
         return None
-    episode = await recovery.active(session, task, grant, recovery.CLASSIFICATION, now)
+    episode = await recovery.lock_recovery_episode_and_close_if_stale(
+        session, task, grant, recovery.CLASSIFICATION, now
+    )
     if recovery_claim:
         if (
             episode is None
@@ -122,7 +123,7 @@ async def authorize_classification_work(
             return None
         lease = episode.lease_until
     else:
-        if episode is not None or await recovery.classification_stopped(
+        if episode is not None or await recovery.classification_recovery_is_stopped(
             session, task.id, grant.id
         ):
             return None
@@ -202,7 +203,7 @@ async def persist_classification_result(
     if namespace is not None:
         await record_namespace_change(session, item_scope, namespace)
         if scope.episode is not None:
-            recovery.close(scope.episode, scope.now, "email_namespace")
+            recovery.close_recovery_episode(scope.episode, scope.now, "email_namespace")
         _audit(item_scope.occurrence, "classification_read", "email_namespace")
         return
     due = None
@@ -212,7 +213,7 @@ async def persist_classification_result(
         Reason.CONFIGURATION,
     }:
         if episode is None:
-            episode = recovery.make_episode(
+            episode = recovery.build_recovery_episode(
                 scope.task,
                 scope.grant,
                 recovery.CLASSIFICATION,
@@ -221,14 +222,14 @@ async def persist_classification_result(
             )
             session.add(episode)
         if result.reason == Reason.TEMPORARY:
-            due = await recovery.failed(
+            due = await recovery.record_recovery_failure(
                 session, episode, scope.now, result.reason, result.retry_after
             )
         else:
             episode.last_failed_at = scope.now
-            recovery.close(episode, scope.now, result.reason)
+            recovery.close_recovery_episode(episode, scope.now, result.reason)
     elif episode is not None and submitted and result.reason in {None, Reason.WITHHELD}:
-        await recovery.recovered(session, episode, scope.now)
+        await recovery.record_recovery_success(session, episode, scope.now)
     apply_item_result(item, result, scope.now, submitted, recovery_due=due)
     _audit(item_scope.occurrence, "classification_result", item.reason or item.status)
 
@@ -251,7 +252,7 @@ async def claim_due_recovery_work(
                     episode_table.lease_until.is_(None),
                     episode_table.lease_until <= now,
                 ),
-                recovery.live_scope(),
+                recovery.active_recovery_scope(),
                 exists(
                     select(MailBatchRow.id)
                     .join(
@@ -321,7 +322,7 @@ async def release_recovery_claim(session: AsyncSession, claim: Claim) -> None:
 
 async def maintain_classification_work(session: AsyncSession) -> None:
     now = await database_now(session)
-    await recovery.maintain(session, now)
+    await recovery.close_unauthorized_recovery_episodes(session, now)
     await expire_summaries_and_cancel_work(session, now)
 
 

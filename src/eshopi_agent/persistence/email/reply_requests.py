@@ -15,6 +15,11 @@ from eshopi_agent.persistence.conversation.result_notifications import (
     register_result_notification,
 )
 from eshopi_agent.persistence.email.draft_feedback import clear_feedback_comment
+from eshopi_agent.persistence.email.reply_authorization import (
+    active_grant,
+    locked_source,
+    monitor_for_alias,
+)
 from eshopi_agent.persistence.email.sender import load_enabled_sender
 from eshopi_agent.shared.database import database_now
 from eshopi_agent.shared.email_reply import (
@@ -27,11 +32,6 @@ from eshopi_agent.shared.email_reply import (
     ReplyScopeColumns,
     ReplySourceColumns,
     source_columns,
-)
-from eshopi_agent.shared.email_reply_authorization import (
-    active_grant,
-    locked_source,
-    monitor_for_alias,
 )
 from eshopi_agent.shared.outbound_email import EmailState
 from eshopi_agent.shared.rows import (

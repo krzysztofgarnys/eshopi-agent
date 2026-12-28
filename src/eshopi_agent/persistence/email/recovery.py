@@ -31,7 +31,7 @@ from eshopi_agent.worker.retry_policy import retry_at
 CLASSIFICATION_CLAIM = "classification_recovery"
 
 
-def live_scope() -> ColumnElement[bool]:
+def active_recovery_scope() -> ColumnElement[bool]:
     ep = RecoveryEpisodeRow
     return exists(
         select(TaskRow.id)
@@ -61,10 +61,10 @@ def live_scope() -> ColumnElement[bool]:
     )
 
 
-async def active(
+async def lock_recovery_episode_and_close_if_stale(
     session: AsyncSession, task: TaskRow, grant: GrantRow, operation: str, now: datetime
 ) -> RecoveryEpisodeRow | None:
-    row = await session.scalar(
+    episode = await session.scalar(
         select(RecoveryEpisodeRow)
         .where(
             RecoveryEpisodeRow.task_id == task.id,
@@ -73,14 +73,14 @@ async def active(
         )
         .with_for_update()
     )
-    if row is not None and row.grant_id != grant.id:
-        close(row, now, "scope_denied")
+    if episode is not None and episode.grant_id != grant.id:
+        close_recovery_episode(episode, now, "scope_denied")
         await session.flush()
         return None
-    return row
+    return episode
 
 
-async def classification_stopped(
+async def classification_recovery_is_stopped(
     session: AsyncSession, task_id: UUID, grant_id: UUID
 ) -> bool:
     return bool(
@@ -98,7 +98,7 @@ async def classification_stopped(
     )
 
 
-def make_episode(
+def build_recovery_episode(
     task: TaskRow,
     grant: GrantRow,
     operation: str,
@@ -127,7 +127,7 @@ def make_episode(
     )
 
 
-async def failed(
+async def record_recovery_failure(
     session: AsyncSession,
     episode: RecoveryEpisodeRow,
     now: datetime,
@@ -146,7 +146,7 @@ async def failed(
     return due
 
 
-def close(
+def close_recovery_episode(
     episode: RecoveryEpisodeRow, now: datetime, reason: str | None = None
 ) -> None:
     episode.state = "recovered" if reason is None else "stopped"
@@ -160,23 +160,25 @@ def close(
     episode.lease_until = None
 
 
-async def recovered(
+async def record_recovery_success(
     session: AsyncSession, episode: RecoveryEpisodeRow, now: datetime
 ) -> None:
-    close(episode, now)
+    close_recovery_episode(episode, now)
     if episode.failure_count >= 3:
         await register_recovery_notification(session, episode, SUCCESS, now)
 
 
-async def maintain(session: AsyncSession, now: datetime) -> None:
+async def close_unauthorized_recovery_episodes(
+    session: AsyncSession, now: datetime
+) -> None:
     rows = (
         await session.scalars(
             select(RecoveryEpisodeRow)
-            .where(RecoveryEpisodeRow.state == "active", ~live_scope())
+            .where(RecoveryEpisodeRow.state == "active", ~active_recovery_scope())
             .order_by(RecoveryEpisodeRow.first_failed_at, RecoveryEpisodeRow.id)
             .limit(100)
             .with_for_update(skip_locked=True)
         )
     ).all()
     for row in rows:
-        close(row, now, "scope_denied")
+        close_recovery_episode(row, now, "scope_denied")
