@@ -9,6 +9,7 @@ from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
+from eshopi_agent.persistence.email import monitoring
 from eshopi_agent.persistence.prompts.versions import selected_prompt
 from eshopi_agent.shared.database import database_now
 from eshopi_agent.shared.rows import (
@@ -25,7 +26,6 @@ from eshopi_agent.shared.rows import (
 )
 from eshopi_agent.shared.tasks import CLASSIFY_AND_NOTIFY, State
 from eshopi_agent.worker import email_recovery_repository as recovery
-from eshopi_agent.worker import email_repository
 from eshopi_agent.worker.credential_crypto import CredentialCipher
 from eshopi_agent.worker.email_classification import Category, Reason, Result, Work
 from eshopi_agent.worker.execution import (
@@ -100,7 +100,9 @@ async def authorize_classification_work(
     if not recovery_claim and (
         occurrence is None
         or not owns_occurrence
-        or not email_repository.authorized(task, grant, account, occurrence, identity)
+        or not monitoring.mailbox_access_is_authorized(
+            task, grant, account, occurrence, identity
+        )
     ):
         return None
     episode = await recovery.active(session, task, grant, recovery.CLASSIFICATION, now)
@@ -141,7 +143,7 @@ async def load_classification_work(
         )
         if occurrence is None:
             continue
-        endpoint, password = await email_repository.content_connection(
+        endpoint, password = await monitoring.load_mailbox_connection(
             session,
             batch.account_id,
             occurrence,
@@ -600,7 +602,7 @@ async def _eligible_classification_batches(
     task, grant = scope.task, scope.grant
     batches = []
     if scope.occurrence is not None:
-        batch = await email_repository.pending_batch(session, task.id)
+        batch = await monitoring.lock_pending_notification_batch(session, task.id)
         if (
             batch is not None
             and batch.status == "pending"

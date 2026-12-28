@@ -1,4 +1,4 @@
-"""Transactional IMAP progress and notification batches for an existing occurrence."""
+"""Mailbox synchronization and notification writes in the scheduled transaction."""
 
 import logging
 import re
@@ -60,7 +60,8 @@ from eshopi_agent.worker.execution import (
 )
 from eshopi_agent.worker.run_state import hold, transition
 
-LOG = logging.getLogger(__name__)
+# Keep the existing Worker log channel for mailbox audit events.
+LOG = logging.getLogger("eshopi_agent.worker.email_repository")
 
 
 @dataclass(frozen=True)
@@ -79,11 +80,13 @@ class EmailNotice:
     classification_text: str | None = field(default=None, repr=False)
 
 
-async def pending_batch(session: AsyncSession, task: UUID) -> MailBatchRow | None:
+async def lock_pending_notification_batch(
+    session: AsyncSession, task_id: UUID
+) -> MailBatchRow | None:
     batch: MailBatchRow | None = await session.scalar(
         select(MailBatchRow)
         .where(
-            MailBatchRow.task_id == task,
+            MailBatchRow.task_id == task_id,
             MailBatchRow.status.in_(("pending", "dispatching")),
         )
         .with_for_update()
@@ -91,7 +94,7 @@ async def pending_batch(session: AsyncSession, task: UUID) -> MailBatchRow | Non
     return batch
 
 
-def authorized(
+def mailbox_access_is_authorized(
     task: TaskRow | None,
     grant: GrantRow | None,
     account: LockedEmailAccount | None,
@@ -117,7 +120,7 @@ def authorized(
     )
 
 
-async def prepare_read(
+async def prepare_mailbox_access(
     session: AsyncSession,
     task: TaskRow,
     account: LockedEmailAccount,
@@ -127,7 +130,7 @@ async def prepare_read(
     cipher: CredentialCipher | None,
 ) -> ReadPermit | None:
     episode = await recovery.active(session, task, grant, recovery.IMAP, now)
-    if await pending_batch(session, task.id) is not None:
+    if await lock_pending_notification_batch(session, task.id) is not None:
         return None
     try:
         due = due_slots(task.schedule(), row.due_at, now).due
@@ -150,7 +153,7 @@ async def prepare_read(
         transition(row, "missed", now, Reason.SUPERSEDED)
         return None
     sync = await session.get(MailboxSyncRow, task.id, with_for_update=True)
-    endpoint, password = await content_connection(session, account.id, row, cipher)
+    endpoint, password = await load_mailbox_connection(session, account.id, row, cipher)
     assert row.claim_until is not None
     budget = (row.claim_until - now).total_seconds()
     if sync is None:
@@ -164,9 +167,9 @@ async def prepare_read(
     )
 
 
-async def content_connection(
+async def load_mailbox_connection(
     session: AsyncSession,
-    row_account: UUID,
+    account_id: UUID,
     row: OccurrenceRow,
     cipher: CredentialCipher | None,
 ) -> tuple[Endpoint, str | None]:
@@ -174,7 +177,7 @@ async def content_connection(
         await session.execute(
             select(
                 EmailAccountRow.host, EmailAccountRow.port, EmailAccountRow.login
-            ).where(EmailAccountRow.id == row_account)
+            ).where(EmailAccountRow.id == account_id)
         )
     ).one()
     endpoint = Endpoint(host, port, username)
@@ -184,7 +187,7 @@ async def content_connection(
             password = await read_password(
                 session,
                 cipher,
-                Binding(INTEGRATION, row_account, host, port),
+                Binding(INTEGRATION, account_id, host, port),
             )
         except CredentialError as error:
             LOG.warning(
@@ -197,35 +200,37 @@ async def content_connection(
     return endpoint, password
 
 
-async def record_read(
+async def persist_mailbox_read(
     session: AsyncSession,
     task: TaskRow,
     grant: GrantRow,
     row: OccurrenceRow,
     permit: ReadPermit,
-    result: MailboxSnapshot | FailureKind,
+    snapshot_or_failure: MailboxSnapshot | FailureKind,
     now: datetime,
 ) -> None:
     episode = await recovery.active(session, task, grant, recovery.IMAP, now)
-    sync = await session.get(MailboxSyncRow, task.id, with_for_update=True)
-    if permit.revision != (sync.revision if sync is not None else 0):
+    mailbox_sync = await session.get(MailboxSyncRow, task.id, with_for_update=True)
+    if permit.revision != (mailbox_sync.revision if mailbox_sync is not None else 0):
         return
-    if result == FailureKind.TEMPORARY:
+    if snapshot_or_failure == FailureKind.TEMPORARY:
         if episode is None:
             episode = recovery.make_episode(
-                task, grant, recovery.IMAP, now, result, row.id
+                task, grant, recovery.IMAP, now, snapshot_or_failure, row.id
             )
             session.add(episode)
-        due = await recovery.failed(session, episode, now, result)
+        due = await recovery.failed(session, episode, now, snapshot_or_failure)
         transition(row, "retry_wait", now, ready_at=due)
-    elif isinstance(result, FailureKind):
+    elif isinstance(snapshot_or_failure, FailureKind):
         if episode is not None:
             episode.last_failed_at = now
-            recovery.close(episode, now, result)
-        hold(task, grant, now, result)
-        transition(row, "failed", now, result)
+            recovery.close(episode, now, snapshot_or_failure)
+        hold(task, grant, now, snapshot_or_failure)
+        transition(row, "failed", now, snapshot_or_failure)
     else:
-        await _record_snapshot(session, task, grant, row, sync, result, now)
+        await _persist_mailbox_snapshot(
+            session, task, grant, row, mailbox_sync, snapshot_or_failure, now
+        )
         if episode is not None and episode.occurrence_id == row.id:
             if row.status in {"failed", "review_required"}:
                 episode.last_failed_at = now
@@ -238,120 +243,142 @@ async def record_read(
         row.actor_id,
         row.task_id,
         row.id,
-        result if isinstance(result, FailureKind) else row.reason or "batch_prepared",
+        snapshot_or_failure
+        if isinstance(snapshot_or_failure, FailureKind)
+        else row.reason or "batch_prepared",
     )
 
 
-async def _record_snapshot(
+async def _persist_mailbox_snapshot(
     session: AsyncSession,
     task: TaskRow,
     grant: GrantRow,
     row: OccurrenceRow,
-    sync: MailboxSyncRow | None,
-    result: MailboxSnapshot,
+    mailbox_sync: MailboxSyncRow | None,
+    snapshot: MailboxSnapshot,
     now: datetime,
 ) -> None:
     assert task.email_account_id is not None
-    reset = sync is not None and sync.reset_uidvalidity == result.uidvalidity
+    confirmed_reset = (
+        mailbox_sync is not None
+        and mailbox_sync.reset_uidvalidity == snapshot.uidvalidity
+    )
     if (
-        not 1 <= result.uidvalidity <= UID_MAX
-        or not 0 <= result.scanned_through <= UID_MAX
+        not 1 <= snapshot.uidvalidity <= UID_MAX
+        or not 0 <= snapshot.scanned_through <= UID_MAX
     ):
         hold(task, grant, now, FailureKind.PROTOCOL)
         transition(row, "failed", now, FailureKind.PROTOCOL)
         return
     if (
-        sync is not None
-        and not reset
+        mailbox_sync is not None
+        and not confirmed_reset
         and (
-            sync.uidvalidity != result.uidvalidity
-            or sync.reset_uidvalidity is not None
-            or result.scanned_through < sync.scanned_through
+            mailbox_sync.uidvalidity != snapshot.uidvalidity
+            or mailbox_sync.reset_uidvalidity is not None
+            or snapshot.scanned_through < mailbox_sync.scanned_through
         )
     ):
-        sync.observed_uidvalidity = result.uidvalidity
-        sync.reset_uidvalidity = None
-        sync.revision += 1
-        sync.updated_at = now
+        mailbox_sync.observed_uidvalidity = snapshot.uidvalidity
+        mailbox_sync.reset_uidvalidity = None
+        mailbox_sync.revision += 1
+        mailbox_sync.updated_at = now
         hold(task, grant, now, "email_namespace")
         transition(row, "review_required", now, "email_namespace")
         return
-    baseline = sync is None or reset
-    low = sync.scanned_through + 1 if sync is not None and not baseline else 1
+    establishing_baseline = mailbox_sync is None or confirmed_reset
+    first_new_uid = (
+        mailbox_sync.scanned_through + 1
+        if mailbox_sync is not None and not establishing_baseline
+        else 1
+    )
     if (
-        (baseline and result.uids)
-        or (not baseline and result.scanned_through - low >= WINDOW)
-        or any(not low <= uid <= result.scanned_through for uid in result.uids)
-        or tuple(sorted(set(result.uids))) != result.uids
+        (establishing_baseline and snapshot.uids)
+        or (
+            not establishing_baseline
+            and snapshot.scanned_through - first_new_uid >= WINDOW
+        )
+        or any(
+            not first_new_uid <= uid <= snapshot.scanned_through
+            for uid in snapshot.uids
+        )
+        or tuple(sorted(set(snapshot.uids))) != snapshot.uids
     ):
         hold(task, grant, now, FailureKind.PROTOCOL)
         transition(row, "failed", now, FailureKind.PROTOCOL)
         return
-    if sync is None:
-        sync = MailboxSyncRow(
+    if mailbox_sync is None:
+        mailbox_sync = MailboxSyncRow(
             task_id=task.id,
             account_id=task.email_account_id,
             mailbox="INBOX",
             revision=0,
         )
-        session.add(sync)
-    sync.uidvalidity = result.uidvalidity
-    authorized_classification = grant.action == CLASSIFY_AND_NOTIFY
-    classify = authorized_classification and not await recovery.classification_stopped(
-        session, task.id, grant.id
+        session.add(mailbox_sync)
+    mailbox_sync.uidvalidity = snapshot.uidvalidity
+    classification_authorized = grant.action == CLASSIFY_AND_NOTIFY
+    stage_classification = (
+        classification_authorized
+        and not await recovery.classification_stopped(session, task.id, grant.id)
     )
-    selected = result.uids[:BATCH_SIZE] if classify else result.uids
+    new_message_uids = (
+        snapshot.uids[:BATCH_SIZE] if stage_classification else snapshot.uids
+    )
     scanned_through = (
-        selected[-1] if len(selected) < len(result.uids) else result.scanned_through
+        new_message_uids[-1]
+        if len(new_message_uids) < len(snapshot.uids)
+        else snapshot.scanned_through
     )
-    sync.scanned_through = scanned_through
-    sync.revision += 1
-    sync.updated_at = now
-    sync.observed_uidvalidity = None
-    sync.reset_uidvalidity = None
-    if not result.uids:
+    mailbox_sync.scanned_through = scanned_through
+    mailbox_sync.revision += 1
+    mailbox_sync.updated_at = now
+    mailbox_sync.observed_uidvalidity = None
+    mailbox_sync.reset_uidvalidity = None
+    if not snapshot.uids:
         transition(
-            row, "completed", now, "email_baseline" if baseline else "email_empty"
+            row,
+            "completed",
+            now,
+            "email_baseline" if establishing_baseline else "email_empty",
         )
         return
     batch_id = uuid4()
-    # ## dodanie rekordu mail_notification_batches
     session.add(
         MailBatchRow(
             id=batch_id,
-            classification_grant_id=grant.id if authorized_classification else None,
+            classification_grant_id=grant.id if classification_authorized else None,
             task_id=task.id,
             account_id=task.email_account_id,
             originating_occurrence_id=row.id,
-            uidvalidity=result.uidvalidity,
-            scan_from=low,
+            uidvalidity=snapshot.uidvalidity,
+            scan_from=first_new_uid,
             scan_through=scanned_through,
-            message_count=len(selected),
-            pending_uids=list(selected),
+            message_count=len(new_message_uids),
+            pending_uids=list(new_message_uids),
             status="pending",
             attempt_count=0,
             updated_at=now,
         )
     )
 
-    if classify:
+    if stage_classification:
+        # Insert the batch before its classification rows within this transaction.
         await session.flush()
-        # ## dodanie rekordu email_classifications
         session.add_all(
             EmailClassificationRow(
                 task_id=task.id,
                 account_id=task.email_account_id,
                 batch_id=batch_id,
-                uidvalidity=result.uidvalidity,
+                uidvalidity=snapshot.uidvalidity,
                 uid=uid,
                 status="pending",
                 attempt_count=0,
             )
-            for uid in selected
+            for uid in new_message_uids
         )
 
 
-async def _classification_notice(
+async def _prepare_classification_notice(
     session: AsyncSession,
     batch: MailBatchRow,
     row: OccurrenceRow,
@@ -366,7 +393,7 @@ async def _classification_notice(
         )
     ).all()
     if len(outcomes) != batch.message_count:
-        settle_batch(batch, "failed", now, "classification_state_invalid")
+        settle_notification_batch(batch, "failed", now, "classification_state_invalid")
         transition(row, "failed", now, "classification_state_invalid")
         return None
     unsettled = [item for item in outcomes if item.status in {"pending", "submitting"}]
@@ -415,7 +442,7 @@ async def _classification_notice(
     return EmailNotice(alias, batch.message_count, text)
 
 
-async def permit_send(
+async def record_notification_dispatch(
     session: AsyncSession,
     task: TaskRow,
     grant: GrantRow,
@@ -424,7 +451,7 @@ async def permit_send(
     claim: Claim,
     now: datetime,
 ) -> Dispatch | None:
-    batch = await pending_batch(session, task.id)
+    batch = await lock_pending_notification_batch(session, task.id)
     if batch is None or batch.status != "pending" or batch.account_id != account.id:
         return None
     notice = EmailNotice(account.alias, batch.message_count)
@@ -433,7 +460,7 @@ async def permit_send(
             grant.action != CLASSIFY_AND_NOTIFY
             or batch.classification_grant_id != grant.id
         ):
-            settle_batch(batch, "canceled", now, Reason.GRANT_REVOKED)
+            settle_notification_batch(batch, "canceled", now, Reason.GRANT_REVOKED)
             transition(row, "canceled", now, Reason.GRANT_REVOKED)
             return None
         if await recovery.active(
@@ -441,7 +468,7 @@ async def permit_send(
         ) is None and not await recovery.classification_stopped(
             session, task.id, grant.id
         ):
-            classified = await _classification_notice(
+            classified = await _prepare_classification_notice(
                 session, batch, row, account.alias, now
             )
             if classified is None:
@@ -482,7 +509,7 @@ async def permit_send(
         )
     if budget <= 0 or batch.attempt_count >= MAX_ATTEMPTS:
         hold(task, grant, now, Reason.RETRY_EXHAUSTED)
-        settle_batch(batch, "failed", now, Reason.RETRY_EXHAUSTED)
+        settle_notification_batch(batch, "failed", now, Reason.RETRY_EXHAUSTED)
         transition(row, "failed", now, Reason.RETRY_EXHAUSTED)
         return None
     if batch.ready_at is not None and batch.ready_at > now:
@@ -524,7 +551,7 @@ async def permit_send(
     )
 
 
-def settle_batch(
+def settle_notification_batch(
     batch: MailBatchRow, status: str, now: datetime, reason: str | None = None
 ) -> None:
     batch.status = status
@@ -534,7 +561,7 @@ def settle_batch(
     batch.reason = reason
 
 
-def record_send(
+def persist_notification_outcome(
     task: TaskRow | None,
     grant: GrantRow | None,
     account: LockedEmailAccount | None,
@@ -551,19 +578,19 @@ def record_send(
         if reference is not None and re.fullmatch(r"[A-Za-z0-9._:-]{1,64}", reference):
             attempt.status = kind
             attempt.provider_reference = reference
-            settle_batch(batch, "delivered", now)
+            settle_notification_batch(batch, "delivered", now)
             transition(row, "delivered", now)
             return
         kind, reason = ResultKind.UNCERTAIN, Reason.DELIVERY_UNKNOWN
     attempt.status = kind
     attempt.reason = reason
-    active = grant is not None and authorized(
+    active = grant is not None and mailbox_access_is_authorized(
         task, grant, account, row, WorkerIdentity(row.actor_id, grant.bot_id)
     )
     if kind == ResultKind.UNCERTAIN:
         if active:
             hold(task, grant, now, reason)
-        settle_batch(batch, "uncertain", now, reason)
+        settle_notification_batch(batch, "uncertain", now, reason)
         transition(row, "review_required", now, reason)
         return
     if kind == ResultKind.TEMPORARY:
@@ -583,5 +610,5 @@ def record_send(
         reason = Reason.RETRY_EXHAUSTED if task is not None else Reason.GRANT_REVOKED
     if active:
         hold(task, grant, now, reason)
-    settle_batch(batch, "failed", now, reason)
+    settle_notification_batch(batch, "failed", now, reason)
     transition(row, "failed", now, reason)

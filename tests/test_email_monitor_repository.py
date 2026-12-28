@@ -172,6 +172,9 @@ def test_baseline_and_atomic_batch_survive_a_worker_restart(
                         unchanged is not None and unchanged.cursor.scanned_through == 3
                     )
                     await first.finish_email_read(claim, who, unchanged, snapshot)
+                await first.finish_email_read(
+                    claim, who, read, MailboxSnapshot(7, 6, (6,))
+                )
                 await session.execute(
                     update(OccurrenceRow)
                     .where(OccurrenceRow.id == claim.occurrence_id)
@@ -189,6 +192,10 @@ def test_baseline_and_atomic_batch_survive_a_worker_restart(
                 )
                 stored = await session.get(MailboxSyncRow, task)
                 batch = await session.get(MailBatchRow, dispatch.batch_id)
+                batch_ids = await session.scalars(
+                    select(MailBatchRow.id).where(MailBatchRow.task_id == task)
+                )
+                assert batch_ids.all() == [dispatch.batch_id]
                 assert stored is not None and stored.scanned_through == 5
                 assert batch is not None and (
                     batch.status,

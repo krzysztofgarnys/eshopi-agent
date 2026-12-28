@@ -10,6 +10,7 @@ from eshopi_agent.bot.result_notification_repository import PostgresResultNotifi
 from eshopi_agent.bot.result_notifications import deliver_one, render_notice
 from eshopi_agent.bot.task_repository import PostgresTaskStore
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.persistence.email.monitoring import EmailNotice
 from eshopi_agent.shared.rows import (
     GrantRow,
     MailboxSyncRow,
@@ -21,7 +22,6 @@ from eshopi_agent.shared.tasks import Change, Frequency, OutcomeKind, Schedule, 
 from eshopi_agent.worker.credential_crypto import CredentialCipher
 from eshopi_agent.worker.email_accounts import PostgresEmailAccounts
 from eshopi_agent.worker.email_imap import FailureKind, MailboxSnapshot
-from eshopi_agent.worker.email_repository import EmailNotice
 from eshopi_agent.worker.execution import DeliveryResult, ResultKind
 from eshopi_agent.worker.repository import PostgresScheduledStore
 from tests.fixtures.credential_store import TEST_KEY, restricted_roles, scoped_store

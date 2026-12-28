@@ -14,7 +14,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
-from eshopi_agent.persistence.email import classification
+from eshopi_agent.persistence.email import classification, monitoring
+from eshopi_agent.persistence.email.monitoring import ReadPermit
 from eshopi_agent.shared.database import PostgresStore, database_now
 from eshopi_agent.shared.rows import (
     AttemptRow,
@@ -37,11 +38,9 @@ from eshopi_agent.shared.tasks import (
     StoreUnavailable,
 )
 from eshopi_agent.worker import email_recovery_repository as recovery
-from eshopi_agent.worker import email_repository
 from eshopi_agent.worker.credential_crypto import CredentialCipher
 from eshopi_agent.worker.email_classification import Result, Work
 from eshopi_agent.worker.email_imap import FailureKind, MailboxSnapshot
-from eshopi_agent.worker.email_repository import ReadPermit
 from eshopi_agent.worker.execution import (
     OWNERSHIP_SECONDS,
     RETRY_WINDOW,
@@ -254,7 +253,9 @@ class PostgresScheduledStore(PostgresStore):
                 if row is None or not self._owns(row, claim, now, "claimed"):
                     return None
                 account = await self._account(session, task)
-                if not email_repository.authorized(task, grant, account, row, identity):
+                if not monitoring.mailbox_access_is_authorized(
+                    task, grant, account, row, identity
+                ):
                     _transition(row, "canceled", now, Reason.SCOPE_DENIED)
                     _audit(row, "email_authorize", Reason.SCOPE_DENIED)
                     return None
@@ -266,7 +267,7 @@ class PostgresScheduledStore(PostgresStore):
                     _hold(task, grant, now, "classification_unavailable")
                     _transition(row, "failed", now, "classification_unavailable")
                     return None
-                return await email_repository.prepare_read(
+                return await monitoring.prepare_mailbox_access(
                     session, task, account, grant, row, now, self._credential_cipher
                 )
         except SQLAlchemyError:
@@ -288,11 +289,13 @@ class PostgresScheduledStore(PostgresStore):
                 if row is None or not self._owns(row, claim, now, "claimed"):
                     return
                 account = await self._account(session, task)
-                if not email_repository.authorized(task, grant, account, row, identity):
+                if not monitoring.mailbox_access_is_authorized(
+                    task, grant, account, row, identity
+                ):
                     _transition(row, "canceled", now, Reason.SCOPE_DENIED)
                     return
                 assert task is not None and grant is not None
-                await email_repository.record_read(
+                await monitoring.persist_mailbox_read(
                     session, task, grant, row, permit, result, now
                 )
         except SQLAlchemyError:
@@ -452,7 +455,9 @@ class PostgresScheduledStore(PostgresStore):
                 _transition(row, "failed", now, Reason.UNSUPPORTED_TYPE)
                 return None
             account = await self._account(session, task)
-            if not email_repository.authorized(task, grant, account, row, identity):
+            if not monitoring.mailbox_access_is_authorized(
+                task, grant, account, row, identity
+            ):
                 _transition(row, "canceled", now, Reason.SCOPE_DENIED)
                 _audit(row, "email_authorize", Reason.SCOPE_DENIED)
                 return None
@@ -461,7 +466,7 @@ class PostgresScheduledStore(PostgresStore):
                 _hold(task, grant, now, "classification_unavailable")
                 _transition(row, "failed", now, "classification_unavailable")
                 return None
-            dispatch = await email_repository.permit_send(
+            dispatch = await monitoring.record_notification_dispatch(
                 session, task, grant, account, row, claim, now
             )
             if dispatch is not None:
@@ -615,7 +620,7 @@ class PostgresScheduledStore(PostgresStore):
                     ):
                         return False
                     account = await self._account(session, task)
-                    email_repository.record_send(
+                    monitoring.persist_notification_outcome(
                         task, grant, account, row, batch, attempt, result, now
                     )
                 else:
@@ -672,7 +677,7 @@ class PostgresScheduledStore(PostgresStore):
                         )
                         assert batch is not None and batch.status == "dispatching"
                         account = await self._account(session, task)
-                        email_repository.record_send(
+                        monitoring.persist_notification_outcome(
                             task, grant, account, row, batch, attempt, result, now
                         )
                     else:

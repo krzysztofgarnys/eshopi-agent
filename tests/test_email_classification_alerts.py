@@ -2,9 +2,9 @@ import asyncio
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+from eshopi_agent.persistence.email.monitoring import EmailNotice
 from eshopi_agent.shared.tasks import ReminderScope
 from eshopi_agent.worker.email_monitor import email_handler
-from eshopi_agent.worker.email_repository import EmailNotice
 from eshopi_agent.worker.execution import Claim, DeliveryResult, Dispatch, ResultKind
 
 

@@ -11,6 +11,7 @@ from eshopi_agent.persistence.email.classification import (
     mark_item_submitting,
     select_pending_item,
 )
+from eshopi_agent.persistence.email.monitoring import EmailNotice
 from eshopi_agent.persistence.prompts.versions import PromptStore
 from eshopi_agent.prompt_ops import verify_activation
 from eshopi_agent.shared.email_execution import ModelObservation, ProviderResult
@@ -35,7 +36,6 @@ from eshopi_agent.worker.email_classification import (
     classification_preparation,
 )
 from eshopi_agent.worker.email_imap import Endpoint, MailboxSnapshot, MailContent
-from eshopi_agent.worker.email_repository import EmailNotice
 from eshopi_agent.worker.execution import (
     Claim,
     DeliveryResult,

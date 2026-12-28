@@ -172,6 +172,17 @@ results commit together. The Bot reads the completed operation through the
 existing notification queue. A lost result after durable dispatch is recorded
 as unverified on recovery, so it cannot cause a second model call.
 
+### Mailbox monitoring and synchronization
+
+The [mailbox workflow](../src/eshopi_agent/worker/email_monitor.py) obtains an
+authorized read permit from the scheduled store, then reads IMAP outside the
+transaction. The store locks and reauthorizes the occurrence before passing the
+snapshot to [monitoring persistence](../src/eshopi_agent/persistence/email/monitoring.py).
+That transaction checks the cursor revision, UIDVALIDITY, and UID window before
+advancing the cursor. It inserts the notification batch and stages any
+classification rows in the same commit. A later delivery permit reads the
+durable batch. Recovery and delivery holds use the existing claim and grant checks.
+
 ### Classification dispatch and recovery
 
 The [classification workflow](../src/eshopi_agent/worker/email_classification.py)
