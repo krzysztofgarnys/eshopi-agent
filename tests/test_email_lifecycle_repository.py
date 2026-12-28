@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.engine import URL
 
-from eshopi_agent.bot.task_repository import PostgresTaskStore
+from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
 from eshopi_agent.shared.tasks import (
     Change,
     Definition,

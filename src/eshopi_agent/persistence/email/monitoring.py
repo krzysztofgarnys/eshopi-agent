@@ -9,6 +9,10 @@ from uuid import UUID, uuid4
 from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eshopi_agent.persistence.tasks.run_state import (
+    hold_scheduled_task,
+    update_occurrence_status,
+)
 from eshopi_agent.shared.rows import (
     AttemptRow,
     EmailAccountRow,
@@ -58,7 +62,6 @@ from eshopi_agent.worker.execution import (
     WorkerIdentity,
     next_retry,
 )
-from eshopi_agent.worker.run_state import hold, transition
 
 # Keep the existing Worker log channel for mailbox audit events.
 LOG = logging.getLogger("eshopi_agent.worker.email_repository")
@@ -135,13 +138,13 @@ async def prepare_mailbox_access(
     try:
         due = due_slots(task.schedule(), row.due_at, now).due
     except InvalidSchedule:
-        hold(task, grant, now, Reason.SCHEDULE_INVALID)
-        transition(row, "failed", now, Reason.SCHEDULE_INVALID)
+        hold_scheduled_task(task, grant, now, Reason.SCHEDULE_INVALID)
+        update_occurrence_status(row, "failed", now, Reason.SCHEDULE_INVALID)
         return None
     if episode is not None and episode.occurrence_id == row.id:
         assert episode.next_retry_at is not None
         if episode.next_retry_at > now:
-            transition(
+            update_occurrence_status(
                 row,
                 "retry_wait",
                 now,
@@ -150,7 +153,7 @@ async def prepare_mailbox_access(
             return None
         episode.retry_count += 1
     elif due != row.due_at:
-        transition(row, "missed", now, Reason.SUPERSEDED)
+        update_occurrence_status(row, "missed", now, Reason.SUPERSEDED)
         return None
     sync = await session.get(MailboxSyncRow, task.id, with_for_update=True)
     endpoint, password = await load_mailbox_connection(session, account.id, row, cipher)
@@ -220,13 +223,13 @@ async def persist_mailbox_read(
             )
             session.add(episode)
         due = await recovery.failed(session, episode, now, snapshot_or_failure)
-        transition(row, "retry_wait", now, ready_at=due)
+        update_occurrence_status(row, "retry_wait", now, ready_at=due)
     elif isinstance(snapshot_or_failure, FailureKind):
         if episode is not None:
             episode.last_failed_at = now
             recovery.close(episode, now, snapshot_or_failure)
-        hold(task, grant, now, snapshot_or_failure)
-        transition(row, "failed", now, snapshot_or_failure)
+        hold_scheduled_task(task, grant, now, snapshot_or_failure)
+        update_occurrence_status(row, "failed", now, snapshot_or_failure)
     else:
         await _persist_mailbox_snapshot(
             session, task, grant, row, mailbox_sync, snapshot_or_failure, now
@@ -267,8 +270,8 @@ async def _persist_mailbox_snapshot(
         not 1 <= snapshot.uidvalidity <= UID_MAX
         or not 0 <= snapshot.scanned_through <= UID_MAX
     ):
-        hold(task, grant, now, FailureKind.PROTOCOL)
-        transition(row, "failed", now, FailureKind.PROTOCOL)
+        hold_scheduled_task(task, grant, now, FailureKind.PROTOCOL)
+        update_occurrence_status(row, "failed", now, FailureKind.PROTOCOL)
         return
     if (
         mailbox_sync is not None
@@ -283,8 +286,8 @@ async def _persist_mailbox_snapshot(
         mailbox_sync.reset_uidvalidity = None
         mailbox_sync.revision += 1
         mailbox_sync.updated_at = now
-        hold(task, grant, now, "email_namespace")
-        transition(row, "review_required", now, "email_namespace")
+        hold_scheduled_task(task, grant, now, "email_namespace")
+        update_occurrence_status(row, "review_required", now, "email_namespace")
         return
     establishing_baseline = mailbox_sync is None or confirmed_reset
     first_new_uid = (
@@ -304,8 +307,8 @@ async def _persist_mailbox_snapshot(
         )
         or tuple(sorted(set(snapshot.uids))) != snapshot.uids
     ):
-        hold(task, grant, now, FailureKind.PROTOCOL)
-        transition(row, "failed", now, FailureKind.PROTOCOL)
+        hold_scheduled_task(task, grant, now, FailureKind.PROTOCOL)
+        update_occurrence_status(row, "failed", now, FailureKind.PROTOCOL)
         return
     if mailbox_sync is None:
         mailbox_sync = MailboxSyncRow(
@@ -335,7 +338,7 @@ async def _persist_mailbox_snapshot(
     mailbox_sync.observed_uidvalidity = None
     mailbox_sync.reset_uidvalidity = None
     if not snapshot.uids:
-        transition(
+        update_occurrence_status(
             row,
             "completed",
             now,
@@ -394,12 +397,12 @@ async def _prepare_classification_notice(
     ).all()
     if len(outcomes) != batch.message_count:
         settle_notification_batch(batch, "failed", now, "classification_state_invalid")
-        transition(row, "failed", now, "classification_state_invalid")
+        update_occurrence_status(row, "failed", now, "classification_state_invalid")
         return None
     unsettled = [item for item in outcomes if item.status in {"pending", "submitting"}]
     if unsettled:
         ready = min(item.ready_at or now for item in unsettled)
-        transition(
+        update_occurrence_status(
             row, "retry_wait", now, ready_at=max(ready, now + timedelta(seconds=2))
         )
         return None
@@ -461,7 +464,7 @@ async def record_notification_dispatch(
             or batch.classification_grant_id != grant.id
         ):
             settle_notification_batch(batch, "canceled", now, Reason.GRANT_REVOKED)
-            transition(row, "canceled", now, Reason.GRANT_REVOKED)
+            update_occurrence_status(row, "canceled", now, Reason.GRANT_REVOKED)
             return None
         if await recovery.active(
             session, task, grant, recovery.CLASSIFICATION, now
@@ -475,15 +478,15 @@ async def record_notification_dispatch(
                 return None
             notice = classified
     elif grant.action == CLASSIFY_AND_NOTIFY:
-        transition(row, "canceled", now, Reason.GRANT_REVOKED)
+        update_occurrence_status(row, "canceled", now, Reason.GRANT_REVOKED)
         return None
     budget = float(OWNERSHIP_SECONDS)
     if batch.first_dispatch_at is None:
         try:
             due = due_slots(task.schedule(), row.due_at, now).due
         except InvalidSchedule:
-            hold(task, grant, now, Reason.SCHEDULE_INVALID)
-            transition(row, "failed", now, Reason.SCHEDULE_INVALID)
+            hold_scheduled_task(task, grant, now, Reason.SCHEDULE_INVALID)
+            update_occurrence_status(row, "failed", now, Reason.SCHEDULE_INVALID)
             return None
         if (
             due != row.due_at
@@ -501,19 +504,19 @@ async def record_notification_dispatch(
                 )
             )
         ):
-            transition(row, "missed", now, Reason.SUPERSEDED)
+            update_occurrence_status(row, "missed", now, Reason.SUPERSEDED)
             return None
     else:
         budget = min(
             budget, (batch.first_dispatch_at + RETRY_WINDOW - now).total_seconds()
         )
     if budget <= 0 or batch.attempt_count >= MAX_ATTEMPTS:
-        hold(task, grant, now, Reason.RETRY_EXHAUSTED)
+        hold_scheduled_task(task, grant, now, Reason.RETRY_EXHAUSTED)
         settle_notification_batch(batch, "failed", now, Reason.RETRY_EXHAUSTED)
-        transition(row, "failed", now, Reason.RETRY_EXHAUSTED)
+        update_occurrence_status(row, "failed", now, Reason.RETRY_EXHAUSTED)
         return None
     if batch.ready_at is not None and batch.ready_at > now:
-        transition(row, "retry_wait", now, ready_at=batch.ready_at)
+        update_occurrence_status(row, "retry_wait", now, ready_at=batch.ready_at)
         return None
     number = 1 + (
         await session.scalar(
@@ -579,7 +582,7 @@ def persist_notification_outcome(
             attempt.status = kind
             attempt.provider_reference = reference
             settle_notification_batch(batch, "delivered", now)
-            transition(row, "delivered", now)
+            update_occurrence_status(row, "delivered", now)
             return
         kind, reason = ResultKind.UNCERTAIN, Reason.DELIVERY_UNKNOWN
     attempt.status = kind
@@ -589,9 +592,9 @@ def persist_notification_outcome(
     )
     if kind == ResultKind.UNCERTAIN:
         if active:
-            hold(task, grant, now, reason)
+            hold_scheduled_task(task, grant, now, reason)
         settle_notification_batch(batch, "uncertain", now, reason)
-        transition(row, "review_required", now, reason)
+        update_occurrence_status(row, "review_required", now, reason)
         return
     if kind == ResultKind.TEMPORARY:
         assert batch.first_dispatch_at is not None
@@ -603,12 +606,12 @@ def persist_notification_outcome(
             batch.ready_at = retry
             batch.updated_at = now
             if active:
-                transition(row, "retry_wait", now, ready_at=retry)
+                update_occurrence_status(row, "retry_wait", now, ready_at=retry)
             else:
-                transition(row, "canceled", now, Reason.GRANT_REVOKED)
+                update_occurrence_status(row, "canceled", now, Reason.GRANT_REVOKED)
             return
         reason = Reason.RETRY_EXHAUSTED if task is not None else Reason.GRANT_REVOKED
     if active:
-        hold(task, grant, now, reason)
+        hold_scheduled_task(task, grant, now, reason)
     settle_notification_batch(batch, "failed", now, reason)
-    transition(row, "failed", now, reason)
+    update_occurrence_status(row, "failed", now, reason)

@@ -149,6 +149,22 @@ the existing transaction ordering. The coordinated two-stage cutover preserves e
 account and scheduler state. Back up the key separately from PostgreSQL and verify that
 the original key can decrypt an isolated restore. Encryption key rotation is deferred.
 
+### Task commands and scheduled execution
+
+The [task command store](../src/eshopi_agent/persistence/tasks/task_commands.py)
+owns the transaction for confirmed task creation and changes. It inserts the
+mutation receipt and applies the task and grant changes together. If the commit
+outcome is uncertain, it rechecks the receipt with a separate session.
+
+The [scheduled task store](../src/eshopi_agent/persistence/tasks/scheduling.py)
+owns materialization, claim, dispatch intent, completion, and recovery transactions.
+It advances `tasks.next_due_at` alongside occurrence materialization, leases work in a
+separate transaction, and records the execution attempt before the Worker invokes
+the handler. Completion checks the dispatch token before updating the occurrence
+and attempt. Recovery settles expired dispatches under the existing locks. The
+[scheduled row updates](../src/eshopi_agent/persistence/tasks/run_state.py) run
+inside the caller's transaction.
+
 ### Bot-side email reply requests
 
 The [Bot reply workflow](../src/eshopi_agent/bot/email_reply_repository.py) owns

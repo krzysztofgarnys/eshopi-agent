@@ -22,9 +22,9 @@ from eshopi_agent.bot.result_notifications import deliver_one
 from eshopi_agent.bot.runtime import TaskMode, handle_update
 from eshopi_agent.bot.task_confirmation import Confirmation, Origin, PreviewReply
 from eshopi_agent.bot.task_management import TaskManagement, TaskReply
-from eshopi_agent.bot.task_repository import PostgresTaskStore
 from eshopi_agent.bot.tools import Scope
 from eshopi_agent.persistence.email.reply_execution import PostgresReplyWorker
+from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
 from eshopi_agent.shared.conversational_replies import ResultNotificationRow
 from eshopi_agent.shared.email_reply import (
     DraftFeedbackRow,

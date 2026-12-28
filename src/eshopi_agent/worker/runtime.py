@@ -17,6 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from telegram import Bot
 
 from eshopi_agent.persistence.email.reply_execution import PostgresReplyWorker
+from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
 from eshopi_agent.shared.database import database_url
 from eshopi_agent.shared.email_reply import REPLY_ENABLED
 from eshopi_agent.shared.tasks import (
@@ -48,7 +49,6 @@ from eshopi_agent.worker.openai_email_reply import OpenAIEmailReply
 from eshopi_agent.worker.outbound_email_repository import PostgresOutboundWorker
 from eshopi_agent.worker.outbound_email_service import LOG as SMTP_LOG
 from eshopi_agent.worker.outbound_email_service import OutboundEmailService
-from eshopi_agent.worker.repository import PostgresScheduledStore
 from eshopi_agent.worker.telegram_delivery import TelegramDelivery
 
 LOG = logging.getLogger(__name__)

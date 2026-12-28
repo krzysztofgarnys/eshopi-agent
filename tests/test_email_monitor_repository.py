@@ -14,7 +14,8 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from eshopi_agent.bot.task_repository import PostgresTaskStore
+from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
+from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
 from eshopi_agent.shared.rows import (
     AttemptRow,
     MailBatchRow,
@@ -51,7 +52,6 @@ from eshopi_agent.worker.execution import (
     WorkerIdentity,
     execute_one,
 )
-from eshopi_agent.worker.repository import PostgresScheduledStore
 from tests.fixtures.credential_store import TEST_KEY, scoped_store
 from tests.test_scheduled_repository import identity, key, run
 from tests.test_scheduled_repository import url as url

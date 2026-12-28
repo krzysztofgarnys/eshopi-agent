@@ -28,7 +28,7 @@ from eshopi_agent.bot.llm import (
     TextMessage,
 )
 from eshopi_agent.bot.task_management import BAD_CONFIRMATION, TaskManagement
-from eshopi_agent.bot.task_repository import PostgresTaskStore
+from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
 from eshopi_agent.shared.tasks import (
     Change,
     Definition,

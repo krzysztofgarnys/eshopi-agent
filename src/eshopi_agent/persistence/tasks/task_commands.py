@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
+from eshopi_agent.persistence.tasks.run_state import stage_missed_local_time_gap
 from eshopi_agent.shared.database import PostgresStore, database_now
 from eshopi_agent.shared.rows import (
     EmailAccountRow,
@@ -21,7 +22,6 @@ from eshopi_agent.shared.rows import (
     RecoveryEpisodeRow,
     TaskRow,
     lock_email_account,
-    record_local_gap,
 )
 from eshopi_agent.shared.scheduling import InvalidSchedule, first_slot
 from eshopi_agent.shared.tasks import (
@@ -311,7 +311,7 @@ class PostgresTaskStore(PostgresStore):
             delivery = DeliveryState.AUTHORIZED if scope else DeliveryState.UNAUTHORIZED
             return Outcome(OutcomeKind.CREATED, task_id, State.ENABLED, delivery)
 
-        return await self._write(key, change)
+        return await self._apply_confirmed_change_once(key, change)
 
     async def change(
         self,
@@ -408,7 +408,7 @@ class PostgresTaskStore(PostgresStore):
             row.state = state
             return Outcome(OutcomeKind.UPDATED, target, state, delivery)
 
-        return await self._write(key, apply)
+        return await self._apply_confirmed_change_once(key, apply)
 
     async def set_classification(
         self,
@@ -486,9 +486,9 @@ class PostgresTaskStore(PostgresStore):
                 OutcomeKind.UPDATED, target, State.ENABLED, DeliveryState.AUTHORIZED
             )
 
-        return await self._write(key, change)
+        return await self._apply_confirmed_change_once(key, change)
 
-    async def _write(
+    async def _apply_confirmed_change_once(
         self, key: str, change: Callable[[AsyncSession], Awaitable[Outcome]]
     ) -> Outcome:
         commit_attempted = False
@@ -516,10 +516,10 @@ class PostgresTaskStore(PostgresStore):
         except (SQLAlchemyError, InvalidSchedule):
             if commit_attempted:
                 # The server may have committed even if the driver saw an error.
-                return await self._verify_commit(key)
+                return await self._verify_mutation_receipt_after_commit_error(key)
             return Outcome(OutcomeKind.UNAVAILABLE)
 
-    async def _verify_commit(self, key: str) -> Outcome:
+    async def _verify_mutation_receipt_after_commit_error(self, key: str) -> Outcome:
         try:
             if await self.has_receipt(key):
                 return Outcome(OutcomeKind.ALREADY_PROCESSED)
@@ -606,7 +606,7 @@ async def _enable_delivery(
         session.add(grant)
     task.next_due_at = result.next_due
     if result.gap is not None:
-        record_local_gap(session, task, grant, result.gap, now)
+        stage_missed_local_time_gap(session, task, grant, result.gap, now)
 
 
 async def _cancel_pending(session: AsyncSession, task: TaskRow) -> None:

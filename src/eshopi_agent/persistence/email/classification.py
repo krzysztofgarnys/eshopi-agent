@@ -11,6 +11,10 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from eshopi_agent.persistence.email import monitoring
 from eshopi_agent.persistence.prompts.versions import selected_prompt
+from eshopi_agent.persistence.tasks.run_state import (
+    hold_scheduled_task,
+    update_occurrence_status,
+)
 from eshopi_agent.shared.database import database_now
 from eshopi_agent.shared.rows import (
     EmailAccountRow,
@@ -35,7 +39,6 @@ from eshopi_agent.worker.execution import (
     WorkerIdentity,
     next_retry,
 )
-from eshopi_agent.worker.run_state import hold, transition
 
 # Preserve the established scheduled-worker audit stream.
 LOG = logging.getLogger("eshopi_agent.worker.repository")
@@ -517,9 +520,11 @@ async def record_namespace_change(
         scope.batch.ready_at = None
         scope.batch.reason = "email_namespace"
         scope.batch.updated_at = scope.now
-    hold(scope.task, scope.grant, scope.now, "email_namespace")
+    hold_scheduled_task(scope.task, scope.grant, scope.now, "email_namespace")
     if scope.occurrence.status == "claimed":
-        transition(scope.occurrence, "review_required", scope.now, "email_namespace")
+        update_occurrence_status(
+            scope.occurrence, "review_required", scope.now, "email_namespace"
+        )
 
 
 async def expire_summaries_and_cancel_work(

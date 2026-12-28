@@ -5,7 +5,6 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import select, update
 
-from eshopi_agent.bot.task_repository import PostgresTaskStore
 from eshopi_agent.persistence.email.classification import (
     apply_item_result,
     mark_item_submitting,
@@ -13,6 +12,8 @@ from eshopi_agent.persistence.email.classification import (
 )
 from eshopi_agent.persistence.email.monitoring import EmailNotice
 from eshopi_agent.persistence.prompts.versions import PromptStore
+from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
+from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
 from eshopi_agent.prompt_ops import verify_activation
 from eshopi_agent.shared.email_execution import ModelObservation, ProviderResult
 from eshopi_agent.shared.rows import (
@@ -44,7 +45,6 @@ from eshopi_agent.worker.execution import (
     WorkerIdentity,
 )
 from eshopi_agent.worker.openai_email_classification import INSTRUCTIONS
-from eshopi_agent.worker.repository import PostgresScheduledStore
 from eshopi_agent.worker.runtime import run_worker
 from tests.fixtures.credential_store import TEST_KEY, restricted_roles, scoped_store
 from tests.fixtures.email_monitoring import isolated_database

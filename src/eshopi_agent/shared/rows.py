@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime, time
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from sqlalchemy import (
     BigInteger,
@@ -28,7 +28,6 @@ from eshopi_agent.persistence.base import Base as Base
 
 # Register the target of prompt foreign keys for standalone schema imports.
 from eshopi_agent.persistence.prompts.models import PromptVersionRow as PromptVersionRow
-from eshopi_agent.shared.scheduling import LocalGap
 from eshopi_agent.shared.tasks import (
     Definition,
     DeliveryState,
@@ -539,24 +538,6 @@ class MissedRow(Base):
     last_local_slot: Mapped[datetime | None] = mapped_column(DateTime())
     time_zone: Mapped[str | None] = mapped_column(String(64))
     recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-
-
-def record_local_gap(
-    session: AsyncSession, task: TaskRow, grant: GrantRow, gap: LocalGap, now: datetime
-) -> None:
-    session.add(
-        MissedRow(
-            id=uuid4(),
-            task_id=task.id,
-            task_type=task.task_type,
-            grant_id=grant.id,
-            kind="local_time_gap",
-            first_local_slot=gap.first,
-            last_local_slot=gap.last,
-            time_zone=gap.zone,
-            recorded_at=now,
-        )
-    )
 
 
 class SmtpProfileRow(Base):

@@ -16,6 +16,11 @@ from sqlalchemy.orm import load_only
 
 from eshopi_agent.persistence.email import classification, monitoring
 from eshopi_agent.persistence.email.monitoring import ReadPermit
+from eshopi_agent.persistence.tasks.run_state import (
+    hold_scheduled_task,
+    stage_missed_local_time_gap,
+    update_occurrence_status,
+)
 from eshopi_agent.shared.database import PostgresStore, database_now
 from eshopi_agent.shared.rows import (
     AttemptRow,
@@ -27,7 +32,6 @@ from eshopi_agent.shared.rows import (
     OccurrenceRow,
     TaskRow,
     lock_email_account,
-    record_local_gap,
 )
 from eshopi_agent.shared.scheduling import InvalidSchedule, due_slots
 from eshopi_agent.shared.tasks import (
@@ -52,10 +56,9 @@ from eshopi_agent.worker.execution import (
     WorkerIdentity,
     next_retry,
 )
-from eshopi_agent.worker.run_state import hold as _hold
-from eshopi_agent.worker.run_state import transition as _transition
 
-LOG = logging.getLogger(__name__)
+# Keep the logger name used by the Worker log filter.
+LOG = logging.getLogger("eshopi_agent.worker.repository")
 PAGE_LIMIT = 16
 OPEN = ("ready", "claimed", "dispatching", "retry_wait")
 LEASE = timedelta(seconds=OWNERSHIP_SECONDS)
@@ -85,6 +88,7 @@ class PostgresScheduledStore(PostgresStore):
         self._classification_enabled = classification_enabled
 
     async def materialize(self, identity: WorkerIdentity) -> int:
+        """Create due occurrences and advance each task cursor in a single transaction."""
         is_open = exists(
             select(OccurrenceRow.id)
             .where(
@@ -143,13 +147,15 @@ class PostgresScheduledStore(PostgresStore):
                         and task.next_due_at is not None
                         and grant.held_at is None
                     ):
-                        await self._materialize_one(session, task, grant, now)
+                        await self._materialize_task_occurrence(
+                            session, task, grant, now
+                        )
                 return len(tasks)
         except SQLAlchemyError:
             raise StoreUnavailable from None
 
     @staticmethod
-    async def _materialize_one(
+    async def _materialize_task_occurrence(
         session: AsyncSession, task: TaskRow, grant: GrantRow, now: datetime
     ) -> None:
         cursor = task.next_due_at
@@ -159,7 +165,7 @@ class PostgresScheduledStore(PostgresStore):
         try:
             slots = due_slots(task.schedule(), cursor, now)
         except ValueError:
-            _hold(task, grant, now, Reason.SCHEDULE_INVALID)
+            hold_scheduled_task(task, grant, now, Reason.SCHEDULE_INVALID)
             LOG.warning(
                 "actor=%s task=%s operation=materialize result=schedule_invalid",
                 task.owner_id,
@@ -181,7 +187,7 @@ class PostgresScheduledStore(PostgresStore):
                 )
             )
         if slots.gap is not None:
-            record_local_gap(session, task, grant, slots.gap, now)
+            stage_missed_local_time_gap(session, task, grant, slots.gap, now)
         if slots.due is not None:
             await session.execute(
                 insert(OccurrenceRow)
@@ -203,6 +209,7 @@ class PostgresScheduledStore(PostgresStore):
         task.next_due_at = slots.next_due
 
     async def claim(self, identity: WorkerIdentity) -> Claim | None:
+        """Lease ready work or reclaim expired pre-dispatch work with a new token."""
         statement = (
             select(OccurrenceRow)
             .where(
@@ -246,17 +253,19 @@ class PostgresScheduledStore(PostgresStore):
     ) -> ReadPermit | None:
         try:
             async with self._session.begin() as session:
-                task, grant, row = await self._lock_run(
+                task, grant, row = await self._lock_occurrence_scope(
                     session, claim.task_id, claim.occurrence_id
                 )
                 now = await database_now(session)
-                if row is None or not self._owns(row, claim, now, "claimed"):
+                if row is None or not self._owns_occurrence_claim(
+                    row, claim, now, "claimed"
+                ):
                     return None
-                account = await self._account(session, task)
+                account = await self._lock_task_email_account(session, task)
                 if not monitoring.mailbox_access_is_authorized(
                     task, grant, account, row, identity
                 ):
-                    _transition(row, "canceled", now, Reason.SCOPE_DENIED)
+                    update_occurrence_status(row, "canceled", now, Reason.SCOPE_DENIED)
                     _audit(row, "email_authorize", Reason.SCOPE_DENIED)
                     return None
                 assert task is not None and grant is not None and account is not None
@@ -264,8 +273,10 @@ class PostgresScheduledStore(PostgresStore):
                     grant.action == CLASSIFY_AND_NOTIFY
                     and not self._classification_enabled
                 ):
-                    _hold(task, grant, now, "classification_unavailable")
-                    _transition(row, "failed", now, "classification_unavailable")
+                    hold_scheduled_task(task, grant, now, "classification_unavailable")
+                    update_occurrence_status(
+                        row, "failed", now, "classification_unavailable"
+                    )
                     return None
                 return await monitoring.prepare_mailbox_access(
                     session, task, account, grant, row, now, self._credential_cipher
@@ -282,17 +293,19 @@ class PostgresScheduledStore(PostgresStore):
     ) -> None:
         try:
             async with self._session.begin() as session:
-                task, grant, row = await self._lock_run(
+                task, grant, row = await self._lock_occurrence_scope(
                     session, claim.task_id, claim.occurrence_id
                 )
                 now = await database_now(session)
-                if row is None or not self._owns(row, claim, now, "claimed"):
+                if row is None or not self._owns_occurrence_claim(
+                    row, claim, now, "claimed"
+                ):
                     return
-                account = await self._account(session, task)
+                account = await self._lock_task_email_account(session, task)
                 if not monitoring.mailbox_access_is_authorized(
                     task, grant, account, row, identity
                 ):
-                    _transition(row, "canceled", now, Reason.SCOPE_DENIED)
+                    update_occurrence_status(row, "canceled", now, Reason.SCOPE_DENIED)
                     return
                 assert task is not None and grant is not None
                 await monitoring.persist_mailbox_read(
@@ -321,10 +334,10 @@ class PostgresScheduledStore(PostgresStore):
                     )
                     occurrence = None
                 else:
-                    task, grant, occurrence = await self._lock_run(
+                    task, grant, occurrence = await self._lock_occurrence_scope(
                         session, claim.task_id, claim.occurrence_id
                     )
-                account = await self._account(session, task)
+                account = await self._lock_task_email_account(session, task)
                 now = await database_now(session)
                 scope = await classification.authorize_classification_work(
                     session,
@@ -336,7 +349,9 @@ class PostgresScheduledStore(PostgresStore):
                     account,
                     now,
                     recovery_claim=recovery_claim,
-                    owns_occurrence=self._owns(occurrence, claim, now, "claimed"),
+                    owns_occurrence=self._owns_occurrence_claim(
+                        occurrence, claim, now, "claimed"
+                    ),
                 )
                 yield (session, scope) if scope is not None else None
         except SQLAlchemyError:
@@ -417,17 +432,21 @@ class PostgresScheduledStore(PostgresStore):
     async def permit(
         self, claim: Claim, identity: WorkerIdentity, registered: bool
     ) -> Dispatch | None:
+        """Authorize dispatch and durably record its attempt before the handler runs."""
         dispatch = None
         commit_attempted = False
         try:
             async with self._session() as session:
-                task, grant, row = await self._lock_run(
+                task, grant, row = await self._lock_occurrence_scope(
                     session, claim.task_id, claim.occurrence_id
                 )
                 now = await database_now(session)
-                if not self._owns(row, claim, now, "claimed") or row is None:
+                if (
+                    not self._owns_occurrence_claim(row, claim, now, "claimed")
+                    or row is None
+                ):
                     return None
-                dispatch = await self._permit(
+                dispatch = await self._stage_dispatch_intent(
                     session, task, grant, row, claim, identity, registered, now
                 )
                 await session.flush()
@@ -436,10 +455,14 @@ class PostgresScheduledStore(PostgresStore):
                 return dispatch
         except SQLAlchemyError:
             if commit_attempted and dispatch is not None:
-                return dispatch if await self._verify_intent(dispatch) else None
+                return (
+                    dispatch
+                    if await self._verify_committed_dispatch_intent(dispatch)
+                    else None
+                )
             raise StoreUnavailable from None
 
-    async def _permit(
+    async def _stage_dispatch_intent(
         self,
         session: AsyncSession,
         task: TaskRow | None,
@@ -452,19 +475,21 @@ class PostgresScheduledStore(PostgresStore):
     ) -> Dispatch | None:
         if row.task_type == EMAIL_MONITOR:
             if not registered:
-                _transition(row, "failed", now, Reason.UNSUPPORTED_TYPE)
+                update_occurrence_status(row, "failed", now, Reason.UNSUPPORTED_TYPE)
                 return None
-            account = await self._account(session, task)
+            account = await self._lock_task_email_account(session, task)
             if not monitoring.mailbox_access_is_authorized(
                 task, grant, account, row, identity
             ):
-                _transition(row, "canceled", now, Reason.SCOPE_DENIED)
+                update_occurrence_status(row, "canceled", now, Reason.SCOPE_DENIED)
                 _audit(row, "email_authorize", Reason.SCOPE_DENIED)
                 return None
             assert task is not None and grant is not None and account is not None
             if grant.action == CLASSIFY_AND_NOTIFY and not self._classification_enabled:
-                _hold(task, grant, now, "classification_unavailable")
-                _transition(row, "failed", now, "classification_unavailable")
+                hold_scheduled_task(task, grant, now, "classification_unavailable")
+                update_occurrence_status(
+                    row, "failed", now, "classification_unavailable"
+                )
                 return None
             dispatch = await monitoring.record_notification_dispatch(
                 session, task, grant, account, row, claim, now
@@ -479,7 +504,7 @@ class PostgresScheduledStore(PostgresStore):
             or grant.held_at is not None
             or task.state != State.ENABLED
         ):
-            _transition(row, "canceled", now, Reason.GRANT_REVOKED)
+            update_occurrence_status(row, "canceled", now, Reason.GRANT_REVOKED)
             _audit(row, "authorize", Reason.GRANT_REVOKED)
             return None
         if (
@@ -492,11 +517,11 @@ class PostgresScheduledStore(PostgresStore):
             or task.task_type != row.task_type
             or row.task_type != claim.task_type
         ):
-            _transition(row, "canceled", now, Reason.SCOPE_DENIED)
+            update_occurrence_status(row, "canceled", now, Reason.SCOPE_DENIED)
             _audit(row, "authorize", Reason.SCOPE_DENIED)
             return None
         if not registered:
-            _transition(row, "failed", now, Reason.UNSUPPORTED_TYPE)
+            update_occurrence_status(row, "failed", now, Reason.UNSUPPORTED_TYPE)
             _audit(row, "authorize", Reason.UNSUPPORTED_TYPE)
             return None
         previous = await session.scalar(
@@ -511,12 +536,12 @@ class PostgresScheduledStore(PostgresStore):
             try:
                 due = due_slots(task.schedule(), row.due_at, now).due
             except (InvalidSchedule, ValueError):
-                _hold(task, grant, now, Reason.SCHEDULE_INVALID)
-                _transition(row, "failed", now, Reason.SCHEDULE_INVALID)
+                hold_scheduled_task(task, grant, now, Reason.SCHEDULE_INVALID)
+                update_occurrence_status(row, "failed", now, Reason.SCHEDULE_INVALID)
                 _audit(row, "schedule", Reason.SCHEDULE_INVALID)
                 return None
             if due != row.due_at:
-                _transition(row, "missed", now, Reason.SUPERSEDED)
+                update_occurrence_status(row, "missed", now, Reason.SUPERSEDED)
                 _audit(row, "schedule", Reason.SUPERSEDED)
                 return None
         else:
@@ -528,7 +553,7 @@ class PostgresScheduledStore(PostgresStore):
                 or remaining <= 0
                 or previous.status != ResultKind.TEMPORARY
             ):
-                _transition(row, "failed", now, Reason.RETRY_EXHAUSTED)
+                update_occurrence_status(row, "failed", now, Reason.RETRY_EXHAUSTED)
                 _audit(row, "retry", Reason.RETRY_EXHAUSTED)
                 return None
             budget = min(budget, remaining)
@@ -554,7 +579,7 @@ class PostgresScheduledStore(PostgresStore):
             budget,
         )
 
-    async def _verify_intent(self, dispatch: Dispatch) -> bool:
+    async def _verify_committed_dispatch_intent(self, dispatch: Dispatch) -> bool:
         try:
             async with self._session() as session:
                 row = await session.get(OccurrenceRow, dispatch.claim.occurrence_id)
@@ -568,7 +593,7 @@ class PostgresScheduledStore(PostgresStore):
                 )
                 now = await database_now(session)
                 return (
-                    self._owns(row, dispatch.claim, now, "dispatching")
+                    self._owns_occurrence_claim(row, dispatch.claim, now, "dispatching")
                     and attempt is not None
                     and attempt.dispatch_token == dispatch.claim.token
                     and attempt.batch_id == dispatch.batch_id
@@ -586,14 +611,18 @@ class PostgresScheduledStore(PostgresStore):
             return False
 
     async def finish(self, dispatch: Dispatch, result: DeliveryResult) -> bool:
+        """Record the handler result while the dispatch token still owns the attempt."""
         try:
             async with self._session.begin() as session:
                 claim = dispatch.claim
-                task, grant, row = await self._lock_run(
+                task, grant, row = await self._lock_occurrence_scope(
                     session, claim.task_id, claim.occurrence_id
                 )
                 now = await database_now(session)
-                if not self._owns(row, claim, now, "dispatching") or row is None:
+                if (
+                    not self._owns_occurrence_claim(row, claim, now, "dispatching")
+                    or row is None
+                ):
                     return False
                 batch = (
                     await session.get(
@@ -619,12 +648,12 @@ class PostgresScheduledStore(PostgresStore):
                         or batch.task_id != row.task_id
                     ):
                         return False
-                    account = await self._account(session, task)
+                    account = await self._lock_task_email_account(session, task)
                     monitoring.persist_notification_outcome(
                         task, grant, account, row, batch, attempt, result, now
                     )
                 else:
-                    await self._record_result(
+                    await self._apply_attempt_outcome(
                         session, task, grant, row, attempt, result, now
                     )
                 return True
@@ -633,6 +662,7 @@ class PostgresScheduledStore(PostgresStore):
             return False
 
     async def recover(self, identity: WorkerIdentity) -> int:
+        """Settle interrupted dispatches whose leases have expired."""
         try:
             async with self._session() as session:
                 candidates = (
@@ -650,7 +680,7 @@ class PostgresScheduledStore(PostgresStore):
             recovered = 0
             for task_id, occurrence_id in candidates:
                 async with self._session.begin() as session:
-                    task, grant, row = await self._lock_run(
+                    task, grant, row = await self._lock_occurrence_scope(
                         session, task_id, occurrence_id
                     )
                     now = await database_now(session)
@@ -676,12 +706,12 @@ class PostgresScheduledStore(PostgresStore):
                             MailBatchRow, attempt.batch_id, with_for_update=True
                         )
                         assert batch is not None and batch.status == "dispatching"
-                        account = await self._account(session, task)
+                        account = await self._lock_task_email_account(session, task)
                         monitoring.persist_notification_outcome(
                             task, grant, account, row, batch, attempt, result, now
                         )
                     else:
-                        await self._record_result(
+                        await self._apply_attempt_outcome(
                             session, task, grant, row, attempt, result, now
                         )
                     _audit(row, "recover", "review_required")
@@ -691,7 +721,7 @@ class PostgresScheduledStore(PostgresStore):
             raise StoreUnavailable from None
 
     @staticmethod
-    async def _record_result(
+    async def _apply_attempt_outcome(
         session: AsyncSession,
         task: TaskRow | None,
         grant: GrantRow | None,
@@ -709,14 +739,14 @@ class PostgresScheduledStore(PostgresStore):
             ):
                 attempt.status = kind
                 attempt.provider_reference = reference
-                _transition(row, "delivered", now)
+                update_occurrence_status(row, "delivered", now)
                 return
             kind, reason = ResultKind.UNCERTAIN, Reason.DELIVERY_UNKNOWN
         attempt.status = kind
         attempt.reason = reason
         if kind == ResultKind.UNCERTAIN:
-            _hold(task, grant, now, reason)
-            _transition(row, "review_required", now, reason)
+            hold_scheduled_task(task, grant, now, reason)
+            update_occurrence_status(row, "review_required", now, reason)
         elif kind == ResultKind.TEMPORARY:
             if (
                 task is None
@@ -725,7 +755,7 @@ class PostgresScheduledStore(PostgresStore):
                 or grant.id != row.grant_id
                 or grant.held_at is not None
             ):
-                _transition(row, "canceled", now, Reason.GRANT_REVOKED)
+                update_occurrence_status(row, "canceled", now, Reason.GRANT_REVOKED)
                 return
             first = await session.get(AttemptRow, (row.id, 1))
             assert first is not None
@@ -733,14 +763,14 @@ class PostgresScheduledStore(PostgresStore):
                 first.started_at, now, attempt.number, result.retry_after
             )
             if retry is not None:
-                _transition(row, "retry_wait", now, ready_at=retry)
+                update_occurrence_status(row, "retry_wait", now, ready_at=retry)
             else:
-                _transition(row, "failed", now, Reason.RETRY_EXHAUSTED)
+                update_occurrence_status(row, "failed", now, Reason.RETRY_EXHAUSTED)
         else:
-            _transition(row, "failed", now, reason)
+            update_occurrence_status(row, "failed", now, reason)
 
     @staticmethod
-    async def _lock_run(
+    async def _lock_occurrence_scope(
         session: AsyncSession,
         task_id: UUID,
         occurrence_id: UUID,
@@ -751,12 +781,12 @@ class PostgresScheduledStore(PostgresStore):
             if task is not None
             else None
         )
-        await PostgresScheduledStore._account(session, task)
+        await PostgresScheduledStore._lock_task_email_account(session, task)
         row = await session.get(OccurrenceRow, occurrence_id, with_for_update=True)
         return task, grant, row
 
     @staticmethod
-    async def _account(
+    async def _lock_task_email_account(
         session: AsyncSession, task: TaskRow | None
     ) -> LockedEmailAccount | None:
         if task is None or task.email_account_id is None:
@@ -764,7 +794,7 @@ class PostgresScheduledStore(PostgresStore):
         return await lock_email_account(session, task.email_account_id)
 
     @staticmethod
-    def _owns(
+    def _owns_occurrence_claim(
         row: OccurrenceRow | None, claim: Claim, now: datetime, status: str
     ) -> bool:
         return bool(

@@ -52,8 +52,8 @@ from eshopi_agent.bot.result_notifications import notification_loop, telegram_po
 from eshopi_agent.bot.task_confirmation import Origin, PreviewReply
 from eshopi_agent.bot.task_management import LOG as TASK_LOG
 from eshopi_agent.bot.task_management import UNAVAILABLE, TaskManagement, TaskReply
-from eshopi_agent.bot.task_repository import PostgresTaskStore
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
 from eshopi_agent.shared.conversational_replies import CONVERSATIONAL_REPLIES_ENABLED
 from eshopi_agent.shared.database import database_url
 from eshopi_agent.shared.email_reply import REPLY_ENABLED
