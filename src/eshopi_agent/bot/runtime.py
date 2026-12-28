@@ -33,10 +33,6 @@ from eshopi_agent.bot.communication import (
     reply_for,
 )
 from eshopi_agent.bot.conversation import Conversation, LLMSettings
-from eshopi_agent.bot.conversation_context_repository import (
-    PostgresConversationContext,
-    Presentation,
-)
 from eshopi_agent.bot.conversational_email_replies import (
     FEEDBACK_COMMENT_PROMPT,
     ConversationalReplies,
@@ -46,14 +42,18 @@ from eshopi_agent.bot.email_reply_commands import ReplyCommands
 from eshopi_agent.bot.email_reply_repository import PostgresReplyRequests
 from eshopi_agent.bot.openai_llm import OpenAITextGenerator
 from eshopi_agent.bot.outbound_email_repository import PostgresOutboundQueue
-from eshopi_agent.bot.result_notification_repository import PostgresResultNotifications
 from eshopi_agent.bot.result_notifications import LOG as RESULT_LOG
 from eshopi_agent.bot.result_notifications import notification_loop, telegram_poster
 from eshopi_agent.bot.task_confirmation import Origin, PreviewReply
 from eshopi_agent.bot.task_management import LOG as TASK_LOG
 from eshopi_agent.bot.task_management import UNAVAILABLE, TaskManagement, TaskReply
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.persistence.conversation.context import PostgresConversationContext
+from eshopi_agent.persistence.conversation.result_notifications import (
+    PostgresResultNotifications,
+)
 from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
+from eshopi_agent.shared.conversation_views import Presentation
 from eshopi_agent.shared.conversational_replies import CONVERSATIONAL_REPLIES_ENABLED
 from eshopi_agent.shared.database import database_url
 from eshopi_agent.shared.email_reply import REPLY_ENABLED

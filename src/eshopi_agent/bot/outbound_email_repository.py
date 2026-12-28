@@ -11,9 +11,12 @@ from sqlalchemy.engine import URL
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eshopi_agent.bot.result_notification_repository import enroll
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.persistence.conversation.result_notifications import (
+    register_result_notification,
+)
 from eshopi_agent.persistence.email.draft_feedback import clear_feedback_comment
+from eshopi_agent.persistence.email.sender import load_enabled_sender
 from eshopi_agent.shared.database import PostgresStore, database_now
 from eshopi_agent.shared.email_reply import (
     ReplyDraftPayloadRow,
@@ -29,12 +32,10 @@ from eshopi_agent.shared.outbound_email import (
     SenderIdentity,
 )
 from eshopi_agent.shared.rows import (
-    EmailAccountRow,
     LockedEmailAccount,
     OutboundJobRow,
     OutboundPayloadRow,
     ReceiptRow,
-    SmtpProfileRow,
     lock_email_account,
 )
 from eshopi_agent.shared.tasks import StoreUnavailable
@@ -49,41 +50,6 @@ class QueueResult:
 @dataclass(frozen=True)
 class StatusResult:
     status: EmailStatus | None
-
-
-async def _sender(
-    session: AsyncSession, *, alias: str | None = None, account_id: UUID | None = None
-) -> SenderIdentity | None:
-    statement = (
-        select(
-            EmailAccountRow.id,
-            EmailAccountRow.alias,
-            EmailAccountRow.authorization_generation,
-            SmtpProfileRow.from_address,
-            SmtpProfileRow.revision,
-            SmtpProfileRow.credential_revision,
-        )
-        .join(SmtpProfileRow, SmtpProfileRow.account_id == EmailAccountRow.id)
-        .where(
-            EmailAccountRow.enabled,
-            SmtpProfileRow.enabled,
-        )
-    )
-    if alias is not None:
-        statement = statement.where(EmailAccountRow.alias == alias)
-    if account_id is not None:
-        statement = statement.where(EmailAccountRow.id == account_id)
-    row = (await session.execute(statement)).one_or_none()
-    if row is None:
-        return None
-    return SenderIdentity(
-        account_id=row.id,
-        alias=row.alias,
-        from_address=row.from_address,
-        authorization_generation=row.authorization_generation,
-        profile_revision=row.revision,
-        credential_revision=row.credential_revision,
-    )
 
 
 def approved_reply(
@@ -143,14 +109,14 @@ class PostgresOutboundQueue(PostgresStore):
     async def sender(self, alias: str) -> SenderIdentity | None:
         try:
             async with self._session() as session:
-                return await _sender(session, alias=alias)
+                return await load_enabled_sender(session, alias=alias)
         except (SQLAlchemyError, ValueError):
             raise StoreUnavailable from None
 
     async def reply_sender(self, account_id: UUID) -> SenderIdentity | None:
         try:
             async with self._session() as session:
-                return await _sender(session, account_id=account_id)
+                return await load_enabled_sender(session, account_id=account_id)
         except (SQLAlchemyError, ValueError):
             raise StoreUnavailable from None
 
@@ -190,7 +156,7 @@ class PostgresOutboundQueue(PostgresStore):
                     return QueueResult(existing, "queued")
                 if (
                     account is None
-                    or await _sender(
+                    or await load_enabled_sender(
                         session, alias=sender.alias, account_id=sender.account_id
                     )
                     != sender
@@ -270,7 +236,7 @@ class PostgresOutboundQueue(PostgresStore):
                 if draft is not None:
                     await clear_feedback_comment(session, draft.id, draft.revision)
                     if self._notifications:
-                        enroll(
+                        register_result_notification(
                             session,
                             scope,
                             "reply_delivery",

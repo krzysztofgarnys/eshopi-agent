@@ -8,7 +8,7 @@ from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eshopi_agent.shared.conversational_replies import ConversationViewRow
+from eshopi_agent.persistence.conversation.context import lock_conversation_view
 from eshopi_agent.shared.database import database_now
 from eshopi_agent.shared.email_reply import (
     DraftFeedbackRow,
@@ -40,7 +40,7 @@ async def load_locked_feedback_payload(
         return None
 
     await session.refresh(draft, with_for_update=True)
-    view = await session.get(ConversationViewRow, view_id, with_for_update=True)
+    view = await lock_conversation_view(session, view_id)
     checked_at = await database_now(session)
     if (
         draft.state != "open"

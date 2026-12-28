@@ -5,13 +5,15 @@ import pytest
 from sqlalchemy import select, update
 
 from alembic import command
-from eshopi_agent.bot.conversation_context_repository import Presentation
-from eshopi_agent.bot.result_notification_repository import PostgresResultNotifications
 from eshopi_agent.bot.result_notifications import deliver_one, render_notice
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.persistence.conversation.result_notifications import (
+    PostgresResultNotifications,
+)
 from eshopi_agent.persistence.email.monitoring import EmailNotice
 from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
 from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
+from eshopi_agent.shared.conversation_views import Presentation
 from eshopi_agent.shared.rows import (
     GrantRow,
     MailboxSyncRow,

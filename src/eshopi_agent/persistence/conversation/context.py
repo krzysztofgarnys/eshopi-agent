@@ -1,6 +1,5 @@
 """Short-lived, typed anchors for private Telegram interactions."""
 
-from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from hashlib import sha256
 from uuid import UUID, uuid4
@@ -9,7 +8,14 @@ from sqlalchemy import delete, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eshopi_agent.bot.tools import Scope
+from eshopi_agent.shared.conversation_views import (
+    CALLBACK_PREFIX,
+    Button,
+    Presentation,
+    Scope,
+    Target,
+    View,
+)
 from eshopi_agent.shared.conversational_replies import (
     ConversationContextRow,
     ConversationScope,
@@ -19,7 +25,6 @@ from eshopi_agent.shared.database import PostgresStore, database_now
 from eshopi_agent.shared.rows import ReceiptRow
 
 CONTEXT_LIFETIME = timedelta(hours=24)
-CALLBACK_PREFIX = "r11:"
 
 
 def scope_key(scope: Scope) -> tuple[int, int, int]:
@@ -30,47 +35,7 @@ def row_scope(row: ConversationScope) -> Scope:
     return Scope(row.actor_id, row.chat_id, row.bot_id)
 
 
-@dataclass(frozen=True)
-class Target:
-    kind: str
-    id: UUID
-    revision: int | None = None
-
-    def fields(self) -> dict[str, object]:
-        return {"kind": self.kind, "id": str(self.id), "revision": self.revision}
-
-    @classmethod
-    def parse(cls, values: dict[str, object]) -> "Target":
-        kind, revision = values.get("kind"), values.get("revision")
-        if not isinstance(kind, str) or (
-            revision is not None and type(revision) is not int
-        ):
-            raise ValueError("Invalid conversation reference")
-        return cls(kind, UUID(str(values["id"])), revision)
-
-
-@dataclass(frozen=True)
-class Button:
-    label: str
-    token: str
-
-
-@dataclass(frozen=True)
-class Presentation:
-    text: str = field(repr=False)
-    view_id: UUID | None = None
-    buttons: tuple[Button, ...] = ()
-
-
-@dataclass(frozen=True)
-class View:
-    text: str = field(repr=False)
-    targets: tuple[Target, ...] = ()
-    actions: tuple[tuple[str, str, Target], ...] = ()
-    deadline: datetime | None = None
-
-
-def prepare_view(
+def stage_conversation_view(
     session: AsyncSession, scope: Scope, view: View, locale: str, now: datetime
 ) -> Presentation:
     if not view.targets:
@@ -101,10 +66,16 @@ def prepare_view(
     return Presentation(view.text, view_id, buttons)
 
 
-async def bind_view(
+async def lock_conversation_view(
+    session: AsyncSession, view_id: UUID
+) -> ConversationViewRow | None:
+    return await session.get(ConversationViewRow, view_id, with_for_update=True)
+
+
+async def bind_view_to_message(
     session: AsyncSession, view_id: UUID, scope: Scope, message_id: int
 ) -> None:
-    row = await session.get(ConversationViewRow, view_id, with_for_update=True)
+    row = await lock_conversation_view(session, view_id)
     if (
         row is not None
         and row_scope(row) == scope
@@ -129,6 +100,7 @@ class PostgresConversationContext(PostgresStore):
         *,
         required_clarification: str | None = None,
     ) -> tuple[int, Target | None, str | None, str] | None:
+        """Accept an update once and load its current scoped focus and clarification."""
         if not 0 <= update_id <= 2**63 - 1:
             return None
         async with self._session.begin() as session:
@@ -188,6 +160,7 @@ class PostgresConversationContext(PostgresStore):
         target: Target,
         clarification: str | None = None,
     ) -> None:
+        """Save focus only on the current, unexpired conversation revision."""
         async with self._session.begin() as session:
             row = await session.get(
                 ConversationContextRow, scope_key(scope), with_for_update=True
@@ -201,6 +174,7 @@ class PostgresConversationContext(PostgresStore):
                 row.clarification = clarification
 
     async def anchor(self, scope: Scope, message_id: int) -> ConversationViewRow | None:
+        """Find a saved view bound to a message in this conversation."""
         async with self._session() as session:
             return (
                 await session.scalars(
@@ -215,6 +189,7 @@ class PostgresConversationContext(PostgresStore):
             ).one_or_none()
 
     async def lists(self, scope: Scope) -> list[ConversationViewRow]:
+        """Read the two most recent bound email lists in this conversation."""
         async with self._session() as session:
             return list(
                 (
@@ -237,15 +212,16 @@ class PostgresConversationContext(PostgresStore):
 
     async def prepare(self, scope: Scope, view: View, locale: str) -> Presentation:
         async with self._session.begin() as session:
-            return prepare_view(
+            return stage_conversation_view(
                 session, scope, view, locale, await database_now(session)
             )
 
     async def bind(self, view_id: UUID, scope: Scope, message_id: int) -> None:
         async with self._session.begin() as session:
-            await bind_view(session, view_id, scope, message_id)
+            await bind_view_to_message(session, view_id, scope, message_id)
 
     async def expire(self) -> None:
+        """Delete expired views and contexts in bounded batches."""
         async with self._session.begin() as session:
             now = await database_now(session)
             stale_views = (

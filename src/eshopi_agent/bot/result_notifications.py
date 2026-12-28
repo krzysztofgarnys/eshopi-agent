@@ -7,46 +7,31 @@ from datetime import datetime
 from time import monotonic
 from uuid import UUID
 
-from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
 from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
 
-from eshopi_agent.bot.conversation_context_repository import (
-    PostgresConversationContext,
-    Presentation,
-    Target,
-    View,
-)
-from eshopi_agent.bot.outbound_email_repository import _sender
-from eshopi_agent.bot.result_notification_repository import (
+from eshopi_agent.bot.tools import Scope
+from eshopi_agent.persistence.conversation.context import PostgresConversationContext
+from eshopi_agent.persistence.conversation.result_notifications import (
     Notice,
     PostgresResultNotifications,
 )
-from eshopi_agent.bot.tools import Scope
+from eshopi_agent.persistence.conversation.result_sources import (
+    load_discovered_references,
+    load_exact_draft_result,
+    load_recovery_notice_result,
+    load_reply_operation_result,
+)
 from eshopi_agent.persistence.email.reply_requests import (
     ReplyDeliveryStatus,
-    has_scope,
     load_reply_delivery_status,
-    reply_source_is_authorized,
 )
-from eshopi_agent.shared.conversational_replies import ResultNotificationRow
-from eshopi_agent.shared.email_recovery import ONGOING, SUCCESS, matches
-from eshopi_agent.shared.email_reply import (
-    ReplyDraftPayloadRow,
-    ReplyDraftRow,
-    ReplyOperationRow,
-    ReplyReferenceRow,
-)
+from eshopi_agent.shared.conversation_views import Presentation, Target, View
+from eshopi_agent.shared.email_recovery import ONGOING
+from eshopi_agent.shared.email_reply import ReplyDraftPayloadRow, ReplyDraftRow
 from eshopi_agent.shared.outbound_email import LABELS, EmailState
-from eshopi_agent.shared.rows import (
-    EmailAccountRow,
-    GrantRow,
-    RecoveryEpisodeRow,
-    TaskRow,
-    lock_email_account,
-)
 
 LOG = logging.getLogger(__name__)
 
@@ -104,22 +89,18 @@ async def _operation_view(
             "Zakończono żądanie e-mail. Wynik jest niedostępny.",
         )
     )
-    row = await session.get(ReplyOperationRow, notice.source_id)
-    if row is None or not has_scope(row, notice.scope):
+    operation_result = await load_reply_operation_result(session, notice)
+    if operation_result is None:
         return None
-    if not await reply_source_is_authorized(
-        session, row, notice.scope, row.uidvalidity, row.reply_ai_grant_id
-    ):
+    if operation_result == "unavailable":
         return unknown
-    alias = await session.scalar(
-        select(EmailAccountRow.alias).where(EmailAccountRow.id == row.account_id)
-    )
-    if row.state != "completed":
-        if row.state == "expired":
+    operation, account_alias = operation_result
+    if operation.state != "completed":
+        if operation.state == "expired":
             description = local(
                 locale, "Email request expired.", "Żądanie e-mail wygasło."
             )
-        elif row.safe_reason in {"draft_unavailable", "generation_unavailable"}:
+        elif operation.safe_reason in {"draft_unavailable", "generation_unavailable"}:
             description = local(
                 locale,
                 "Drafting failed. Specify English or Polish or edit the existing draft.",
@@ -131,76 +112,51 @@ async def _operation_view(
                 "Email request did not complete. Check the mailbox and request a fresh result.",
                 "Żądanie e-mail nie zostało wykonane. Sprawdź konto i poproś o nowy wynik.",
             )
-        return View(f"{alias}: {description}")
-    if row.kind == "discover":
-        refs = (
-            await session.scalars(
-                select(ReplyReferenceRow)
-                .where(
-                    ReplyReferenceRow.operation_id == row.id,
-                    ReplyReferenceRow.expires_at > now,
-                    ReplyReferenceRow.actor_id == notice.scope.actor,
-                    ReplyReferenceRow.chat_id == notice.scope.chat,
-                    ReplyReferenceRow.bot_id == notice.scope.bot,
-                    ReplyReferenceRow.account_id == row.account_id,
-                )
-                .order_by(ReplyReferenceRow.uid.desc())
-                .limit(10)
-            )
-        ).all()
-        if not refs:
+        return View(f"{account_alias}: {description}")
+    if operation.kind == "discover":
+        references = await load_discovered_references(session, notice, operation, now)
+        if not references:
             return View(
-                f"{alias}: "
+                f"{account_alias}: "
                 + local(
                     locale,
                     "No current messages to show.",
                     "Brak aktualnych wiadomości do wyświetlenia.",
                 )
             )
-        targets = tuple(Target("email", ref.id) for ref in refs)
+        targets = tuple(Target("email", ref.id) for ref in references)
         heading = local(locale, "Recent email in", "Ostatnie e-maile na koncie")
         lines = [
             f"{i}. {ref.subject or local(locale, '(no subject)', '(bez tematu)')}"
-            for i, ref in enumerate(refs, 1)
+            for i, ref in enumerate(references, 1)
         ]
         label = local(locale, "Reply to", "Odpowiedz na")
         actions = tuple(
             (f"{label} {i}", "draft", target) for i, target in enumerate(targets, 1)
         )
         return View(
-            f"{heading} {alias}\n" + "\n".join(lines),
+            f"{heading} {account_alias}\n" + "\n".join(lines),
             targets,
             actions,
-            min(ref.expires_at for ref in refs),
+            min(ref.expires_at for ref in references),
         )
-    draft = await session.get(ReplyDraftRow, row.draft_id) if row.draft_id else None
-    if (
-        draft is None
-        or not has_scope(draft, notice.scope)
-        or draft.account_id != row.account_id
-    ):
+    draft_result = await load_exact_draft_result(session, notice, operation, now)
+    if draft_result is None:
         return unknown
-    await session.refresh(draft, with_for_update=True)
-    if (
-        draft.state != "open"
-        or draft.revision != row.result_draft_revision
-        or draft.expires_at <= now
-        or draft.reply_ai_grant_id != row.reply_ai_grant_id
-    ):
+    if draft_result == "changed":
         return View(
-            f"{alias}: "
+            f"{account_alias}: "
             + local(
                 locale,
                 "The draft changed. Ask to show the current reply.",
                 "Wersja robocza zmieniła się. Poproś o pokazanie aktualnej odpowiedzi.",
             )
         )
-    payload = await session.get(ReplyDraftPayloadRow, draft.id)
-    if payload is None:
-        return unknown
-    sender = await _sender(session, account_id=draft.account_id)
-    view = draft_view(draft, payload, locale, sender.from_address if sender else None)
-    return View(f"{alias} · {view.text}", view.targets, view.actions, view.deadline)
+    draft, payload, sender_address = draft_result
+    view = draft_view(draft, payload, locale, sender_address)
+    return View(
+        f"{account_alias} · {view.text}", view.targets, view.actions, view.deadline
+    )
 
 
 async def render_notice(
@@ -216,43 +172,19 @@ async def render_notice(
 
 
 async def _recovery_view(session: AsyncSession, notice: Notice) -> View | None:
-    episode = await session.get(RecoveryEpisodeRow, notice.source_id)
-    if episode is None or (episode.actor_id, episode.chat_id, episode.bot_id) != (
-        notice.scope.actor,
-        notice.scope.chat,
-        notice.scope.bot,
-    ):
+    recovery_result = await load_recovery_notice_result(session, notice)
+    if recovery_result is None:
         return None
-    task = await session.get(TaskRow, episode.task_id, with_for_update=True)
-    grant = await session.get(GrantRow, episode.task_id, with_for_update=True)
-    account = await lock_email_account(session, episode.account_id)
-    await session.refresh(episode)
-    if (
-        task is None
-        or grant is None
-        or account is None
-        or not matches(episode, task, grant, account)
-    ):
-        return None
+    episode, account_alias = recovery_result
     label = "IMAP monitoring" if episode.operation == "imap" else "Email classification"
-    if notice.kind == ONGOING and episode.state == "active":
+    if notice.kind == ONGOING:
         return View(
-            f"{account.alias} · {label} is still failing ({episode.safe_reason}). "
+            f"{account_alias} · {label} is still failing ({episode.safe_reason}). "
             "Automatic retries are scheduled."
         )
-    if notice.kind == SUCCESS and episode.state == "recovered":
-        delivered = await session.scalar(
-            select(ResultNotificationRow.id).where(
-                ResultNotificationRow.source_id == episode.id,
-                ResultNotificationRow.source_kind == ONGOING,
-                ResultNotificationRow.state == "delivered",
-            )
-        )
-        if delivered is not None:
-            return View(
-                f"{account.alias} · {label} recovered. The normal schedule has resumed."
-            )
-    return None
+    return View(
+        f"{account_alias} · {label} recovered. The normal schedule has resumed."
+    )
 
 
 async def delivery_view(
@@ -343,14 +275,14 @@ async def deliver_one(
             )
         return view
 
-    result = await store.prepare(notice, render)
-    if result is None:
+    dispatch_presentation = await store.prepare(notice, render)
+    if dispatch_presentation is None:
         return True
     message_id = None
     reason: str | None
     try:
         async with asyncio.timeout(12):
-            message_id = await post(notice.scope, result)
+            message_id = await post(notice.scope, dispatch_presentation)
     except (BadRequest, Forbidden, RetryAfter):
         state, reason = "failed", "telegram_rejected"
     except (TelegramError, TimeoutError, ValueError):

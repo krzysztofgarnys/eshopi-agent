@@ -10,10 +10,12 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eshopi_agent.bot.outbound_email_repository import _sender
-from eshopi_agent.bot.result_notification_repository import enroll
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.persistence.conversation.result_notifications import (
+    register_result_notification,
+)
 from eshopi_agent.persistence.email.draft_feedback import clear_feedback_comment
+from eshopi_agent.persistence.email.sender import load_enabled_sender
 from eshopi_agent.shared.database import database_now
 from eshopi_agent.shared.email_reply import (
     ReplyAIGrantRow,
@@ -332,7 +334,9 @@ async def queue_reply_request(
             )
         )
     if notifications:
-        enroll(session, scope, "reply_operation", operation.id, locale, now)
+        register_result_notification(
+            session, scope, "reply_operation", operation.id, locale, now
+        )
     return QueuedReplyRequest("request", operation.id)
 
 
@@ -595,7 +599,7 @@ async def load_reply_delivery_status(
         or not await reply_source_is_authorized(
             session, draft, scope, draft.uidvalidity, draft.reply_ai_grant_id
         )
-        or await _sender(session, account_id=draft.account_id) is None
+        or await load_enabled_sender(session, account_id=draft.account_id) is None
     ):
         return ReplyDeliveryStatus(state=None)
     state = EmailState(job.state)

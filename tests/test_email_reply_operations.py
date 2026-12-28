@@ -7,18 +7,15 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import select, update
 
-from eshopi_agent.bot.conversation_context_repository import (
-    PostgresConversationContext,
-    Target,
-    View,
-)
 from eshopi_agent.bot.email_reply_commands import ReplyCommands
 from eshopi_agent.bot.email_reply_repository import NO_MATCH, PostgresReplyRequests
 from eshopi_agent.bot.task_confirmation import Origin, PreviewReply
 from eshopi_agent.bot.task_management import BAD_CONFIRMATION, TaskManagement
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.persistence.conversation.context import PostgresConversationContext
 from eshopi_agent.persistence.email.reply_execution import PostgresReplyWorker
 from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
+from eshopi_agent.shared.conversation_views import Target, View
 from eshopi_agent.shared.email_execution import ModelObservation
 from eshopi_agent.shared.email_reply import (
     DraftFeedbackRow,

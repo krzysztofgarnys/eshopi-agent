@@ -6,16 +6,13 @@ import pytest
 from sqlalchemy import insert, select, update
 from sqlalchemy.exc import IntegrityError
 
-from eshopi_agent.bot.conversation_context_repository import (
-    PostgresConversationContext,
-    Target,
-    View,
-)
 from eshopi_agent.bot.email_reply_repository import PostgresReplyRequests
 from eshopi_agent.bot.task_confirmation import Origin
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.persistence.conversation.context import PostgresConversationContext
 from eshopi_agent.persistence.email.reply_execution import PostgresReplyWorker
 from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
+from eshopi_agent.shared.conversation_views import Target, View
 from eshopi_agent.shared.conversational_replies import ConversationViewRow
 from eshopi_agent.shared.email_reply import (
     DraftFeedbackRow,

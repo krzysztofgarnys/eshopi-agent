@@ -8,6 +8,7 @@ from enum import StrEnum
 from pydantic import BaseModel, ValidationError
 
 from eshopi_agent.bot.llm import FunctionDefinition
+from eshopi_agent.shared.conversation_views import Scope as Scope
 
 
 class ToolError(StrEnum):
@@ -24,13 +25,6 @@ class ToolRejected(Exception):
     def __init__(self, error: ToolError) -> None:
         super().__init__(error.value)
         self.error = error
-
-
-@dataclass(frozen=True)
-class Scope:
-    actor: int
-    chat: int
-    bot: int
 
 
 @dataclass(frozen=True)

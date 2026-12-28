@@ -3,11 +3,13 @@
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, exists, insert, or_, select
+from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
-from eshopi_agent.shared.conversational_replies import ResultNotificationRow
+from eshopi_agent.persistence.conversation.result_notifications import (
+    register_recovery_notification,
+)
 from eshopi_agent.shared.email_recovery import CLASSIFICATION as CLASSIFICATION
 from eshopi_agent.shared.email_recovery import IMAP as IMAP
 from eshopi_agent.shared.email_recovery import ONGOING, SUCCESS
@@ -140,7 +142,7 @@ async def failed(
     episode.claim_token = None
     episode.lease_until = None
     if episode.failure_count == 3:
-        await enroll(session, episode, ONGOING, now)
+        await register_recovery_notification(session, episode, ONGOING, now)
     return due
 
 
@@ -163,27 +165,7 @@ async def recovered(
 ) -> None:
     close(episode, now)
     if episode.failure_count >= 3:
-        await enroll(session, episode, SUCCESS, now)
-
-
-async def enroll(
-    session: AsyncSession, episode: RecoveryEpisodeRow, kind: str, now: datetime
-) -> None:
-    await session.execute(
-        insert(ResultNotificationRow)
-        .inline()
-        .values(
-            id=uuid4(),
-            source_kind=kind,
-            source_id=episode.id,
-            actor_id=episode.actor_id,
-            bot_id=episode.bot_id,
-            chat_id=episode.chat_id,
-            locale="en",
-            state="pending",
-            created_at=now,
-        )
-    )
+        await register_recovery_notification(session, episode, SUCCESS, now)
 
 
 async def maintain(session: AsyncSession, now: datetime) -> None:

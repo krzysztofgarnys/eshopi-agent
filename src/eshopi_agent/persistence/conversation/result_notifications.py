@@ -5,19 +5,17 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, insert, or_, select
 from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from eshopi_agent.bot.conversation_context_repository import (
-    Presentation,
-    View,
-    bind_view,
-    prepare_view,
+from eshopi_agent.persistence.conversation.context import (
+    bind_view_to_message,
     row_scope,
+    stage_conversation_view,
 )
-from eshopi_agent.bot.tools import Scope
+from eshopi_agent.shared.conversation_views import Presentation, Scope, View
 from eshopi_agent.shared.conversational_replies import ResultNotificationRow
 from eshopi_agent.shared.database import PostgresStore, database_now
 from eshopi_agent.shared.email_recovery import ONGOING, SUCCESS
@@ -27,7 +25,7 @@ from eshopi_agent.shared.rows import OutboundJobRow, RecoveryEpisodeRow
 NOTICE_LEASE = timedelta(seconds=45)
 
 
-def enroll(
+def register_result_notification(
     session: AsyncSession,
     scope: Scope,
     kind: str,
@@ -44,6 +42,26 @@ def enroll(
             chat_id=scope.chat,
             bot_id=scope.bot,
             locale=locale,
+            state="pending",
+            created_at=now,
+        )
+    )
+
+
+async def register_recovery_notification(
+    session: AsyncSession, episode: RecoveryEpisodeRow, kind: str, now: datetime
+) -> None:
+    await session.execute(
+        insert(ResultNotificationRow)
+        .inline()
+        .values(
+            id=uuid4(),
+            source_kind=kind,
+            source_id=episode.id,
+            actor_id=episode.actor_id,
+            bot_id=episode.bot_id,
+            chat_id=episode.chat_id,
+            locale="en",
             state="pending",
             created_at=now,
         )
@@ -69,76 +87,80 @@ class PostgresResultNotifications(PostgresStore):
         self._replies = replies
 
     async def claim(self, actor: int, bot: int) -> Notice | None:
-        row_type = ResultNotificationRow
+        """Settle expired dispatches and lease one eligible undelivered result."""
+        notification = ResultNotificationRow
         operation = (
             select(ReplyOperationRow.settled_at)
             .where(
-                ReplyOperationRow.id == row_type.source_id,
-                row_type.source_kind == "reply_operation",
+                ReplyOperationRow.id == notification.source_id,
+                notification.source_kind == "reply_operation",
             )
             .scalar_subquery()
         )
         delivery = (
             select(OutboundJobRow.settled_at)
             .where(
-                OutboundJobRow.id == row_type.source_id,
-                row_type.source_kind == "reply_delivery",
+                OutboundJobRow.id == notification.source_id,
+                notification.source_kind == "reply_delivery",
             )
             .scalar_subquery()
         )
-        prior = aliased(ResultNotificationRow)
+        outage_notice = aliased(ResultNotificationRow)
         outage = (
             select(RecoveryEpisodeRow.first_failed_at)
             .where(
-                RecoveryEpisodeRow.id == row_type.source_id,
-                row_type.source_kind == ONGOING,
+                RecoveryEpisodeRow.id == notification.source_id,
+                notification.source_kind == ONGOING,
             )
             .scalar_subquery()
         )
         recovery = (
             select(RecoveryEpisodeRow.recovered_at)
-            .join(prior, prior.source_id == RecoveryEpisodeRow.id)
+            .join(outage_notice, outage_notice.source_id == RecoveryEpisodeRow.id)
             .where(
-                RecoveryEpisodeRow.id == row_type.source_id,
-                row_type.source_kind == SUCCESS,
-                prior.source_kind == ONGOING,
-                prior.state.in_(("delivered", "failed", "uncertain")),
+                RecoveryEpisodeRow.id == notification.source_id,
+                notification.source_kind == SUCCESS,
+                outage_notice.source_kind == ONGOING,
+                outage_notice.state.in_(("delivered", "failed", "uncertain")),
             )
             .scalar_subquery()
         )
         ready = func.coalesce(operation, delivery, outage, recovery)
         async with self._session.begin() as session:
             now = await database_now(session)
-            scope = [row_type.actor_id == actor, row_type.bot_id == bot]
+            scope = [notification.actor_id == actor, notification.bot_id == bot]
             if not self._replies:
-                scope.append(row_type.source_kind.in_((ONGOING, SUCCESS)))
+                scope.append(notification.source_kind.in_((ONGOING, SUCCESS)))
             expired = (
                 await session.scalars(
-                    select(row_type)
+                    select(notification)
                     .where(
                         *scope,
-                        row_type.state == "dispatching",
-                        row_type.lease_until <= now,
+                        notification.state == "dispatching",
+                        notification.lease_until <= now,
                     )
-                    .order_by(row_type.lease_until)
+                    .order_by(notification.lease_until)
                     .limit(10)
                     .with_for_update(skip_locked=True)
                 )
             ).all()
             for item in expired:
-                self._settle(item, now, "uncertain", "dispatch_unverified")
+                self._settle_notification(item, now, "uncertain", "dispatch_unverified")
             row = await session.scalar(
-                select(row_type)
+                select(notification)
                 .where(
                     *scope,
-                    row_type.dispatch_at.is_(None),
+                    notification.dispatch_at.is_(None),
                     or_(
-                        row_type.state == "pending",
-                        and_(row_type.state == "claimed", row_type.lease_until <= now),
+                        notification.state == "pending",
+                        and_(
+                            notification.state == "claimed",
+                            notification.lease_until <= now,
+                        ),
                     ),
                     ready.is_not(None),
                 )
-                .order_by(ready, row_type.id)
+                .order_by(ready, notification.id)
                 .limit(1)
                 .with_for_update(skip_locked=True)
             )
@@ -160,7 +182,7 @@ class PostgresResultNotifications(PostgresStore):
             )
 
     @staticmethod
-    def _settle(
+    def _settle_notification(
         row: ResultNotificationRow,
         now: datetime,
         state: str,
@@ -173,6 +195,7 @@ class PostgresResultNotifications(PostgresStore):
     async def prepare(
         self, notice: Notice, render: RenderResult
     ) -> Presentation | None:
+        """Load and render the authorized result, then record dispatch intent."""
         async with self._session.begin() as session:
             now = await database_now(session)
             view = await render(session, notice, now)
@@ -191,12 +214,14 @@ class PostgresResultNotifications(PostgresStore):
             ):
                 return None
             if view is None:
-                self._settle(row, now, "failed", "source_unavailable")
+                self._settle_notification(row, now, "failed", "source_unavailable")
                 return None
             presentation = (
                 Presentation(view.text)
                 if notice.kind in {ONGOING, SUCCESS}
-                else prepare_view(session, notice.scope, view, notice.locale, now)
+                else stage_conversation_view(
+                    session, notice.scope, view, notice.locale, now
+                )
             )
             row.state, row.dispatch_at, row.view_id = (
                 "dispatching",
@@ -212,6 +237,7 @@ class PostgresResultNotifications(PostgresStore):
         reason: str | None,
         message_id: int | None = None,
     ) -> bool:
+        """Settle the fenced dispatch and bind its verified Telegram message."""
         async with self._session.begin() as session:
             row = await session.get(
                 ResultNotificationRow, notice.id, with_for_update=True
@@ -229,6 +255,8 @@ class PostgresResultNotifications(PostgresStore):
                 and row.view_id is not None
                 and message_id is not None
             ):
-                await bind_view(session, row.view_id, notice.scope, message_id)
-            self._settle(row, await database_now(session), state, reason)
+                await bind_view_to_message(
+                    session, row.view_id, notice.scope, message_id
+                )
+            self._settle_notification(row, await database_now(session), state, reason)
             return True

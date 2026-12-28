@@ -165,6 +165,23 @@ and attempt. Recovery settles expired dispatches under the existing locks. The
 [scheduled row updates](../src/eshopi_agent/persistence/tasks/run_state.py) run
 inside the caller's transaction.
 
+### Conversation context and result notifications
+
+The [conversation context store](../src/eshopi_agent/persistence/conversation/context.py)
+accepts updates once per scoped receipt, saves focus against the current context
+revision, and reads saved views by actor, chat, and bot. It deletes expired context
+and views in bounded batches.
+
+The [result notification store](../src/eshopi_agent/persistence/conversation/result_notifications.py)
+registers notices in the transaction that creates the source operation, queues
+delivery, or updates a recovery episode. Claiming eligible work also settles
+expired dispatches. A separate transaction
+[loads the authorized result](../src/eshopi_agent/persistence/conversation/result_sources.py),
+then checks the notice lease and records dispatch intent with any saved view.
+The Bot renders and sends through Telegram. The send runs after dispatch intent
+commits. A final transaction checks the claim token, records the outcome, and
+binds a verified Telegram message to its saved view.
+
 ### Bot-side email reply requests
 
 The [Bot reply workflow](../src/eshopi_agent/bot/email_reply_repository.py) owns

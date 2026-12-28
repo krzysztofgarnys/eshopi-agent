@@ -9,22 +9,22 @@ from sqlalchemy import select
 from telegram import Bot, Chat, Message, Update, User
 from telegram.error import TimedOut
 
-from eshopi_agent.bot.conversation_context_repository import (
-    PostgresConversationContext,
-    Presentation,
-)
 from eshopi_agent.bot.conversational_email_replies import ConversationalReplies
 from eshopi_agent.bot.email_reply_commands import ReplyCommands
 from eshopi_agent.bot.email_reply_repository import PostgresReplyRequests
 from eshopi_agent.bot.outbound_email_repository import PostgresOutboundQueue
-from eshopi_agent.bot.result_notification_repository import PostgresResultNotifications
 from eshopi_agent.bot.result_notifications import deliver_one
 from eshopi_agent.bot.runtime import TaskMode, handle_update
 from eshopi_agent.bot.task_confirmation import Confirmation, Origin, PreviewReply
 from eshopi_agent.bot.task_management import TaskManagement, TaskReply
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.persistence.conversation.context import PostgresConversationContext
+from eshopi_agent.persistence.conversation.result_notifications import (
+    PostgresResultNotifications,
+)
 from eshopi_agent.persistence.email.reply_execution import PostgresReplyWorker
 from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
+from eshopi_agent.shared.conversation_views import Presentation
 from eshopi_agent.shared.conversational_replies import ResultNotificationRow
 from eshopi_agent.shared.email_reply import (
     DraftFeedbackRow,

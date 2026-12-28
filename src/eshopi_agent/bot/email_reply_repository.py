@@ -8,9 +8,9 @@ from uuid import UUID
 
 from sqlalchemy.engine import URL
 
-from eshopi_agent.bot.conversation_context_repository import Target, scope_key
 from eshopi_agent.bot.task_confirmation import Origin
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.persistence.conversation.context import scope_key
 from eshopi_agent.persistence.email.draft_feedback import (
     insert_draft_feedback,
     load_locked_feedback_payload,
@@ -29,6 +29,7 @@ from eshopi_agent.persistence.email.reply_requests import (
     read_reply_request_status,
     resolve_result_draft_revision,
 )
+from eshopi_agent.shared.conversation_views import Target
 from eshopi_agent.shared.database import PostgresStore
 from eshopi_agent.shared.email_reply import (
     FEEDBACK_COMMENT_LIMIT,

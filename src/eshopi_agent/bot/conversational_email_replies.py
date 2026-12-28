@@ -7,14 +7,6 @@ from typing import Literal
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from eshopi_agent.bot.conversation_context_repository import (
-    CALLBACK_PREFIX,
-    ClarificationUnavailable,
-    PostgresConversationContext,
-    Presentation,
-    Target,
-    View,
-)
 from eshopi_agent.bot.email_reply_repository import (
     NO_MATCH,
     FeedbackOutcome,
@@ -36,6 +28,16 @@ from eshopi_agent.bot.task_confirmation import (
     Origin,
 )
 from eshopi_agent.bot.tools import Intent, Prepared, Scope
+from eshopi_agent.persistence.conversation.context import (
+    ClarificationUnavailable,
+    PostgresConversationContext,
+)
+from eshopi_agent.shared.conversation_views import (
+    CALLBACK_PREFIX,
+    Presentation,
+    Target,
+    View,
+)
 from eshopi_agent.shared.conversational_replies import ConversationViewRow
 from eshopi_agent.shared.email_reply import (
     FEEDBACK_COMMENT_LIMIT,
