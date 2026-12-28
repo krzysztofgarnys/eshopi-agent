@@ -54,3 +54,15 @@
   that could not be run.
 - Obtain explicit user authorization before committing, pushing, or merging. Follow the
   constitution's human review requirement for merges.
+
+### Developer-authored comments
+
+Comments marked with `# ##` are intentionally written by the
+human developer and must be preserved.
+
+- Never remove, rewrite, shorten or translate these comments.
+- When moving code, move the associated comments with it.
+- Preserve their original wording and logical context.
+- If a comment becomes inaccurate or obsolete, request human
+  approval before modifying or removing it.
+- Verify that all marked comments are preserved during refactoring.
