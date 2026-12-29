@@ -20,6 +20,7 @@ time comes from [database_now](../src/eshopi_agent/persistence/database.py).
 | [Outbound Bot store](../src/eshopi_agent/persistence/email/outbound_queue.py) with [sender lookup](../src/eshopi_agent/persistence/email/sender.py) | Approved sender metadata, scoped job status, receipts, and locked source, account, and draft authorization. | `enqueue` owns the atomic receipt, job, temporary payload, draft handoff, comment/payload purge, and notice registration where applicable. A separate receipt read handles commit ambiguity. |
 | [Conversation context](../src/eshopi_agent/persistence/conversation/context.py) | Actor/chat/bot-scoped context, revision, receipt, bound views, and expiry. | `accept` records the context revision and update receipt. `set_focus`, view staging/binding, and bounded expiry use their own transactions or the supplied notification session. |
 | [Result notifications](../src/eshopi_agent/persistence/conversation/result_notifications.py) with [result sources](../src/eshopi_agent/persistence/conversation/result_sources.py) | Source readiness, lease/token, authorized exact reply or job result, recovery scope, and earlier outage delivery. | Registration joins the source transaction. Claim leases work and settles expired dispatches. Prepare reads the source before locking the notice and records intent and any saved view. Telegram runs after that transaction. Finish checks the token and atomically settles the outcome and binds a verified view. |
+| [Capability gap observations](../src/eshopi_agent/persistence/conversation/capability_gaps.py) | PostgreSQL clock for capture. `counts` groups by normalized capability ID in the actor/chat/bot scope, ordered by count descending and ID ascending. | `record` owns the short insert transaction after a signed Telegram confirmation, with a conflict-safe key consisting of that scope and the original request digest. Intent interpretation does not query gap storage. A successful response follows commit. Unverified commits can be retried safely. Bot can insert observations and candidate identity columns. The owner locks a pending category for review. Approval or merge sets its canonical report ID. Counts aggregate reviewed mappings and legacy rows in one scoped read. |
 
 ## Worker role
 
@@ -63,7 +64,7 @@ databases and verify behavior and role denials. See deployment links below.
 
 ## ORM mappings and metadata
 
-All **31** mapped tables use [one declarative Base](../src/eshopi_agent/persistence/base.py).
+All **32** mapped tables use [one declarative Base](../src/eshopi_agent/persistence/base.py).
 The table map records current locations.
 
 | Location | Runtime table mappings |
@@ -75,11 +76,12 @@ The table map records current locations.
 | [Reply models](../src/eshopi_agent/persistence/email/reply_models.py) | `email_reply_ai_grants`, `email_reply_operations`, `email_reply_operation_inputs`, `email_reply_message_refs`, `email_reply_drafts`, `email_reply_draft_payloads`, `email_draft_feedback` |
 | [Outbound models](../src/eshopi_agent/persistence/email/outbound_models.py) | `outbound_email_jobs`, `outbound_email_payloads`, `outbound_email_attempts` |
 | [Conversation models](../src/eshopi_agent/persistence/conversation/models.py) | `conversation_contexts`, `conversation_views`, `result_notifications` |
+| [Capability gaps](../src/eshopi_agent/persistence/conversation/capability_gaps.py) | `capability_gap_observations`, `capability_gap_categories` |
 | [Prompt models](../src/eshopi_agent/persistence/prompts/models.py) | `email_prompt_versions`, `email_prompt_activations`, `email_prompt_evaluation_runs`, `email_prompt_improvements` |
 
 ## Deployment and verification
 
-- [Alembic runner](../alembic/env.py) registers all mapping modules explicitly and uses `Base.metadata`. [Historical revisions](../alembic/versions/) own DDL, data migrations, seeds, and migration-specific grants. The head is `0013_prompt_improvement`.
+- [Alembic runner](../alembic/env.py) registers all mapping modules explicitly and uses `Base.metadata`. [Historical revisions](../alembic/versions/) own DDL, data migrations, seeds, and migration-specific grants. The head is `0015_semantic_gap_categories`.
 - [Deployment grants SQL](credential-store-grants.sql) configures role/table/column privileges and ownership and execution of `lock_email_account`. Keep role ownership, schema and grants together in any follow-up migration review.
 - [Launcher validation](../scripts/validate-launch.py) uses the role's connection to read role, schema, tables, procedures, grants and credential key-check state. [Protected setup](../scripts/setup-env.ps1) invokes it for launch profiles.
 - [PostgreSQL fixtures](../tests/fixtures/) create disposable schemas, roles and fixtures and exercise concurrency, migration, and authorization. The [manual E2E runbook](e2e-test-plan.md) covers operator setup and verification.
@@ -88,6 +90,7 @@ The table map records current locations.
 
 | Workflow | Breakpoint sequence |
 | --- | --- |
+| Capability reports and capture | [`_task_reply`](../src/eshopi_agent/bot/runtime.py) at exact command routing, [`TaskManagement.propose`](../src/eshopi_agent/bot/task_management.py) at the semantic interpretation branch, then [`PostgresCapabilityGaps.record` or `counts`](../src/eshopi_agent/persistence/conversation/capability_gaps.py). Inspect the canonical ID, scope and outcome, avoiding request text. |
 | Task mutation | [`_apply_confirmed_change_once`](../src/eshopi_agent/persistence/tasks/task_commands.py#L495) for receipt and commit, then [`_verify_mutation_receipt_after_commit_error`](../src/eshopi_agent/persistence/tasks/task_commands.py#L526) after ambiguous commit. |
 | Scheduled execution | [`execute_one`](../src/eshopi_agent/worker/execution.py#L86), [`_stage_dispatch_intent`](../src/eshopi_agent/persistence/tasks/scheduling.py#L467), then [`_apply_attempt_outcome`](../src/eshopi_agent/persistence/tasks/scheduling.py#L726). |
 | Mailbox sync | [`prepare_mailbox_access`](../src/eshopi_agent/persistence/email/monitoring.py#L131) before IMAP, then [`_persist_mailbox_snapshot`](../src/eshopi_agent/persistence/email/monitoring.py#L268) for UID checks, cursor, batch and staging. |

@@ -10,8 +10,22 @@ from itertools import groupby
 from time import time
 from uuid import UUID
 
+from eshopi_agent.bot.capabilities import (
+    INTENT_DEFINITION,
+    INTERPRET,
+    Capability,
+    CapabilityIntent,
+    GapConfirmationArgs,
+    capability_rows,
+    configuration_blocker,
+    gap_rows,
+    semantic_instructions,
+    validate_gap_id,
+)
 from eshopi_agent.bot.conversation import MAX_TEXT_LENGTH, TOO_LONG
+from eshopi_agent.bot.conversational_email_replies import COMMANDS as CONTEXT_COMMANDS
 from eshopi_agent.bot.email_reply_commands import COMMAND as REPLY_COMMAND
+from eshopi_agent.bot.email_reply_commands import COMMANDS as REPLY_COMMANDS
 from eshopi_agent.bot.email_reply_commands import OPERATIONS as REPLY_OPERATIONS
 from eshopi_agent.bot.email_reply_commands import ReplyCommands
 from eshopi_agent.bot.smtp_email_tools import GUIDANCE as SMTP_GUIDANCE
@@ -26,6 +40,7 @@ from eshopi_agent.bot.smtp_email_tools import (
 )
 from eshopi_agent.bot.task_confirmation import (
     PREVIEW_MARKER,
+    RECORD_CAPABILITY_GAP,
     TTL_SECONDS,
     Confirmation,
     Origin,
@@ -37,7 +52,16 @@ from eshopi_agent.bot.task_tools import (
     SelectArgs,
     registry,
 )
-from eshopi_agent.bot.tools import Prepared, Scope, ToolError, ToolRejected
+from eshopi_agent.bot.tools import (
+    Approval,
+    Intent,
+    Prepared,
+    Scope,
+    ToolError,
+    ToolRejected,
+    validate_arguments,
+)
+from eshopi_agent.persistence.conversation.capability_gaps import PostgresCapabilityGaps
 from eshopi_agent.persistence.email.outbound_queue import QueueResult, StatusResult
 from eshopi_agent.shared.outbound_email import LABELS, SAFE_REASONS
 from eshopi_agent.shared.tasks import (
@@ -66,8 +90,7 @@ INSTRUCTIONS = (
     " For a clear pause, resume, or delete request, use the exact supplied name; the application checks for duplicate names."
     " Use only a user-supplied provisioned email account alias. Never request credentials."
     " Use list_email_accounts for account inventory requests in English or Polish."
-    " For unsupported schedules or requests, return no function call. "
-    + INTERVAL_INSTRUCTIONS
+    " For unsupported schedules return no function call. " + INTERVAL_INSTRUCTIONS
 )
 SCHEDULE_GUIDANCE = (
     "Specify one schedule. For intervals, use a positive whole number of minutes or hours, "
@@ -243,12 +266,32 @@ class TaskManagement:
         classification_enabled: bool = False,
         outbound: OutboundQueue | None = None,
         replies: ReplyCommands | None = None,
+        gaps: PostgresCapabilityGaps | None = None,
+        conversational_replies_enabled: bool = False,
     ) -> None:
         self._authorized_user = authorized_user
         self._bot_id = bot_id
         self._proposer = proposer
         self._store = store
         self._tools = registry(store, self._allowed, classification_enabled, outbound)
+        self.capabilities = (
+            *self._tools.capabilities,
+            Capability(
+                "email_reply",
+                "Email discovery and reply drafting",
+                REPLY_COMMANDS,
+                replies is not None,
+                True,
+            ),
+            Capability(
+                "conversational_email_reply",
+                "Conversational replies and draft feedback",
+                tuple(dict.fromkeys(action for action, _, _ in CONTEXT_COMMANDS)),
+                conversational_replies_enabled,
+                True,
+            ),
+        )
+        self._gaps = gaps
         self._outbound = outbound
         self._replies = replies
         self._secrets = tuple(secret for secret in secrets if secret)
@@ -359,6 +402,142 @@ class TaskManagement:
             text += f"\n{reason}"
         return self._reply(text)
 
+    async def capability_report(self, scope: Scope, command: str) -> TaskReply:
+        if not self._allowed(scope, command):
+            return TaskReply(UNAVAILABLE)
+        if command == "/skills":
+            heading, rows = (
+                "Implemented capabilities",
+                capability_rows(self.capabilities),
+            )
+            if self._proposer is None:
+                rows = (
+                    "Natural-language task interpretation is disabled or not configured.",
+                    *rows,
+                )
+        elif command == "/gaps":
+            counts = await self._gaps.counts(scope) if self._gaps is not None else None
+            if counts is None:
+                return TaskReply("Capability gaps are unavailable right now.")
+            if not counts:
+                return TaskReply("No capability gaps have been recorded.")
+            heading, rows = "Recorded capability gaps", gap_rows(counts)
+        else:
+            return TaskReply(UNAVAILABLE)
+        messages: list[str] = []
+        current = heading
+        for row in rows:
+            if _wire_length(f"{current}\n{row}") > LIST_MESSAGE_LIMIT:
+                messages.append(current)
+                current = heading
+            current += f"\n{row}"
+        return self._reply(*messages, current)
+
+    async def _interpret_capability(
+        self, origin: Origin, update: int | str, arguments: str
+    ) -> TaskReply:
+        def clarify(reason: str) -> TaskReply:
+            self._audit(
+                origin.scope, update, "capability_intent", reason, origin.delivery_key
+            )
+            return TaskReply(GUIDANCE)
+
+        try:
+            intent = validate_arguments(CapabilityIntent, arguments)
+        except ToolRejected:
+            return clarify("invalid_arguments")
+        if intent.disposition == "ambiguous":
+            if intent.capability_id is not None or intent.request_kind is not None:
+                return clarify("invalid_arguments")
+            return clarify("ambiguous")
+        if intent.disposition == "implemented":
+            if intent.capability_id is None or intent.request_kind is not None:
+                return clarify("invalid_arguments")
+            for item in self.capabilities:
+                if item.identifier == intent.capability_id:
+                    if not item.configured:
+                        return self._reply(
+                            f"{item.label} is unavailable with the current configuration."
+                        )
+                    return self._reply(
+                        f"{item.label} is implemented. Use the existing workflow: {item.workflow_references[0]}."
+                    )
+            return clarify("unknown_implemented_reference")
+        if intent.capability_id is None or intent.request_kind != "direct_affirmative":
+            return clarify("invalid_arguments")
+        gap = validate_gap_id(intent.capability_id, self.capabilities)
+        if isinstance(gap, str):
+            return clarify(gap)
+        if not self._allowed(origin.scope, "interpret") or not self._valid_origin(
+            origin
+        ):
+            self._audit(
+                origin.scope, update, "capability_intent", "denied", origin.delivery_key
+            )
+            return TaskReply(UNAVAILABLE)
+        if not origin.received_at <= self._clock() < origin.received_at + TTL_SECONDS:
+            self._audit(
+                origin.scope,
+                update,
+                "capability_intent",
+                "stale_origin",
+                origin.delivery_key,
+            )
+            return TaskReply("Send a fresh request to propose this capability gap.")
+        capability_id, label = gap
+        candidate = GapConfirmationArgs(
+            capability_id=capability_id, locale=intent.locale
+        )
+        prepared = Prepared(
+            Intent(RECORD_CAPABILITY_GAP, candidate.model_dump_json()),
+            target_name=label,
+        )
+        preview = self._confirmation.issue(origin, prepared)
+        if preview is None:
+            self._audit(
+                origin.scope,
+                update,
+                "capability_intent",
+                "stale_origin",
+                origin.delivery_key,
+            )
+            return TaskReply("Send a fresh request to propose this capability gap.")
+        self._audit(
+            origin.scope, update, "capability_intent", "preview", origin.delivery_key
+        )
+        return TaskReply(preview)
+
+    async def _confirm_capability_gap(
+        self, approval: Approval, update: int | str
+    ) -> TaskReply:
+        scope, key = approval.scope, approval.delivery_key
+        try:
+            candidate = validate_arguments(
+                GapConfirmationArgs, approval.intent.arguments
+            )
+        except ToolRejected:
+            self._audit(scope, update, "capability_gap", "invalid_arguments", key)
+            return TaskReply(BAD_CONFIRMATION)
+        gap = validate_gap_id(candidate.capability_id, self.capabilities)
+        if isinstance(gap, str):
+            self._audit(scope, update, "capability_gap", gap, key)
+            return TaskReply(BAD_CONFIRMATION)
+        capability_id, label = gap
+        outcome = (
+            await self._gaps.record(scope, key, capability_id, label)
+            if self._gaps
+            else "unverified"
+        )
+        self._audit(scope, update, "capability_gap", outcome, key)
+        notice = {
+            "saved": "Recorded this capability gap.",
+            "duplicate": "An observation was already recorded for this request.",
+            "pending": "Submitted this capability for human review.",
+            "rejected": "This category was previously declined during review.",
+            "unverified": "Could not verify recording this capability gap.",
+        }[outcome]
+        return self._reply(f"{label} is unavailable. {notice}")
+
     async def propose(self, origin: Origin, text: str, update: int | str) -> TaskReply:
         scope = origin.scope
         if not self._allowed(scope, "interpret") or not self._valid_origin(origin):
@@ -400,6 +579,9 @@ class TaskManagement:
             r"(?i)^\s*(?:please\s+)?send\s+(?:an\s+)?email\b", text
         ):
             return TaskReply(SMTP_GUIDANCE)
+        semantic_eligible = (
+            selection is None and body is None and not text.strip().isdecimal()
+        )
         reference = status_reference(text) if self._outbound else None
         if reference is not None:
             proposal: FunctionProposal | GenerationFailure | None = FunctionProposal(
@@ -424,17 +606,24 @@ class TaskManagement:
                 selection.change.value, SelectArgs(selector=text).model_dump_json()
             )
         else:
+            if semantic_eligible:
+                blocker = configuration_blocker(text, self.capabilities)
+                if blocker is not None:
+                    return self._reply(blocker)
             if self._proposer is None:
+                self._audit(scope, update, "interpret", "proposer_unavailable", key)
                 return TaskReply(UNAVAILABLE)
+            definitions = self._tools.definitions()
             instructions = INSTRUCTIONS
+            if semantic_eligible:
+                instructions += semantic_instructions(self.capabilities)
+                definitions = (*definitions, INTENT_DEFINITION)
             if body is not None:
                 instructions = "Interpret one email send preamble. Use only send_email and copy its literal fields."
             request = GenerationRequest(instructions, (TextMessage("user", preamble),))
             try:
                 async with timeout(request.deadline_seconds):
-                    proposal = await self._proposer.propose(
-                        request, self._tools.definitions()
-                    )
+                    proposal = await self._proposer.propose(request, definitions)
             except TimeoutError:
                 proposal = GenerationFailure.TIMEOUT
         if proposal is None:
@@ -446,8 +635,15 @@ class TaskManagement:
         if body is not None and proposal.name != SEND:
             return TaskReply(SMTP_GUIDANCE)
         if self._arguments_protected(proposal.arguments):
-            self._audit(scope, update, "interpret", "invalid_arguments", key)
+            operation = (
+                "capability_intent" if proposal.name == INTERPRET else "interpret"
+            )
+            self._audit(scope, update, operation, "invalid_arguments", key)
             return TaskReply(GUIDANCE)
+        if proposal.name == INTERPRET:
+            if not semantic_eligible:
+                return TaskReply(GUIDANCE)
+            return await self._interpret_capability(origin, update, proposal.arguments)
         try:
             result = await self._tools.propose(
                 scope, proposal.name, proposal.arguments, text
@@ -538,6 +734,8 @@ class TaskManagement:
             return TaskReply(BAD_CONFIRMATION)
         key = approval.delivery_key
         self._audit(scope, update, "confirm", "accepted", key)
+        if approval.intent.operation == RECORD_CAPABILITY_GAP:
+            return await self._confirm_capability_gap(approval, update)
         if approval.intent.operation in REPLY_OPERATIONS:
             if self._replies is None:
                 return TaskReply(BAD_CONFIRMATION)

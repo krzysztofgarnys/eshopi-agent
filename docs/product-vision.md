@@ -61,6 +61,14 @@ identifier and omits secrets and unnecessary message content.
 
 ## Long-term capabilities
 
+The agent should autonomously discover unmet capabilities from clear requests across languages, group equivalent needs, and surface demand for human review. The operator decides which categories to accept, merge or reject. Implementing a capability and granting it permission remain separate human-governed changes.
+
+Feature 016 delivers discovery for English and Polish within a bounded safe
+vocabulary of actions, objects and qualifiers. The operator can review and
+aggregate demand for new combinations. Requests that cannot be represented
+safely receive clarification or fallback without a saved candidate.
+
+
 The virtual employee should build persistent operational memory from execution outcomes,
 approved workflow changes, and user feedback. Operators should be able to tell what ran,
 what outcome was observed, which behavior version applied, and whether the user corrected

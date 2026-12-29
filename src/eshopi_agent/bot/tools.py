@@ -7,6 +7,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ValidationError
 
+from eshopi_agent.bot.capabilities import Capability, tool_capability
 from eshopi_agent.shared.conversation_views import Scope as Scope
 from eshopi_agent.shared.text_generation import FunctionDefinition
 
@@ -75,7 +76,7 @@ def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
-def _validate(schema: type[BaseModel], arguments: str) -> BaseModel:
+def validate_arguments[T: BaseModel](schema: type[T], arguments: str) -> T:
     try:
         # Check for duplicate keys before validating using Pydantic's JSON semantics.
         json.loads(arguments, object_pairs_hook=_unique_pairs)
@@ -86,12 +87,31 @@ def _validate(schema: type[BaseModel], arguments: str) -> BaseModel:
 
 class ToolExecutor[Result]:
     def __init__(
-        self, tools: Iterable[Tool[Result]], authorize: Callable[[Scope, str], bool]
+        self,
+        tools: Iterable[Tool[Result]],
+        authorize: Callable[[Scope, str], bool],
+        *,
+        unavailable_capabilities: tuple[Capability, ...] = (),
     ) -> None:
         entries = tuple(tools)
         self._tools = {tool.name: tool for tool in entries}
         if len(entries) != len(self._tools):
             raise ValueError("Tool names must be unique")
+        self.capabilities = (
+            *(
+                tool_capability(
+                    tool.name,
+                    configured=True,
+                    approval_required=tool.prepare is not None,
+                )
+                for tool in entries
+            ),
+            *unavailable_capabilities,
+        )
+        if len({item.identifier for item in self.capabilities}) != len(
+            self.capabilities
+        ):
+            raise ValueError("Capability identifiers must be unique")
         self._authorize = authorize
 
     def definitions(self) -> tuple[FunctionDefinition, ...]:
@@ -114,7 +134,7 @@ class ToolExecutor[Result]:
         self, scope: Scope, name: str, arguments: str, text: str
     ) -> Prepared | Result:
         tool = self._allowed(scope, name)
-        args = _validate(tool.arguments, arguments)
+        args = validate_arguments(tool.arguments, arguments)
         if tool.check_source is not None:
             tool.check_source(args, text)
         if tool.prepare is None:
@@ -130,5 +150,5 @@ class ToolExecutor[Result]:
         tool = self._allowed(scope, approval.intent.operation)
         if tool.confirmed_arguments is None or not approval.delivery_key:
             raise ToolRejected(ToolError.INVALID)
-        args = _validate(tool.confirmed_arguments, approval.intent.arguments)
+        args = validate_arguments(tool.confirmed_arguments, approval.intent.arguments)
         return await tool.execute(scope, args, approval.delivery_key)

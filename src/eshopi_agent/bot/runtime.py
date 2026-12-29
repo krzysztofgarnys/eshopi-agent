@@ -27,6 +27,7 @@ from telegram.error import (
     TelegramError,
 )
 
+from eshopi_agent.bot.capabilities import REPORT_COMMANDS
 from eshopi_agent.bot.communication import (
     MessageKind,
     is_authorized,
@@ -48,6 +49,7 @@ from eshopi_agent.bot.tools import Scope
 from eshopi_agent.integrations.openai_text import OpenAITextGenerator
 from eshopi_agent.integrations.telegram_delivery import telegram_poster
 from eshopi_agent.integrations.telegram_identity import telegram_identity
+from eshopi_agent.persistence.conversation.capability_gaps import PostgresCapabilityGaps
 from eshopi_agent.persistence.conversation.context import PostgresConversationContext
 from eshopi_agent.persistence.conversation.result_notifications import (
     PostgresResultNotifications,
@@ -179,9 +181,9 @@ async def _task_reply(
     raw_text: str,
     correlation_id: int | str,
 ) -> TaskReply:
+    command = raw_text.strip()
     if (
-        mode.service is None
-        or message.forward_origin is not None
+        message.forward_origin is not None
         or type(message.message_id) is not int
         or not 0 < message.message_id <= 2**63 - 1
         or not isinstance(message.date, datetime)
@@ -190,7 +192,17 @@ async def _task_reply(
         _update_log(correlation_id, actor, "tasks", "unavailable")
         return TaskReply(UNAVAILABLE)
     scope = Scope(actor, message.chat.id, mode.bot_id)
-    if raw_text.strip() == "/confirm":
+    if mode.service is None:
+        if command == "/skills":
+            return TaskReply("The capability catalog is unavailable right now.")
+        if command == "/gaps":
+            return TaskReply("Capability gaps are unavailable right now.")
+        return TaskReply(UNAVAILABLE)
+    if command in REPORT_COMMANDS:
+        if message.date.timestamp() <= 0:
+            return TaskReply(UNAVAILABLE)
+        return await mode.service.capability_report(scope, command)
+    if command == "/confirm":
         return await mode.service.confirm(
             scope, _preview_reply(message, scope), correlation_id
         )
@@ -362,7 +374,7 @@ async def handle_update(
         return
     text = raw_text.strip()
     supported_command = text == "/start" or (
-        task_mode is not None and text == "/confirm"
+        task_mode is not None and (text == "/confirm" or text in REPORT_COMMANDS)
     )
     if not text or (text.startswith("/") and not supported_command):
         _update_log(correlation_id, sender_id, "reply", "ignored")
@@ -375,7 +387,9 @@ async def handle_update(
     if kind == "text" and task_mode is not None:
         assert sender_id is not None
         # aktualizacja kontekstu rozmowy
-        if await _contextual_text(bot, update, task_mode, message, sender_id, raw_text):
+        if text not in REPORT_COMMANDS and await _contextual_text(
+            bot, update, task_mode, message, sender_id, raw_text
+        ):
             return
         task_result = await _task_reply(
             task_mode, message, sender_id, raw_text, correlation_id
@@ -521,6 +535,7 @@ async def run(settings: BotSettings) -> int:
                             flow = ConversationalReplies(
                                 context, requests, outbound, protected
                             )
+                    gaps = await stack.enter_async_context(PostgresCapabilityGaps(url))
                     task_mode = TaskMode(
                         bot.id,
                         TaskManagement(
@@ -532,6 +547,8 @@ async def run(settings: BotSettings) -> int:
                             classification_enabled=settings.classification_enabled,
                             outbound=outbound,
                             replies=replies,
+                            gaps=gaps,
+                            conversational_replies_enabled=flow is not None,
                         ),
                         flow,
                     )

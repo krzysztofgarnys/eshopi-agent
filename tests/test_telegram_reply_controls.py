@@ -127,7 +127,14 @@ def test_poller_finishes_revise_callback_before_fast_followup(
 
 
 @pytest.mark.parametrize(
-    "text", ["/confirm", "Send reply draft otherwise", "Discard this draft"]
+    "text",
+    [
+        "/confirm",
+        "/skills",
+        "/gaps",
+        "Send reply draft otherwise",
+        "Discard this draft",
+    ],
 )
 def test_feedback_prompt_reply_is_consumed_before_command_routing(text: str) -> None:
     async def scenario() -> None:
@@ -162,5 +169,6 @@ def test_feedback_prompt_reply_is_consumed_before_command_routing(text: str) -> 
         flow.text.assert_not_called()
         service.confirm.assert_not_called()
         service.propose.assert_not_called()
+        service.capability_report.assert_not_called()
 
     asyncio.run(scenario())

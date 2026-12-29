@@ -31,6 +31,16 @@ OUTBOUND_HEADER_PL = "Proponowany e-mail. Odpowiedz bezpośrednio poleceniem /co
 OUTBOUND_META = "\nApproval details\n"
 SEND_REPLY = "send_email_reply"
 CONTEXT_DISCARD = "discard_contextual_email_reply"
+RECORD_CAPABILITY_GAP = "record_capability_gap"
+GAP_HEADER = (
+    "Record this capability gap only if it matches your request. "
+    "Reply directly with /confirm within five minutes. This records demand only."
+)
+GAP_HEADER_PL = (
+    "Zapisz ten brak funkcji tylko wtedy, gdy odpowiada Twojej prośbie. "
+    "Odpowiedz bezpośrednio poleceniem /confirm w ciągu pięciu minut. "
+    "To zapisze tylko zapotrzebowanie."
+)
 type TrustedID = Annotated[int, Field(gt=0, le=2**63 - 1)]
 
 
@@ -88,6 +98,8 @@ def _render_outbound(body: PreviewBody) -> str:
 
 
 def _plain_header(body: PreviewBody) -> str:
+    if body.operation == RECORD_CAPABILITY_GAP:
+        return GAP_HEADER_PL if body.arguments.get("locale") == "pl" else GAP_HEADER
     if body.operation == CONTEXT_DISCARD and body.arguments.get("locale") == "pl":
         return PREVIEW_HEADER_PL
     return PREVIEW_HEADER
@@ -142,7 +154,7 @@ class Confirmation:
             if not hmac.compare_digest(self._tag(signed), tag):
                 return None
             header, _, plain = signed.partition("\n")
-            if header in {PREVIEW_HEADER, PREVIEW_HEADER_PL}:
+            if header in {PREVIEW_HEADER, PREVIEW_HEADER_PL, GAP_HEADER, GAP_HEADER_PL}:
                 body = PreviewBody.model_validate_json(plain)
                 if body.operation in {SEND, SEND_REPLY} or header != _plain_header(
                     body
