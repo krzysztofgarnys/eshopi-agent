@@ -11,7 +11,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
-from eshopi_agent.bot.smtp_email_tools import OutboundQueue, smtp_tools
+from eshopi_agent.bot.capabilities import Capability, tool_capability
+from eshopi_agent.bot.smtp_email_tools import SEND, STATUS, OutboundQueue, smtp_tools
 from eshopi_agent.bot.tools import (
     Intent,
     Prepared,
@@ -509,10 +510,12 @@ def registry(
             partial(_list, store),
         ),
     ]
+    unavailable: list[Capability] = []
+    inventory_name = "list_email_accounts"
     if isinstance(store, EmailAccountInventory):
         entries.append(
             Tool(
-                "list_email_accounts",
+                inventory_name,
                 "List all registered email accounts, including disabled accounts and those without monitors. "
                 "Use for requests such as 'List email accounts' or 'Pokaż konta e-mail'. "
                 "Takes no arguments and requires no confirmation. Never request credentials.",
@@ -520,10 +523,15 @@ def registry(
                 partial(_list_email_accounts, store),
             )
         )
+    else:
+        unavailable.append(
+            tool_capability(inventory_name, configured=False, approval_required=False)
+        )
+    monitor_name = "create_email_monitor"
     if isinstance(store, EmailAccountLookup):
         entries.append(
             Tool(
-                "create_email_monitor",
+                monitor_name,
                 "Propose read-only INBOX monitoring for an exact previously provisioned account alias. "
                 "Never ask for login details. Use null for missing or inapplicable arguments. "
                 + INTERVAL_INSTRUCTIONS
@@ -534,20 +542,29 @@ def registry(
                 partial(_prepare_email, store),
             )
         )
-    if isinstance(store, EmailClassificationControl):
-        for enabled, verb in ((True, "enable"), (False, "disable")):
-            if enabled and not classification_enabled:
-                continue
-            entries.append(
-                Tool(
-                    f"{verb}_email_classification",
-                    f"Propose an explicit '{verb} AI classification for <alias>' request. Pass the exact alias as selector.",
-                    SelectArgs,
-                    partial(_set_classification, store, enabled),
-                    ClassificationArgs,
-                    partial(_prepare_classification, store, enabled),
-                )
+    else:
+        unavailable.append(
+            tool_capability(monitor_name, configured=False, approval_required=True)
+        )
+    for enabled, verb in ((True, "enable"), (False, "disable")):
+        name = f"{verb}_email_classification"
+        if not isinstance(store, EmailClassificationControl) or (
+            enabled and not classification_enabled
+        ):
+            unavailable.append(
+                tool_capability(name, configured=False, approval_required=True)
             )
+            continue
+        entries.append(
+            Tool(
+                name,
+                f"Propose an explicit '{verb} AI classification for <alias>' request. Pass the exact alias as selector.",
+                SelectArgs,
+                partial(_set_classification, store, enabled),
+                ClassificationArgs,
+                partial(_prepare_classification, store, enabled),
+            )
+        )
     for change in Change:
         entries.append(
             Tool(
@@ -562,4 +579,11 @@ def registry(
         )
     if outbound is not None:
         entries.extend(smtp_tools(outbound))
-    return ToolExecutor(entries, authorize)
+    else:
+        unavailable.extend(
+            (
+                tool_capability(SEND, configured=False, approval_required=True),
+                tool_capability(STATUS, configured=False, approval_required=False),
+            )
+        )
+    return ToolExecutor(entries, authorize, unavailable_capabilities=tuple(unavailable))

@@ -218,6 +218,53 @@ The Bot renders and sends through Telegram. The send runs after dispatch intent
 commits. A final transaction checks the claim token, records the outcome, and
 binds a verified Telegram message to its saved view.
 
+### Skills and capability gaps
+
+The [implemented skills registry](../src/eshopi_agent/bot/capabilities.py)
+projects existing tool registrations and reply command declarations into one
+catalog. It includes disabled and unconfigured actions and identifies applicable
+approval requirements. Only executable tools are offered for operational dispatch.
+
+After trusted private-chat ingress and higher-priority routing, eligible English
+and Polish requests share the existing LLM function-selection call. The model
+sees the complete in-process catalog and bounded vocabulary. Interpretation
+does not read category hints from PostgreSQL. Existing workflows own
+authorization, configuration checks and execution.
+
+The model may suggest a missing capability. Application code validates the
+proposal contract, registry conflicts and canonical ID, then presents a signed,
+five-minute preview. The operator replies directly with `/confirm` only if the
+category matches the request. Confirmation reuses the authenticated actor,
+chat, bot and original delivery from the preview, revalidates the category and
+records demand without another model call. A preview or confirmation authorizes
+no business action. Logs use fixed outcomes without raw requests or model
+arguments. The model can misunderstand a message and show a misleading preview.
+Discard it by leaving it unconfirmed.
+
+[Migration 0015](../alembic/versions/0015_semantic_gap_categories.py) preserves
+0014 history and adds the scoped candidate reference and review table.
+
+| Table | Responsibility |
+| --- | --- |
+| `capability_gap_observations` | Holds validated capability identifiers and labels, PostgreSQL timestamps and one digest per original delivery in its actor/chat/bot scope. Original reviewed rows have no candidate reference. |
+| `capability_gap_categories` | Holds scoped candidate identities, pending/approved/rejected state, canonical review target and reviewer/time. A merge maps a pending source to an approved target without rewriting observations or introducing a separate state. |
+
+The [gap store](../src/eshopi_agent/persistence/conversation/capability_gaps.py)
+owns the short capture transaction. Candidate creation and the observation write
+commit together, and replay leaves counts unchanged. Provider calls occur outside
+this transaction. The deployment owner uses `python -m eshopi_agent.review_capabilities`
+with explicit actor, chat and bot arguments to `list`, `approve`, `reject`
+or `merge SOURCE TARGET`. Review uses a separate privileged transaction and
+locks the source category. The Bot role can read categories and insert their
+identity columns. Review decisions grant no execution authority.
+
+`/skills` renders the registry and `/gaps` aggregates scoped reviewed
+counts through canonical mappings. Both commands make zero LLM calls. New
+categories are composed from bounded generic actions, objects and qualifiers.
+A concept outside that vocabulary receives safe fallback without a write.
+The [operator guide](../specs/016-skills-registry-capability-gaps/quickstart.md)
+documents commands, read-only SQL and verification.
+
 ### Bot-side email reply requests and outbound queue
 
 The [reply store](../src/eshopi_agent/persistence/email/reply_store.py) owns the

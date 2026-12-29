@@ -8,7 +8,9 @@
 
 **Alternatives considered** - A database registry or separate global list would create another source of truth. Registering disabled actions with the executor would change what the model can propose. Both are unnecessary.
 
-## Require affirmative evidence for a gap
+## Original decision on affirmative evidence
+
+The approved semantic extension supersedes this baseline decision. See the [implementation plan](plan.md#implemented-semantic-extension) for the function-calling, safe discovery and review boundaries.
 
 **Decision** - Detect gaps only for clear operational requests that match a small human-reviewed vocabulary of unsupported actions. Match complete, unambiguous forms or reviewed aliases, such as a request to enable automatic email replies. Treat drafting, confirming a send, the supported workflow with blocked prerequisites, mixed requests and hypothetical questions as separate cases. Validate the candidate against the implemented capability projection before treating it as missing.
 

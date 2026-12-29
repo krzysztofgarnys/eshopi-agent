@@ -859,3 +859,16 @@ def test_llm_rechecks_same_chat_after_generation(
     )
     provider.generate.assert_awaited_once()
     bot.send_message.assert_not_awaited()
+
+
+def test_start_keeps_precedence_when_capability_reports_are_enabled() -> None:
+    bot = MagicMock(spec=Bot)
+    service = MagicMock(spec=TaskManagement)
+    mode = telegram_bot.TaskMode(123, cast(TaskManagement, service))
+    asyncio.run(
+        telegram_bot.handle_update(bot, update(1, "/start"), ACTOR, task_mode=mode)
+    )
+    assert bot.send_message.call_args.kwargs["text"] == "eshopi-agent is ready."
+    service.capability_report.assert_not_called()
+    service.propose.assert_not_called()
+    service.confirm.assert_not_called()

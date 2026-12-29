@@ -141,4 +141,21 @@ DO $$ BEGIN
     END IF;
 END $$;
 
+DO $$ BEGIN
+    IF to_regclass('public.capability_gap_observations') IS NOT NULL THEN
+        REVOKE ALL ON public.capability_gap_observations
+            FROM PUBLIC, eshopi_bot, eshopi_worker, eshopi_credential_operator, eshopi_account_lock;
+        GRANT SELECT, INSERT ON public.capability_gap_observations TO eshopi_bot;
+    END IF;
+END $$;
+
+DO $$ BEGIN
+    IF to_regclass('public.capability_gap_categories') IS NOT NULL THEN
+        REVOKE ALL ON public.capability_gap_categories
+            FROM PUBLIC, eshopi_bot, eshopi_worker, eshopi_credential_operator, eshopi_account_lock;
+        GRANT SELECT, INSERT (actor_id, chat_id, bot_id, capability_id)
+            ON public.capability_gap_categories TO eshopi_bot;
+    END IF;
+END $$;
+
 COMMIT;

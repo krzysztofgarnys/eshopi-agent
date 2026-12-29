@@ -21,10 +21,10 @@ Both commands are read-only and run without an LLM call, including when a provid
 | Supported with prerequisites met | The existing command or tool workflow handles the request. |
 | Supported but denied, approval required, misconfigured, or missing a target | Use the existing denial, approval, configuration or clarification path. No gap is recorded. |
 | A matched workflow fails or has an uncertain result | Preserve its existing failure and recovery behavior. No gap is recorded. |
-| Conclusive missing capability with a validated ID and description | State that the capability is missing. Confirm recording only after the save succeeds. Replay remains one observation. |
+| Conclusive missing capability with a validated ID and description | Show the validated category in a signed five-minute preview. The authorized operator replies directly with `/confirm` if it matches. Confirm recording only after the save succeeds. Replay remains one observation. |
 | Ambiguous, unsafe or inconclusive match | Use the existing safe fallback or ask for clarification. No gap is recorded. |
 | Persistence unavailable or commit unverified | Explain the missing capability when independently established and that recording could not be verified. |
 
-Previously unknown capability categories cannot be recorded as named gaps in the MVP. If an approved gap ID cannot be safely identified, use clarification or the existing fallback and create no observation.
+Eligible English and Polish requests share the existing function-selection call. A new category is pending owner review only after its first observation is confirmed. Proposal and confirmation authorize no external action. A preview is discarded if ignored and cannot be confirmed after expiry or Bot restart. The Telegram acknowledgment distinguishes pending, reviewed, replayed and unverified capture. `/gaps` includes only reviewed counts. The deployment owner approves, merges or rejects categories outside Telegram. A concept outside the temporary safe vocabulary receives fallback without capture.
 
 Example group: `Automatic email replies — 2` means two distinct authorized requests resolved to `email.auto_reply`. It does not expose either message.

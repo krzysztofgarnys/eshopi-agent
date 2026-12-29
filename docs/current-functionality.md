@@ -1,6 +1,6 @@
-# Current functionality after Feature 008
+# Current functionality
 
-This inventory describes `main` at merge commit `bc7905d`, including the Windows launch scripts merged with Feature 008. Runtime behavior comes from the source and schema. Acceptance evidence comes from the tests and the feature verification records. The [product vision](product-vision.md) and [architecture](architecture.md) also describe future capabilities.
+This inventory includes Feature 016 capability reporting and gap recording. Runtime behavior comes from the source and schema. Acceptance evidence comes from the tests and the feature verification records. The [product vision](product-vision.md) and [architecture](architecture.md) also describe future capabilities.
 
 | Status | Meaning |
 |---|---|
@@ -14,14 +14,15 @@ This inventory describes `main` at merge commit `bc7905d`, including the Windows
 | Capability | Status | Current behavior |
 |---|---|---|
 | Development and QA | Implemented | Pinned Python and uv, locked dependencies, Ruff, strict mypy, Pytest, separate PostgreSQL tests, and a GitHub Actions Quality workflow. The repository also includes Spec Kit and prepare, implement, and finalize Codex skills with human approval gates. [README](../README.md) · [Quality workflow](../.github/workflows/quality.yml) |
-| Telegram communication | Implemented | Long polling for one configured numeric user ID in private chat. `/start` reports readiness. Ordinary text receives a fixed acknowledgment by default. Other slash commands and non-text updates are ignored, except for task-mode `/confirm`. [Bot runtime](../src/eshopi_agent/bot/runtime.py) · [Reply policy](../src/eshopi_agent/bot/communication.py) |
+| Telegram communication | Implemented | Long polling for one configured numeric user ID in private chat. `/start` reports readiness. Ordinary text receives a fixed acknowledgment by default. Other slash commands and non-text updates are ignored, except for task-mode `/confirm`, `/skills` and `/gaps`. [Bot runtime](../src/eshopi_agent/bot/runtime.py) · [Reply policy](../src/eshopi_agent/bot/communication.py) |
 | Conversational AI | Implemented, opt-in | OpenAI Responses API replies with a configurable system prompt and up to six delivered exchanges in memory. Input, prompt and reply text are capped at 2,000 characters. Generation failures use a fixed fallback. Restart clears the context. Task mode routes ordinary text to single-message task interpretation. [Conversation](../src/eshopi_agent/bot/conversation.py) · [README](../README.md#enable-openai-replies) |
 | Recurring task management | Implemented, opt-in | Create reminders and monitors, list saved tasks, pause, resume, and delete. The bot shows the saved schedule, delivery authorization and available hold information. It asks for missing details or a unique target and reports mutation success after the database operation. [Tools](../src/eshopi_agent/bot/task_tools.py) · [Task management](../src/eshopi_agent/bot/task_management.py) |
 | Scheduled reminders | Implemented | A separate worker sends saved reminder text through Telegram under a confirmed recurring grant. It runs with polling stopped and uses no LLM for reminders. [Worker runtime](../src/eshopi_agent/worker/runtime.py) · [Reminder contract](../specs/005-scheduler-background-worker/contracts/scheduled-reminders.md) |
 | Email monitoring | Implemented | Provision several named IMAP accounts, keep per-monitor mailbox progress, and receive count-only notices for new INBOX arrivals. Account and monitor controls are independently scoped. [Email integration](../specs/006-email-integration/spec.md) · [IMAP adapter](../src/eshopi_agent/worker/email_imap.py) |
 | Secure mailbox credentials | Implemented | Operator CLI, separate database roles, Fernet-encrypted passwords, encrypted-password replacement, account enable/disable, and a legacy cutover path. Recovery requires the original external key. [Credential quickstart](../specs/007-secure-credential-store/quickstart.md) |
 | AI email triage | Implemented, opt-in; live verification pending | Separately authorize a monitor to classify new email and include short summaries in Telegram. PostgreSQL retains results and time-limited summary text. [Classification contract](../specs/008-ai-email-classification/contracts/classification.md) · [Verification record](../specs/008-ai-email-classification/quickstart.md#verification-record) |
-| Operational review and extensibility | Partially implemented | Telegram lists saved status and supports recovery through confirmed resume. Authorized operators inspect durable execution history in PostgreSQL and can run on-demand prompt improvement. There are in-process tool and handler registries. A general history UI and reusable runtime skill registry are future work. [Architecture](architecture.md) · [Worker runtime](../src/eshopi_agent/worker/runtime.py) |
+| Operational review and extensibility | Partially implemented | Telegram lists saved status and supports recovery through confirmed resume. Authorized operators inspect durable execution history in PostgreSQL and can run on-demand prompt improvement. There are in-process tool and handler registries. A general history UI and runtime registry administration are future work. [Architecture](architecture.md) · [Worker runtime](../src/eshopi_agent/worker/runtime.py) |
+| Skills and capability gaps | Implemented | In the authorized private chat, `/skills` shows implemented actions and their prerequisites. `/gaps` groups recorded gaps by capability and shows exact counts. Both commands make zero LLM calls. English and Polish requests can propose gaps from safe generic terms. An observation requires a direct reply with `/confirm` to the signed preview. Newly discovered categories appear after deployment-owner review. [Feature 016 contract](../specs/016-skills-registry-capability-gaps/contracts/telegram-capabilities.md) |
 | Wider virtual employee capabilities | Planned | Authorized automatic replies, Allegro and other business integrations, multi-user access, and an administration dashboard. Broader operational memory, automatic prompt improvement, and versioned rules and workflows are also future capabilities. [Product vision](product-vision.md) |
 
 ## Telegram capabilities
@@ -31,6 +32,8 @@ Send these examples from the configured private account. The natural-language ex
 | Example | Expected result |
 |---|---|
 | `/start` | `eshopi-agent is ready.` |
+| `/skills` in task mode | Read the code-defined catalog, including known blockers and approval requirements. |
+| `/gaps` in task mode | Read the current actor, chat and bot's recorded capability gaps and counts. An empty history and an unavailable read have separate replies. |
 | `Hello` with task mode off | Fixed acknowledgment or an OpenAI reply, depending on conversation configuration. |
 | `Create a reminder named Stock check with text Count red mugs every 2 hours` | Preview an interval reminder. |
 | `Create a reminder named Closing with text Close the shop daily at 17:00 Europe/Warsaw` | Preview a daily reminder in the specified zone. |

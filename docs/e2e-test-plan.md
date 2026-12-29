@@ -158,7 +158,7 @@ SELECT (SELECT count(*) FROM tasks) AS tasks,
 \q
 ```
 
-Expect `eshopi_e2e`, `eshopi_e2e_admin`, `0013_prompt_improvement`, 32 public tables including `alembic_version`, and the security-definer function owned by `eshopi_account_lock`. Only `bot_alias`, `bot_host`, `bot_port`, `worker_classification`, and `operator_updates_password` are true in the privilege query. All three initial counts are zero. [Schema mappings](database-operation-inventory.md#orm-mappings-and-metadata)
+Expect `eshopi_e2e`, `eshopi_e2e_admin`, `0015_semantic_gap_categories`, both `capability_gap_observations` and `capability_gap_categories` in the public table list, and the security-definer function owned by `eshopi_account_lock`. Only `bot_alias`, `bot_host`, `bot_port`, `worker_classification`, and `operator_updates_password` are true in the privilege query. All three initial counts are zero. [Schema mappings](database-operation-inventory.md#orm-mappings-and-metadata)
 
 ## 3. Provision two accounts and check isolation
 
@@ -834,3 +834,36 @@ UIDVALIDITY reset, draft-feedback replay or stale-view attempts, shared SMTP
 password replacement, notification failure recovery, and explicit prompt
 activation or restore. Their manual status is **NOT RUN**. Use the original
 setup sections and the linked breakpoint inventory for these checks.
+
+## Feature 016 semantic capability gaps
+
+Use the [Feature 016 walkthrough](../specs/016-skills-registry-capability-gaps/quickstart.md#semantic-extension-walkthrough)
+for operator commands, SQL and debugging. Apply `0015_semantic_gap_categories`
+over 0014 in an isolated E2E database. Confirm that existing observations
+survive. Use the authorized private Telegram chat and inspect `/skills`
+and `/gaps`. With separate owner credentials, use
+`python -m eshopi_agent.review_capabilities --actor ACTOR --chat CHAT --bot BOT`
+with `list`, `approve CATEGORY`, `reject CATEGORY` or
+`merge SOURCE TARGET`. Compare the table-level counts with the reviewed
+report and recheck after restart.
+
+| Evidence | Status |
+| --- | --- |
+| Initial run, 2026-12-29 | Migration, review, merge, aggregate counts and restart verified. SQL showed 10 observations. Bilingual recognition was PARTIAL. The Polish retrieval phrase failed and the hypothetical received an unavailable reply. |
+| Targeted correction rerun, 2026-12-29 | PASS. Polish retrieval increased Import orders from 4 to 5. The hypothetical clarified, Polish task and email-account listing succeeded, and negated and ambiguous requests added nothing. SQL showed 11 observations. |
+| Full fresh-scope phrasing matrix, outbound contrast, manual replay, provider-call counting, model-disabled operation and unauthorized scopes | NOT RUN in the live rerun. |
+| December 29 correction automated QA | 379 default tests and 77 PostgreSQL integration tests passed. Ruff and mypy passed. |
+
+The [dated verification record](../specs/016-skills-registry-capability-gaps/quickstart.md#manual-semantic-e2e-on-2026-12-29)
+preserves both runs. The successful rerun verifies the observed outcomes without
+establishing the original live failure paths. See the [pre-merge follow-up](../specs/016-skills-registry-capability-gaps/quickstart.md#earlier-pre-merge-review-follow-up-historical) for the later automated regressions. Its live rerun remains NOT RUN.
+
+### Confirmed capture follow-up
+
+For the current implementation, follow the [fresh-scope merge check](../specs/016-skills-registry-capability-gaps/quickstart.md#confirmed-gap-capture-merge-check).
+A valid preview requires a direct signed `/confirm` reply before any count
+increases. The [December 29 post-implementation session](../specs/016-skills-registry-capability-gaps/quickstart.md#confirmed-gap-capture-e2e-on-2026-12-29)
+verified the signed-confirmation flow using an existing ledger. The final total
+of 15 includes one observation written by the old running Bot before restart.
+The separate fresh-scope smoke test remains NOT RUN. The project owner
+[waived it for this merge candidate](../specs/016-skills-registry-capability-gaps/quickstart.md#human-approval-and-waiver).

@@ -2,9 +2,28 @@
 
 **Branch**: `016-skills-registry-capability-gaps` | **Date**: 2026-12-28 | **Spec**: [spec.md](spec.md)
 
-**Review status**: The specification and implementation plan are approved. Task breakdown is pending human review.
+**Review status**: Implemented and verified locally. Final GO after project-owner approval and the [explicit fresh-scope waiver](quickstart.md#human-approval-and-waiver). Required CI must pass before merge.
 
-## Summary
+## Semantic extension design before the confirmation follow-up
+
+This section records the earlier design. The confirmation follow-up below supersedes its capture and hint lookup paths. The original plan below records the exact-phrase baseline. The [data model](data-model.md) and [Telegram contract](contracts/telegram-capabilities.md) cover the extension.
+
+1. **Keep the ingress gates.** Preserve trusted private origin, authorization, protected-input checks, contextual routing, selections, SMTP body isolation and confirmation precedence in Bot runtime and `TaskManagement.propose`. Recheck scope and original delivery TTL before capture, including after a provider call. Replace the exact gap aliases. Preserve existing explicit workflow routing. Reports branch before interpretation.
+2. **Interpret once.** Add a non-executable interpretation function alongside the existing executable definitions in the eligible operational-text call to `FunctionProposer.propose`. Supply compact trusted descriptions of implemented outcomes (including disabled workflows), reviewed gaps and bounded scoped pending candidates. Reuse the current provider adapter, single-proposal contract and deadline. Avoid separate translation, embedding, judge or retry calls. Omit the interpretation function on ineligible routes.
+3. **Validate before dispatch.** Parse a strict schema with an implemented, missing or ambiguous disposition. A missing proposal for either a known or new category requires source evidence for one actionable request and valid canonical metadata. Resolve these against trusted capability descriptions and coverage rules, including literal-only workflows. A plausible implemented match with an unresolved target requires existing guidance or clarification. Use local configuration, policy and actual workflow outcomes to determine blockers and failures. Missing, malformed, contradictory or multiple proposals take the existing fallback. Consume interpretation metadata before the executable tool registry. Existing operational proposals continue through existing validation.
+4. **Canonicalize safe metadata.** For known IDs use the trusted label. For discovery, compose previously unseen categories from reviewed generic action, object and qualifier terms. Map multilingual equivalents to canonical terms while retaining material qualifiers. Derive a dotted ID and plain English label locally. Accept proposed IDs and descriptions only if they match that pair after bounded case and whitespace normalization. Reject collisions with a different meaning, unknown terms, sensitive literals, control characters, markup, extra fields and oversized inputs without truncation. Enforce the existing PostgreSQL ID grammar and limits of 64 characters for IDs and 120 for labels at the repository boundary. Unrepresentable concepts fall back safely.
+5. **Keep one ledger and transaction owner.** Extend `PostgresCapabilityGaps.record` in the conversation persistence module. Preserve scope, digest primary key, insert-on-conflict, database time and saved/duplicate/unverified outcomes. Migration `0015_semantic_gap_categories` adds storage with scoped candidate identities unique by normalized outcome and an optional scoped candidate reference on observations. Existing 0014 rows remain reviewed and keep their original keys and labels. Resolve or insert a candidate and append its observation in the same dedicated transaction. On replay roll back any candidate created for that duplicate delivery. Use unique constraints and a consistent lock order for concurrent inserts. Keep all provider work outside this transaction.
+6. **Review and resolve duplicates.** The deployment-owner module `eshopi_agent.review_capabilities` provides commands to list scoped candidates and counts, approve a canonical ID and label, map a candidate to an equivalent reviewed target or reject it. A matching outcome should reuse an existing identity. A similar ID alone cannot merge distinct outcomes. Review resolves provisional duplicates missed during inference. In a separate privileged transaction verify that the scoped merge target is a final approved identity, lock and recheck the source candidate, then record the decision, reviewer and database time. Final targets are immutable and require no write lock. Repeated identical decisions are idempotent and conflicting decisions fail. Rejected identities remain suppressed. Grant the Bot only necessary reads and inserts. Restrict decision writes to the owner and preserve Worker and credential-role boundaries.
+7. **Report from reviewed mappings.** In one scoped read, resolve legacy reviewed rows directly and candidate rows through approved mappings. Group by final ID, count each delivery once and use reviewed labels. Preserve current ordering, message bounds and empty versus unavailable responses. A merge changes grouping without rewriting history or replay keys. The skills catalog stays independent of storage and category review.
+8. **Verify after approval.** Run the [scenario matrix](semantic-test-scenarios.md), routing regressions, populated 0014 migration checks, role probes and locked QA. Update the schema inventory, grants, contract and operator guide alongside implementation. Compare developer-marked comments and logical locations against the starting tree.
+
+### Approved decisions
+
+Use a deployment-owner review command, withhold pending demand from `/gaps`, and apply a temporary safe vocabulary boundary for discovery. The latter allows new combinations immediately. Entirely new concepts require reviewed generic terms before capture. Broader discovery or another reviewer would require a revised design.
+
+## Original implementation plan (historical)
+
+### Summary
 
 Show the authorized Telegram operator which tasks the application already supports and which unsupported requests have been recorded. Keep the skill registry code-defined and human-maintained. Derive implemented capabilities from existing declarations wherever possible. Use an explicit, conservative match to safe normalized gap identifiers. Store individual observations and report the count per capability without loosening current routing, authorization, or transaction rules.
 
@@ -62,3 +81,24 @@ Post-design review found no exception. The [data model](data-model.md) defines t
 5. **Verify compatibility.** Compare existing tool definitions, routing precedence, authorization checks and transactions with their current tests. Inspect any diff to files containing `# ##` comments and confirm that the original wording, placement in the logical flow, and associations are preserved. No Worker or provider communication change is expected.
 
 See the [quickstart](quickstart.md) for the acceptance matrix and commands. The approved report commands run in the existing task mode without LLM calls.
+
+## Implemented validation correction
+
+Keep semantic interpretation in the existing proposer call. Explain inbound source versus outbound destination in the prompt. Remove direction-neutral words from competing-action evidence and keep literal span, registry, vocabulary and qualifier checks. Audit fixed rejection categories. Preserve distinct clarification and provider-failure paths for hypothetical requests.
+
+## Previous pre-merge review follow-up (historical)
+
+Require a conservative affirmative request form grounded in the reviewed action vocabulary before recording a gap. Check complete-request action contradictions independently of the proposed evidence. Keep the existing single proposer call. Give the optional category-hint read a separate 150 ms deadline and proceed without hints on timeout.
+
+## Confirmed gap capture
+
+The existing function selector interprets the full EN/PL message using the
+catalog and safe vocabulary. A strict proposal identifies an implemented
+reference, one affirmative missing capability, or an ambiguous request.
+Application code checks field combinations, registry conflicts and canonical
+metadata. Phrase-specific request validation and the PostgreSQL hint read
+are removed. A missing proposal can only prepare a signed, five-minute
+`record_capability_gap` preview. A direct authenticated `/confirm` revalidates
+the ID before observation capture using the original delivery identity. The
+operation is internal and has no executable tool registration. Owner category
+review, the database schema and the existing reports are unchanged.

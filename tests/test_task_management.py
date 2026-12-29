@@ -11,6 +11,7 @@ import pytest
 from eshopi_agent.bot.task_confirmation import PREVIEW_MARKER, Origin, PreviewReply
 from eshopi_agent.bot.task_management import BAD_CONFIRMATION, TaskManagement
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.persistence.conversation.capability_gaps import PostgresCapabilityGaps
 from eshopi_agent.shared.tasks import (
     Change,
     Definition,
@@ -22,7 +23,11 @@ from eshopi_agent.shared.tasks import (
     Task,
     TaskStore,
 )
-from eshopi_agent.shared.text_generation import FunctionProposal, FunctionProposer
+from eshopi_agent.shared.text_generation import (
+    FunctionProposal,
+    FunctionProposer,
+    GenerationFailure,
+)
 
 SCOPE = Scope(42, 42, 99)
 ORIGIN = Origin(SCOPE, "telegram:99:42:15", 100)
@@ -41,6 +46,7 @@ CREATION = {
 
 def service(
     clock: Callable[[], float] = lambda: 120,
+    gaps: PostgresCapabilityGaps | None = None,
 ) -> tuple[TaskManagement, AsyncMock, AsyncMock]:
     provider = AsyncMock(spec=FunctionProposer)
     store = AsyncMock(spec=TaskStore)
@@ -53,6 +59,7 @@ def service(
         cast(TaskStore, store),
         (SECRET,),
         clock=clock,
+        gaps=gaps,
     )
     return app, provider, store
 
@@ -242,5 +249,54 @@ def test_denial_secrets_invalid_arguments_and_read_only_list() -> None:
         store.create.assert_not_awaited()
         store.change.assert_not_awaited()
         store.has_receipt.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+def test_existing_workflows_and_inconclusive_requests_bypass_gap_storage() -> None:
+    gaps = AsyncMock(spec=PostgresCapabilityGaps)
+    app, provider, store = service(gaps=cast(PostgresCapabilityGaps, gaps))
+
+    async def scenario() -> None:
+        store.list.return_value = ()
+        provider.propose.return_value = FunctionProposal("list_tasks", "{}")
+        assert "No reminders" in (await app.propose(ORIGIN, "List tasks", 1)).text
+        provider.propose.return_value = FunctionProposal(
+            "create_task", json.dumps(CREATION)
+        )
+        assert (
+            PREVIEW_MARKER in (await app.propose(ORIGIN, "Create a reminder", 2)).text
+        )
+        provider.propose.return_value = FunctionProposal(
+            "pause_task", '{"selector":"Missing"}'
+        )
+        store.resolve.return_value = Outcome(OutcomeKind.MISSING)
+        assert (
+            PREVIEW_MARKER not in (await app.propose(ORIGIN, "Pause Missing", 3)).text
+        )
+        for proposal in (
+            None,
+            FunctionProposal("unknown", "{}"),
+            GenerationFailure.TIMEOUT,
+        ):
+            provider.propose.return_value = proposal
+            assert (
+                PREVIEW_MARKER
+                not in (await app.propose(ORIGIN, "An unclear request", 4)).text
+            )
+        assert (
+            "configuration"
+            in (
+                await app.propose(
+                    ORIGIN, "Please enable AI classification for shop.", 5
+                )
+            ).text
+        )
+        denied = Origin(Scope(99, 42, 99), ORIGIN.delivery_key, ORIGIN.received_at)
+        assert PREVIEW_MARKER not in (await app.propose(denied, "List tasks", 6)).text
+        assert provider.propose.await_count == 6
+        gaps.record.assert_not_called()
+        store.create.assert_not_awaited()
+        store.change.assert_not_awaited()
 
     asyncio.run(scenario())

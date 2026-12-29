@@ -68,6 +68,22 @@ with Ctrl+C. The bot uses long polling and expects one running instance per bot 
 The [Telegram smoke test](specs/002-telegram-communication/quickstart.md#manual-smoke-test)
 uses a real bot in a separate, operator-authorized session.
 
+### Inspect skills and capability gaps
+
+In PostgreSQL-backed task mode, send `/skills` in the authorized private chat
+to list implemented capabilities, known configuration blockers and applicable
+approval requirements. Send `/gaps` to see capability gaps and counts for the
+current actor, chat and bot. Both commands are read-only and make no LLM calls.
+Apply the latest migration before using gap capture and reporting.
+
+The existing tool selector interprets English and Polish requests using the complete skill catalog.
+When the Bot proposes a gap, check the displayed category and reply directly with `/confirm`
+within five minutes if it matches your request. Confirmed known gaps count immediately.
+Confirmed new categories enter scoped human review. Recording demand grants no authority to run work.
+The deployment owner can list, approve, reject or merge proposals using `python -m eshopi_agent.review_capabilities`.
+Approval publishes reviewed occurrence counts. Each Telegram delivery counts once. Unsafe or inconclusive
+interpretations, disabled workflows and execution errors do not create gaps. See the [Feature 016 verification guide](specs/016-skills-registry-capability-gaps/quickstart.md).
+
 ### Enable OpenAI replies
 
 OpenAI generation defaults to off. Before enabling it, review the
