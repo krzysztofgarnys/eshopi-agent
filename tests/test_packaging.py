@@ -11,6 +11,7 @@ def test_installed_package_imports_outside_checkout(tmp_path: Path) -> None:
             f"from eshopi_agent.{package}.runtime import main; "
             "version('eshopi-agent'); "
             f"assert 'eshopi_agent.{other}' not in sys.modules; "
+            "assert 'yaml' not in sys.modules; "
         )
         if package == "bot":
             check_imports += (

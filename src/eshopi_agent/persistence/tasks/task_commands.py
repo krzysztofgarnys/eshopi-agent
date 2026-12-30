@@ -4,11 +4,12 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, delete, exists, func, select, update
+from sqlalchemy import and_, delete, exists, func, select, true, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
+from sqlalchemy.sql.elements import ColumnElement
 
 from eshopi_agent.persistence.database import PostgresStore, database_now
 from eshopi_agent.persistence.email.account_models import (
@@ -47,6 +48,7 @@ from eshopi_agent.shared.tasks import (
     StoreUnavailable,
     Task,
 )
+from eshopi_agent.workflows.schedule import WORKFLOW
 
 LIST_BATCH_SIZE = 50
 ACCOUNT_METADATA = load_only(
@@ -145,6 +147,63 @@ class PostgresTaskStore(PostgresStore):
         except SQLAlchemyError:
             raise StoreUnavailable from None
 
+    async def monitoring_counts(
+        self, scope: ReminderScope
+    ) -> dict[str, dict[str, int]]:
+        if not _scope_allowed(scope, scope.actor) or scope.chat != scope.actor:
+            raise StoreUnavailable
+        accounts = (
+            select(
+                func.count().filter(EmailAccountRow.enabled.is_(True)).label("enabled"),
+                func.count()
+                .filter(EmailAccountRow.enabled.is_(False))
+                .label("disabled"),
+            )
+            .select_from(EmailAccountRow)
+            .subquery()
+        )
+        active = and_(
+            TaskRow.state == State.ENABLED,
+            EmailAccountRow.enabled.is_(True),
+            GrantRow.held_at.is_(None),
+            GrantRow.account_generation == EmailAccountRow.authorization_generation,
+        )
+        monitors = (
+            select(
+                func.count().filter(active).label("active"),
+                func.count().filter(TaskRow.state == State.PAUSED).label("paused"),
+            )
+            .select_from(EmailAccountRow)
+            .join(TaskRow, _inventory_monitor_match(scope))
+            .join(GrantRow, GrantRow.task_id == TaskRow.id)
+            .where(
+                GrantRow.actor_id == scope.actor,
+                GrantRow.chat_id == scope.chat,
+                GrantRow.bot_id == scope.bot,
+                GrantRow.email_account_id == EmailAccountRow.id,
+                GrantRow.action.in_((READ_AND_NOTIFY, CLASSIFY_AND_NOTIFY)),
+            )
+            .subquery()
+        )
+        try:
+            async with self._session() as session:
+                row = (
+                    await session.execute(
+                        select(
+                            accounts.c.enabled,
+                            accounts.c.disabled,
+                            monitors.c.active,
+                            monitors.c.paused,
+                        ).select_from(accounts.join(monitors, true()))
+                    )
+                ).one()
+        except SQLAlchemyError:
+            raise StoreUnavailable from None
+        return {
+            "Email accounts": {"enabled": row.enabled, "disabled": row.disabled},
+            "Inbox monitors": {"active": row.active, "paused": row.paused},
+        }
+
     async def list_email_accounts(self, scope: ReminderScope) -> EmailAccountListing:
         statement = (
             select(
@@ -156,14 +215,7 @@ class PostgresTaskStore(PostgresStore):
                 TaskRow,
                 GrantRow,
             )
-            .outerjoin(
-                TaskRow,
-                and_(
-                    TaskRow.email_account_id == EmailAccountRow.id,
-                    TaskRow.owner_id == scope.actor,
-                    TaskRow.task_type == EMAIL_MONITOR,
-                ),
-            )
+            .outerjoin(TaskRow, _inventory_monitor_match(scope))
             .outerjoin(GrantRow, GrantRow.task_id == TaskRow.id)
             .order_by(EmailAccountRow.alias, TaskRow.name, TaskRow.id)
             .execution_options(yield_per=LIST_BATCH_SIZE)
@@ -214,7 +266,7 @@ class PostgresTaskStore(PostgresStore):
             .outerjoin(GrantRow, GrantRow.task_id == TaskRow.id)
             .outerjoin(EmailAccountRow, EmailAccountRow.id == TaskRow.email_account_id)
             .outerjoin(MailboxSyncRow, MailboxSyncRow.task_id == TaskRow.id)
-            .where(TaskRow.owner_id == owner)
+            .where(TaskRow.owner_id == owner, TaskRow.task_type != WORKFLOW)
             .order_by(TaskRow.id)
             .execution_options(yield_per=LIST_BATCH_SIZE)
         )
@@ -240,7 +292,7 @@ class PostgresTaskStore(PostgresStore):
             .outerjoin(GrantRow, GrantRow.task_id == TaskRow.id)
             .outerjoin(EmailAccountRow, EmailAccountRow.id == TaskRow.email_account_id)
             .outerjoin(MailboxSyncRow, MailboxSyncRow.task_id == TaskRow.id)
-            .where(TaskRow.owner_id == owner)
+            .where(TaskRow.owner_id == owner, TaskRow.task_type != WORKFLOW)
         )
         try:
             async with self._session() as session:
@@ -334,7 +386,11 @@ class PostgresTaskStore(PostgresStore):
         async def apply(session: AsyncSession) -> Outcome:
             row = await session.scalar(
                 select(TaskRow)
-                .where(TaskRow.owner_id == owner, TaskRow.id == target)
+                .where(
+                    TaskRow.owner_id == owner,
+                    TaskRow.id == target,
+                    TaskRow.task_type != WORKFLOW,
+                )
                 .with_for_update()
             )
             if row is None:
@@ -376,7 +432,9 @@ class PostgresTaskStore(PostgresStore):
                     await _cancel_email_batch(session, target)
                 await session.execute(
                     delete(TaskRow).where(
-                        TaskRow.id == target, TaskRow.owner_id == owner
+                        TaskRow.id == target,
+                        TaskRow.owner_id == owner,
+                        TaskRow.task_type != WORKFLOW,
                     )
                 )
                 return Outcome(OutcomeKind.DELETED, target)
@@ -430,7 +488,11 @@ class PostgresTaskStore(PostgresStore):
         async def change(session: AsyncSession) -> Outcome:
             task = await session.scalar(
                 select(TaskRow)
-                .where(TaskRow.owner_id == owner, TaskRow.id == target)
+                .where(
+                    TaskRow.owner_id == owner,
+                    TaskRow.id == target,
+                    TaskRow.task_type != WORKFLOW,
+                )
                 .with_for_update()
             )
             if task is None:
@@ -530,6 +592,14 @@ class PostgresTaskStore(PostgresStore):
         except StoreUnavailable:
             pass
         return Outcome(OutcomeKind.UNCERTAIN)
+
+
+def _inventory_monitor_match(scope: ReminderScope) -> ColumnElement[bool]:
+    return and_(
+        TaskRow.email_account_id == EmailAccountRow.id,
+        TaskRow.owner_id == scope.actor,
+        TaskRow.task_type == EMAIL_MONITOR,
+    )
 
 
 def _scope_allowed(scope: ReminderScope, owner: int) -> bool:

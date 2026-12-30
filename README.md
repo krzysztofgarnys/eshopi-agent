@@ -179,6 +179,17 @@ An unresolved Telegram send holds future delivery for that reminder. Review the 
 then confirm resume to authorize future slots. The worker does not resend the uncertain slot.
 See the [Feature 005 smoke test](specs/005-scheduler-background-worker/quickstart.md#optional-live-smoke-test).
 
+### Run a workflow
+
+With migration `0016_workflow_engine` applied, use the protected owner profile to
+import a reviewed YAML definition. Start the task-enabled Bot and Worker with
+their separate database roles. In the authorized private chat, use `/workflows`,
+`/workflow_run <workflow-id>@<revision>`, and `/workflow_status <run-id>`.
+Use `/workflow_schedule <workflow-id>@<revision> <schedule>` for recurring runs
+and `/workflow_pause <workflow-id>` to revoke future dispatch. Reply directly
+with `/confirm` to a signed change preview. Follow the
+[Feature 017 operator walkthrough](specs/017-workflow-engine-foundation/quickstart.md#manual-telegram-walkthrough).
+
 ### List registered email accounts
 
 Ask `List email accounts` or `Pokaż konta e-mail` in the authorized private Telegram chat.

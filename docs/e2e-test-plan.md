@@ -158,7 +158,7 @@ SELECT (SELECT count(*) FROM tasks) AS tasks,
 \q
 ```
 
-Expect `eshopi_e2e`, `eshopi_e2e_admin`, `0015_semantic_gap_categories`, both `capability_gap_observations` and `capability_gap_categories` in the public table list, and the security-definer function owned by `eshopi_account_lock`. Only `bot_alias`, `bot_host`, `bot_port`, `worker_classification`, and `operator_updates_password` are true in the privilege query. All three initial counts are zero. [Schema mappings](database-operation-inventory.md#orm-mappings-and-metadata)
+Expect `eshopi_e2e`, `eshopi_e2e_admin`, `0016_workflow_engine`, the six workflow tables, both `capability_gap_observations` and `capability_gap_categories` in the public table list, and the security-definer function owned by `eshopi_account_lock`. Only `bot_alias`, `bot_host`, `bot_port`, `worker_classification`, and `operator_updates_password` are true in the privilege query. All three initial counts are zero. [Schema mappings](database-operation-inventory.md#orm-mappings-and-metadata)
 
 ## 3. Provision two accounts and check isolation
 
@@ -834,6 +834,16 @@ UIDVALIDITY reset, draft-feedback replay or stale-view attempts, shared SMTP
 password replacement, notification failure recovery, and explicit prompt
 activation or restore. Their manual status is **NOT RUN**. Use the original
 setup sections and the linked breakpoint inventory for these checks.
+
+## Feature 017 Workflow Engine Foundation
+
+The operator reported PASS for import and versioning, manual and scheduled workflow execution, confirmation and replay protection, unauthorized user denial, legacy reports, and PostgreSQL role permissions. The [manual evidence](../specs/017-workflow-engine-foundation/quickstart.md#operator-reported-manual-e2e-results) records five successful runs, two completed scheduled occurrences, and a final paused schedule. T041 is **PARTIAL**. Group chat isolation, forwarded preview rejection, two-worker concurrency, and absence of duplicate delivery after restart are **NOT RUN** in the live record.
+
+Use the existing disposable environment
+and follow the [Feature 017 operator walkthrough](../specs/017-workflow-engine-foundation/quickstart.md#manual-telegram-walkthrough)
+for the populated 0015 upgrade, reference import, manual replay, scheduled execution,
+pause and rebind, restart, and read-only SQL checks. Keep injected fault evidence
+separate from live Telegram observations.
 
 ## Feature 016 semantic capability gaps
 

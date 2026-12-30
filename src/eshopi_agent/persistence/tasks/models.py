@@ -42,7 +42,8 @@ class TaskRow(Base):
         CheckConstraint(
             "(task_type = 'reminder' AND email_account_id IS NULL "
             "AND reminder_text IS NOT NULL AND length(btrim(reminder_text)) > 0) OR "
-            "(task_type = 'email_monitor' AND email_account_id IS NOT NULL AND reminder_text IS NULL)",
+            "(task_type = 'email_monitor' AND email_account_id IS NOT NULL AND reminder_text IS NULL) OR "
+            "(task_type = 'workflow' AND email_account_id IS NULL AND reminder_text IS NULL)",
             name="ck_tasks_type",
         ),
         CheckConstraint("length(btrim(name)) > 0", name="ck_tasks_name"),
@@ -124,7 +125,7 @@ class GrantRow(Base):
     __table_args__ = (
         CheckConstraint(
             "actor_id > 0 AND bot_id > 0 AND chat_id > 0 AND "
-            "((action = 'send_reminder' AND email_account_id IS NULL AND account_generation IS NULL) OR "
+            "((action IN ('send_reminder', 'run_workflow') AND email_account_id IS NULL AND account_generation IS NULL) OR "
             "(action IN ('email_read_notify', 'email_classify_notify') AND email_account_id IS NOT NULL "
             "AND account_generation IS NOT NULL AND account_generation > 0))",
             name="ck_reminder_delivery_grants_scope",

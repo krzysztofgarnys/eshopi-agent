@@ -265,6 +265,26 @@ A concept outside that vocabulary receives safe fallback without a write.
 The [operator guide](../specs/016-skills-registry-capability-gaps/quickstart.md)
 documents commands, read-only SQL and verification.
 
+### Versioned workflow execution
+
+[Migration 0016](../alembic/versions/0016_workflow_engine.py) adds scoped workflow
+definitions, immutable revisions, schedule bindings, runs, step runs, and step
+attempts. The protected owner importer validates declarative YAML before
+publishing canonical JSON. The Worker loads the pinned revision from PostgreSQL.
+Workflow registrations are versioned and remain separate from LLM tools.
+
+The Bot handles signed manual starts and schedule changes. The scheduler reuses
+task grants, due slots, and occurrences. A scheduled handoff commits one run and
+its steps together with the occurrence's completed status. The Worker advances
+one step from durable predecessor outputs and rechecks scope and authority before
+protected operations. The email report uses count-only inventory, a generic
+formatter, and the existing Telegram sender. The same engine runs non-email skills.
+
+External calls occur outside write transactions, after durable intent. Recovery
+uses a distinct fenced claim on the original attempt. It retries only on proved
+non-application and within policy. An unresolved send requires review and holds
+the still-current schedule generation. See the [transaction and state model](../specs/017-workflow-engine-foundation/data-model.md).
+
 ### Bot-side email reply requests and outbound queue
 
 The [reply store](../src/eshopi_agent/persistence/email/reply_store.py) owns the

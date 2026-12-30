@@ -9,6 +9,7 @@ dependencies = [
     "openai==3.68.0",
     "psycopg[binary]==3.2.13",
     "pydantic==2.14.4",
+    "PyYAML==6.0.4",
     "python-telegram-bot==22.8",
     "sqlalchemy==2.0.44",
     "tzdata==2026.1",

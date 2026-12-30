@@ -18,6 +18,7 @@ import eshopi_agent.persistence.email.reply_models  # noqa: F401
 import eshopi_agent.persistence.prompts.models  # noqa: F401
 import eshopi_agent.persistence.tasks.attempt_models  # noqa: F401
 import eshopi_agent.persistence.tasks.models  # noqa: F401
+import eshopi_agent.persistence.workflows.models  # noqa: F401
 from alembic import context
 from eshopi_agent.persistence.base import Base
 from eshopi_agent.persistence.database import CONNECT_ARGS, database_url

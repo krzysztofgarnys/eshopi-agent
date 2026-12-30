@@ -24,6 +24,7 @@ from eshopi_agent.persistence.tasks.models import (
 )
 from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
 from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
+from eshopi_agent.persistence.workflows.execution import PostgresWorkflowExecution
 from eshopi_agent.shared.tasks import (
     Change,
     Definition,
@@ -329,8 +330,10 @@ def test_restart_reclaims_only_before_send_and_holds_uncertainty(url: URL) -> No
                 AsyncSession(engine) as session,
                 PostgresScheduledStore(url) as restarted,
                 PostgresTaskStore(url) as tasks,
+                PostgresWorkflowExecution(url) as workflows,
             ):
                 assert await restarted.claim(who) is None
+                assert await workflows.recover_expired(who) is None
                 assert await restarted.recover(who) == 1
                 assert await restarted.recover(who) == 0
                 assert not await restarted.finish(
