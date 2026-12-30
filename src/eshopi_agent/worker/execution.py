@@ -9,16 +9,17 @@ from time import monotonic
 from typing import Protocol
 from uuid import UUID
 
+from eshopi_agent.shared.delivery import MAX_ATTEMPTS as MAX_ATTEMPTS
+from eshopi_agent.shared.delivery import RETRY_WINDOW as RETRY_WINDOW
 from eshopi_agent.shared.delivery import DeliveryResult as DeliveryResult
 from eshopi_agent.shared.delivery import Reason as Reason
 from eshopi_agent.shared.delivery import ResultKind as ResultKind
 from eshopi_agent.shared.tasks import ReminderScope
+from eshopi_agent.workflows.schedule import WORKFLOW
 
 LOG = logging.getLogger(__name__)
 OWNERSHIP_SECONDS = 30
 SEND_SECONDS = 10
-RETRY_WINDOW = timedelta(minutes=10)
-MAX_ATTEMPTS = 3
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,9 @@ type ReminderSender = Callable[[int, str], Awaitable[DeliveryResult]]
 
 class ExecutionStore(Protocol):
     async def claim(self, identity: WorkerIdentity) -> Claim | None: ...
+    async def handoff_workflow(
+        self, claim: Claim, identity: WorkerIdentity
+    ) -> UUID | None: ...
     async def permit(
         self, claim: Claim, identity: WorkerIdentity, registered: bool
     ) -> Dispatch | None: ...
@@ -97,6 +101,9 @@ async def execute_one(
         return False
     if stop.is_set():
         # No intent exists. An expired pre-send claim can be recovered.
+        return True
+    if claim.task_type == WORKFLOW:
+        await store.handoff_workflow(claim, identity)
         return True
     handler = handlers.get(claim.task_type)
     if handler is not None and preparations is not None:

@@ -7,9 +7,14 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ValidationError
 
-from eshopi_agent.bot.capabilities import Capability, tool_capability
+from eshopi_agent.bot.capabilities import (
+    Capability,
+    tool_capability,
+    workflow_capabilities,
+)
 from eshopi_agent.shared.conversation_views import Scope as Scope
 from eshopi_agent.shared.text_generation import FunctionDefinition
+from eshopi_agent.workflows.skills import SkillRegistry
 
 
 class ToolError(StrEnum):
@@ -92,6 +97,7 @@ class ToolExecutor[Result]:
         authorize: Callable[[Scope, str], bool],
         *,
         unavailable_capabilities: tuple[Capability, ...] = (),
+        workflow_skills: SkillRegistry | None = None,
     ) -> None:
         entries = tuple(tools)
         self._tools = {tool.name: tool for tool in entries}
@@ -107,6 +113,11 @@ class ToolExecutor[Result]:
                 for tool in entries
             ),
             *unavailable_capabilities,
+            *(
+                workflow_capabilities(workflow_skills)
+                if workflow_skills is not None
+                else ()
+            ),
         )
         if len({item.identifier for item in self.capabilities}) != len(
             self.capabilities

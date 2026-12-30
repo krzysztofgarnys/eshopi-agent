@@ -1,15 +1,12 @@
 """Task-specific schemas and handlers for the reusable tool executor."""
 
 import re
-import unicodedata
 from collections.abc import Callable
-from datetime import time
 from functools import partial
 from typing import Annotated, Literal, Self
 from uuid import UUID
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from eshopi_agent.bot.capabilities import Capability, tool_capability
 from eshopi_agent.bot.smtp_email_tools import SEND, STATUS, OutboundQueue, smtp_tools
@@ -23,6 +20,8 @@ from eshopi_agent.bot.tools import (
     ToolRejected,
 )
 from eshopi_agent.persistence.email.outbound_queue import QueueResult, StatusResult
+from eshopi_agent.shared.scheduling import FrequencyValue, StoredSchedule
+from eshopi_agent.shared.scheduling import safe_schedule_text as _safe_text
 from eshopi_agent.shared.tasks import (
     Change,
     Definition,
@@ -31,21 +30,18 @@ from eshopi_agent.shared.tasks import (
     EmailAccountLookup,
     EmailClassificationControl,
     EmailTarget,
-    Frequency,
     Outcome,
     OutcomeKind,
     ReminderScope,
-    Schedule,
     Task,
     TaskStore,
 )
+from eshopi_agent.workflows.skills import WORKFLOW_SKILLS
 
-type FrequencyValue = Literal["interval", "daily", "weekly"]
 type IntervalUnit = Literal["minute", "minutes", "hour", "hours"]
 type TaskResult = (
     Outcome | tuple[Task, ...] | EmailAccountListing | QueueResult | StatusResult
 )
-MAX_INT = 2**31 - 1
 INTERVAL_INSTRUCTIONS = (
     "For an interval, set frequency to interval and use a positive whole number. "
     "For 'every minute', set interval_value to 1 and interval_unit to minutes. "
@@ -64,59 +60,6 @@ _DIRECT_REQUEST = re.compile(
 _INCOMPLETE_INTERVAL = re.compile(
     r"\bevery(?:[ \t]+[+-]?[0-9]+)?[. !\t]*$", re.IGNORECASE
 )
-_BIDI_FORMAT = frozenset(
-    "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
-)
-
-
-def _safe_text(value: str) -> bool:
-    return all(
-        unicodedata.category(char) not in {"Cc", "Cs"} and char not in _BIDI_FORMAT
-        for char in value
-    )
-
-
-class StoredSchedule(BaseModel, strict=True, extra="forbid", frozen=True):
-    frequency: FrequencyValue
-    interval_minutes: Annotated[int, Field(gt=0, le=MAX_INT)] | None
-    weekday: Annotated[int, Field(ge=1, le=7)] | None
-    local_time: str | None
-    time_zone: Annotated[str, Field(min_length=1, max_length=64)] | None
-
-    @model_validator(mode="after")
-    def check_schedule(self) -> Self:
-        if self.frequency == "interval":
-            if self.interval_minutes is None or any(
-                value is not None
-                for value in (self.weekday, self.local_time, self.time_zone)
-            ):
-                raise ValueError("Interval requires minutes only")
-            return self
-        if (
-            self.interval_minutes is not None
-            or (self.frequency == "weekly") != (self.weekday is not None)
-            or self.local_time is None
-            or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", self.local_time)
-            or self.time_zone is None
-            or not _safe_text(self.time_zone)
-        ):
-            raise ValueError("Invalid daily or weekly schedule")
-        try:
-            ZoneInfo(self.time_zone)
-        except (ValueError, ZoneInfoNotFoundError, UnicodeError):
-            raise ValueError("Invalid IANA time zone") from None
-        return self
-
-    def schedule(self) -> Schedule:
-        return Schedule(
-            Frequency(self.frequency),
-            self.interval_minutes,
-            self.weekday,
-            time.fromisoformat(self.local_time)
-            if self.local_time is not None
-            else None,
-            self.time_zone,
-        )
 
 
 class StoredCreate(StoredSchedule, frozen=True):
@@ -586,4 +529,9 @@ def registry(
                 tool_capability(STATUS, configured=False, approval_required=False),
             )
         )
-    return ToolExecutor(entries, authorize, unavailable_capabilities=tuple(unavailable))
+    return ToolExecutor(
+        entries,
+        authorize,
+        unavailable_capabilities=tuple(unavailable),
+        workflow_skills=WORKFLOW_SKILLS,
+    )

@@ -36,7 +36,15 @@ from eshopi_agent.persistence.tasks.run_state import (
     stage_missed_local_time_gap,
     update_occurrence_status,
 )
+from eshopi_agent.persistence.workflows.models import WorkflowRunRow
+from eshopi_agent.persistence.workflows.runs import enqueue_workflow_occurrence
+from eshopi_agent.persistence.workflows.schedules import (
+    active_workflow_binding,
+    workflow_run_blocks_slot,
+    workflow_scope_matches,
+)
 from eshopi_agent.shared.classification import Result
+from eshopi_agent.shared.conversation_views import Scope
 from eshopi_agent.shared.scheduling import InvalidSchedule, due_slots
 from eshopi_agent.shared.tasks import (
     CLASSIFY_AND_NOTIFY,
@@ -58,6 +66,8 @@ from eshopi_agent.worker.execution import (
     WorkerIdentity,
     next_retry,
 )
+from eshopi_agent.workflows.schedule import WORKFLOW
+from eshopi_agent.workflows.skills import WORKFLOW_SKILLS, SkillRegistry
 
 # Keep the logger name used by the Worker log filter.
 LOG = logging.getLogger("eshopi_agent.worker.repository")
@@ -84,13 +94,16 @@ class PostgresScheduledStore(PostgresStore):
         cipher: CredentialCipher | None = None,
         *,
         classification_enabled: bool = False,
+        workflow_skills: SkillRegistry = WORKFLOW_SKILLS,
     ) -> None:
         super().__init__(url)
         self._credential_cipher = cipher
         self._classification_enabled = classification_enabled
+        self._workflow_skills = workflow_skills
 
     async def materialize(self, identity: WorkerIdentity) -> int:
         """Create due occurrences and advance each task cursor in a single transaction."""
+        scope = Scope(identity.actor, identity.actor, identity.bot)
         is_open = exists(
             select(OccurrenceRow.id)
             .where(
@@ -106,6 +119,7 @@ class PostgresScheduledStore(PostgresStore):
                     TaskRow.id,
                     TaskRow.owner_id,
                     TaskRow.task_type,
+                    TaskRow.state,
                     TaskRow.next_due_at,
                     TaskRow.frequency,
                     TaskRow.interval_minutes,
@@ -122,6 +136,15 @@ class PostgresScheduledStore(PostgresStore):
                 TaskRow.next_due_at <= func.clock_timestamp(),
                 GrantRow.held_at.is_(None),
                 ~is_open,
+                or_(
+                    TaskRow.task_type != WORKFLOW,
+                    and_(
+                        workflow_scope_matches(scope),
+                        ~workflow_run_blocks_slot(TaskRow.id, GrantRow.id).correlate(
+                            TaskRow, GrantRow
+                        ),
+                    ),
+                ),
                 or_(
                     TaskRow.task_type != EMAIL_MONITOR,
                     exists(
@@ -142,17 +165,26 @@ class PostgresScheduledStore(PostgresStore):
             async with self._session.begin() as session:
                 tasks = (await session.scalars(statement)).all()
                 now = await database_now(session)
+                materialized = 0
                 for task in tasks:
                     grant = await session.get(GrantRow, task.id, with_for_update=True)
                     if (
-                        grant is not None
-                        and task.next_due_at is not None
-                        and grant.held_at is None
+                        grant is None
+                        or task.next_due_at is None
+                        or grant.held_at is not None
                     ):
-                        await self._materialize_task_occurrence(
-                            session, task, grant, now
+                        continue
+                    if task.task_type == WORKFLOW and (
+                        await active_workflow_binding(session, scope, task, grant)
+                        is None
+                        or await session.scalar(
+                            select(workflow_run_blocks_slot(task.id, grant.id))
                         )
-                return len(tasks)
+                    ):
+                        continue
+                    await self._materialize_task_occurrence(session, task, grant, now)
+                    materialized += 1
+                return materialized
         except SQLAlchemyError:
             raise StoreUnavailable from None
 
@@ -212,10 +244,23 @@ class PostgresScheduledStore(PostgresStore):
 
     async def claim(self, identity: WorkerIdentity) -> Claim | None:
         """Lease ready work or reclaim expired pre-dispatch work with a new token."""
+        scope = Scope(identity.actor, identity.actor, identity.bot)
+        workflow_is_in_scope = (
+            select(TaskRow.id)
+            .join(GrantRow, GrantRow.task_id == TaskRow.id)
+            .where(
+                TaskRow.id == OccurrenceRow.task_id,
+                GrantRow.id == OccurrenceRow.grant_id,
+                workflow_scope_matches(scope),
+            )
+            .correlate(OccurrenceRow)
+            .exists()
+        )
         statement = (
             select(OccurrenceRow)
             .where(
                 OccurrenceRow.actor_id == identity.actor,
+                or_(OccurrenceRow.task_type != WORKFLOW, workflow_is_in_scope),
                 or_(
                     and_(
                         OccurrenceRow.status.in_(("ready", "retry_wait")),
@@ -249,6 +294,76 @@ class PostgresScheduledStore(PostgresStore):
                 return Claim(row.id, row.task_id, row.task_type, row.actor_id, token)
         except SQLAlchemyError:
             raise StoreUnavailable from None
+
+    async def handoff_workflow(
+        self, claim: Claim, identity: WorkerIdentity
+    ) -> UUID | None:
+        if claim.task_type != WORKFLOW or claim.actor != identity.actor:
+            return None
+        scope = Scope(identity.actor, identity.actor, identity.bot)
+        run_id = None
+        try:
+            async with self._session.begin() as session:
+                task, grant, row = await self._lock_occurrence_scope(
+                    session, claim.task_id, claim.occurrence_id
+                )
+                now = await database_now(session)
+                if (
+                    task is None
+                    or grant is None
+                    or row is None
+                    or row.task_type != WORKFLOW
+                    or row.actor_id != identity.actor
+                    or row.grant_id != grant.id
+                    or not self._owns_occurrence_claim(row, claim, now, "claimed")
+                ):
+                    return None
+                binding = await active_workflow_binding(session, scope, task, grant)
+                if binding is None:
+                    return None
+                if await session.scalar(
+                    select(workflow_run_blocks_slot(task.id, grant.id))
+                ):
+                    update_occurrence_status(row, "canceled", now, Reason.SUPERSEDED)
+                    return None
+                run_id = await enqueue_workflow_occurrence(
+                    session, scope, binding, row, now, self._workflow_skills
+                )
+                if run_id is None:
+                    update_occurrence_status(
+                        row, "failed", now, Reason.UNSUPPORTED_TYPE
+                    )
+                    return None
+                update_occurrence_status(row, "completed", now, "workflow_enqueued")
+            _audit(row, "workflow_handoff", "workflow_enqueued")
+            return run_id
+        except SQLAlchemyError:
+            if run_id is None:
+                raise StoreUnavailable from None
+            try:
+                async with self._session() as session:
+                    return (
+                        await session.execute(
+                            select(WorkflowRunRow.id)
+                            .join(
+                                OccurrenceRow,
+                                OccurrenceRow.id == WorkflowRunRow.occurrence_id,
+                            )
+                            .where(
+                                WorkflowRunRow.id == run_id,
+                                WorkflowRunRow.trigger_kind == "scheduled",
+                                WorkflowRunRow.actor_id == scope.actor,
+                                WorkflowRunRow.chat_id == scope.chat,
+                                WorkflowRunRow.bot_id == scope.bot,
+                                WorkflowRunRow.schedule_task_id == claim.task_id,
+                                OccurrenceRow.id == claim.occurrence_id,
+                                OccurrenceRow.status == "completed",
+                                OccurrenceRow.reason == "workflow_enqueued",
+                            )
+                        )
+                    ).scalar_one_or_none()
+            except SQLAlchemyError:
+                return None
 
     async def prepare_email_read(
         self, claim: Claim, identity: WorkerIdentity
@@ -475,6 +590,8 @@ class PostgresScheduledStore(PostgresStore):
         registered: bool,
         now: datetime,
     ) -> Dispatch | None:
+        if row.task_type == WORKFLOW:
+            return None
         if row.task_type == EMAIL_MONITOR:
             if not registered:
                 update_occurrence_status(row, "failed", now, Reason.UNSUPPORTED_TYPE)

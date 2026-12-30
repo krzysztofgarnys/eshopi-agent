@@ -9,6 +9,7 @@ from telegram import Bot, Chat, Message, MessageOriginHiddenUser, Update, User
 from eshopi_agent.bot.capabilities import Capability
 from eshopi_agent.bot.runtime import TaskMode, handle_update
 from eshopi_agent.bot.task_management import LIST_MESSAGE_LIMIT, TaskManagement
+from eshopi_agent.bot.workflows import WorkflowCommands
 from eshopi_agent.persistence.conversation.capability_gaps import PostgresCapabilityGaps
 from eshopi_agent.shared.conversation_views import Scope
 from eshopi_agent.shared.tasks import TaskStore
@@ -33,7 +34,8 @@ def test_reports_are_read_only_and_never_call_the_provider(with_provider: bool) 
             (),
             gaps=cast(PostgresCapabilityGaps, gaps),
         )
-        mode = TaskMode(123, service)
+        workflows = AsyncMock(spec=WorkflowCommands)
+        mode = TaskMode(123, service, workflows=cast(WorkflowCommands, workflows))
         await handle_update(bot, update(1, "/skills"), ACTOR, task_mode=mode)
         skills = bot.send_message.call_args.kwargs["text"]
         assert "Create task - configured" in skills
@@ -52,6 +54,7 @@ def test_reports_are_read_only_and_never_call_the_provider(with_provider: bool) 
         provider.propose.assert_not_called()
         gaps.record.assert_not_called()
         assert not store.mock_calls
+        assert not workflows.mock_calls
 
     asyncio.run(verify())
 

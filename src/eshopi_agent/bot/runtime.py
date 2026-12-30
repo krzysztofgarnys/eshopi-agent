@@ -42,10 +42,24 @@ from eshopi_agent.bot.email_reply_commands import COMMAND as LITERAL_REPLY
 from eshopi_agent.bot.email_reply_commands import ReplyCommands
 from eshopi_agent.bot.result_notifications import LOG as RESULT_LOG
 from eshopi_agent.bot.result_notifications import notification_loop
-from eshopi_agent.bot.task_confirmation import Origin, PreviewReply
+from eshopi_agent.bot.task_confirmation import (
+    WORKFLOW_HEADER,
+    WORKFLOW_SCHEDULE_HEADER,
+    Origin,
+    PreviewReply,
+)
+from eshopi_agent.bot.task_management import (
+    BAD_CONFIRMATION,
+    UNAVAILABLE,
+    TaskManagement,
+    TaskReply,
+)
 from eshopi_agent.bot.task_management import LOG as TASK_LOG
-from eshopi_agent.bot.task_management import UNAVAILABLE, TaskManagement, TaskReply
 from eshopi_agent.bot.tools import Scope
+from eshopi_agent.bot.workflows import COMMANDS as WORKFLOW_COMMANDS
+from eshopi_agent.bot.workflows import LOG as WORKFLOW_LOG
+from eshopi_agent.bot.workflows import UNAVAILABLE as WORKFLOWS_UNAVAILABLE
+from eshopi_agent.bot.workflows import WorkflowCommands, command_name
 from eshopi_agent.integrations.openai_text import OpenAITextGenerator
 from eshopi_agent.integrations.telegram_delivery import telegram_poster
 from eshopi_agent.integrations.telegram_identity import telegram_identity
@@ -58,6 +72,8 @@ from eshopi_agent.persistence.database import database_url
 from eshopi_agent.persistence.email.outbound_queue import PostgresOutboundQueue
 from eshopi_agent.persistence.email.reply_store import PostgresReplyRequests
 from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
+from eshopi_agent.persistence.workflows.runs import PostgresWorkflowRuns
+from eshopi_agent.persistence.workflows.schedules import PostgresWorkflowSchedules
 from eshopi_agent.shared.conversation_views import (
     CONVERSATIONAL_REPLIES_ENABLED,
     Presentation,
@@ -108,12 +124,15 @@ class TaskMode:
     bot_id: int
     service: TaskManagement | None
     conversational: ConversationalReplies | None = None
+    workflows: WorkflowCommands | None = None
 
 
 def configure_logging() -> None:
     handler = logging.StreamHandler()
     handler.addFilter(
-        lambda record: record.name in {LOG.name, TASK_LOG.name, RESULT_LOG.name}
+        lambda record: (
+            record.name in {LOG.name, TASK_LOG.name, RESULT_LOG.name, WORKFLOW_LOG.name}
+        )
     )
     logging.basicConfig(
         level=logging.INFO,
@@ -182,6 +201,14 @@ async def _task_reply(
     correlation_id: int | str,
 ) -> TaskReply:
     command = raw_text.strip()
+    replied = message.reply_to_message
+    workflow_confirmation = (
+        command == "/confirm"
+        and replied is not None
+        and (replied.text or "").startswith(
+            (WORKFLOW_HEADER + "\n", WORKFLOW_SCHEDULE_HEADER + "\n")
+        )
+    )
     if (
         message.forward_origin is not None
         or type(message.message_id) is not int
@@ -190,8 +217,20 @@ async def _task_reply(
         or message.date.tzinfo is None
     ):
         _update_log(correlation_id, actor, "tasks", "unavailable")
-        return TaskReply(UNAVAILABLE)
+        return TaskReply(BAD_CONFIRMATION if workflow_confirmation else UNAVAILABLE)
     scope = Scope(actor, message.chat.id, mode.bot_id)
+    if workflow_confirmation:
+        if mode.workflows is None:
+            return TaskReply(BAD_CONFIRMATION)
+        return await mode.workflows.confirm(
+            scope, _preview_reply(message, scope), correlation_id
+        )
+    key = f"telegram:{mode.bot_id}:{scope.chat}:{message.message_id}"
+    origin = Origin(scope, key, int(message.date.timestamp()))
+    if command_name(command) in WORKFLOW_COMMANDS:
+        if mode.workflows is None:
+            return TaskReply(WORKFLOWS_UNAVAILABLE)
+        return await mode.workflows.command(origin, command, correlation_id)
     if mode.service is None:
         if command == "/skills":
             return TaskReply("The capability catalog is unavailable right now.")
@@ -206,8 +245,6 @@ async def _task_reply(
         return await mode.service.confirm(
             scope, _preview_reply(message, scope), correlation_id
         )
-    key = f"telegram:{mode.bot_id}:{scope.chat}:{message.message_id}"
-    origin = Origin(scope, key, int(message.date.timestamp()))
     return await mode.service.propose(origin, raw_text, correlation_id)
 
 
@@ -351,9 +388,14 @@ async def handle_update(
     _update_log(correlation_id, sender_id, "authorize", "allowed")
 
     raw_text = message.text if isinstance(message.text, str) else ""
+    workflow_command = command_name(raw_text) in WORKFLOW_COMMANDS
+    if workflow_command and chat.id != sender_id:
+        _update_log(correlation_id, sender_id, "workflow_scope", "denied")
+        return
     original = message.reply_to_message
     if (
-        original is not None
+        not workflow_command
+        and original is not None
         and original.text in FEEDBACK_COMMENT_PROMPT.values()
         and original.from_user is not None
         and original.from_user.id == (task_mode.bot_id if task_mode else bot.id)
@@ -374,7 +416,8 @@ async def handle_update(
         return
     text = raw_text.strip()
     supported_command = text == "/start" or (
-        task_mode is not None and (text == "/confirm" or text in REPORT_COMMANDS)
+        task_mode is not None
+        and (text == "/confirm" or text in REPORT_COMMANDS or workflow_command)
     )
     if not text or (text.startswith("/") and not supported_command):
         _update_log(correlation_id, sender_id, "reply", "ignored")
@@ -387,8 +430,12 @@ async def handle_update(
     if kind == "text" and task_mode is not None:
         assert sender_id is not None
         # aktualizacja kontekstu rozmowy
-        if text not in REPORT_COMMANDS and await _contextual_text(
-            bot, update, task_mode, message, sender_id, raw_text
+        if (
+            not workflow_command
+            and text not in REPORT_COMMANDS
+            and await _contextual_text(
+                bot, update, task_mode, message, sender_id, raw_text
+            )
         ):
             return
         task_result = await _task_reply(
@@ -536,21 +583,31 @@ async def run(settings: BotSettings) -> int:
                                 context, requests, outbound, protected
                             )
                     gaps = await stack.enter_async_context(PostgresCapabilityGaps(url))
+                    workflow_store = await stack.enter_async_context(
+                        PostgresWorkflowRuns(url)
+                    )
+                    workflow_schedules = await stack.enter_async_context(
+                        PostgresWorkflowSchedules(url)
+                    )
+                    tasks = TaskManagement(
+                        settings.authorized_user_id,
+                        bot.id,
+                        provider,
+                        store,
+                        protected,
+                        classification_enabled=settings.classification_enabled,
+                        outbound=outbound,
+                        replies=replies,
+                        gaps=gaps,
+                        conversational_replies_enabled=flow is not None,
+                    )
                     task_mode = TaskMode(
                         bot.id,
-                        TaskManagement(
-                            settings.authorized_user_id,
-                            bot.id,
-                            provider,
-                            store,
-                            protected,
-                            classification_enabled=settings.classification_enabled,
-                            outbound=outbound,
-                            replies=replies,
-                            gaps=gaps,
-                            conversational_replies_enabled=flow is not None,
-                        ),
+                        tasks,
                         flow,
+                        WorkflowCommands(
+                            workflow_store, tasks.confirmation, workflow_schedules
+                        ),
                     )
             LOG.info("operation=startup result=ready")
             operation = "poll"

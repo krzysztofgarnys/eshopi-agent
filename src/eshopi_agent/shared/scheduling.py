@@ -1,10 +1,74 @@
 """Calculate recurrence slots from an explicit clock, independent of execution."""
 
+import re
+import unicodedata
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
+from typing import Annotated, Literal, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from pydantic import BaseModel, Field, model_validator
+
 from eshopi_agent.shared.tasks import Frequency, Schedule
+
+type FrequencyValue = Literal["interval", "daily", "weekly"]
+MAX_INT = 2**31 - 1
+
+
+_BIDI_FORMAT = frozenset(
+    "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+)
+
+
+def safe_schedule_text(value: str) -> bool:
+    return all(
+        unicodedata.category(char) not in {"Cc", "Cs"} and char not in _BIDI_FORMAT
+        for char in value
+    )
+
+
+class StoredSchedule(BaseModel, strict=True, extra="forbid", frozen=True):
+    frequency: FrequencyValue
+    interval_minutes: Annotated[int, Field(gt=0, le=MAX_INT)] | None
+    weekday: Annotated[int, Field(ge=1, le=7)] | None
+    local_time: str | None
+    time_zone: Annotated[str, Field(min_length=1, max_length=64)] | None
+
+    @model_validator(mode="after")
+    def check_schedule(self) -> Self:
+        if self.frequency == "interval":
+            if self.interval_minutes is None or any(
+                value is not None
+                for value in (self.weekday, self.local_time, self.time_zone)
+            ):
+                raise ValueError("Interval requires minutes only")
+            return self
+        if (
+            self.interval_minutes is not None
+            or (self.frequency == "weekly") != (self.weekday is not None)
+            or self.local_time is None
+            or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", self.local_time)
+            or self.time_zone is None
+            or not safe_schedule_text(self.time_zone)
+        ):
+            raise ValueError("Invalid daily or weekly schedule")
+        try:
+            ZoneInfo(self.time_zone)
+        except (ValueError, ZoneInfoNotFoundError, UnicodeError):
+            raise ValueError("Invalid IANA time zone") from None
+        return self
+
+    def schedule(self) -> Schedule:
+        return Schedule(
+            Frequency(self.frequency),
+            self.interval_minutes,
+            self.weekday,
+            time.fromisoformat(self.local_time)
+            if self.local_time is not None
+            else None,
+            self.time_zone,
+        )
+
 
 LATE_WINDOW = timedelta(minutes=5)
 CALENDAR_PROBES = 8

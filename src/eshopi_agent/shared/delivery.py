@@ -4,6 +4,9 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from enum import StrEnum
 
+MAX_ATTEMPTS = 3
+RETRY_WINDOW = timedelta(minutes=10)
+
 
 class ResultKind(StrEnum):
     DELIVERED = "delivered"

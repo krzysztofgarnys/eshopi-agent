@@ -34,6 +34,7 @@ from eshopi_agent.persistence.tasks.models import (
 )
 from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
 from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
+from eshopi_agent.persistence.workflows.execution import PostgresWorkflowExecution
 from eshopi_agent.shared.email_accounts import AccountConfig
 from eshopi_agent.shared.tasks import (
     EMAIL_MONITOR,
@@ -353,6 +354,8 @@ def test_email_retry_keeps_batch_and_uncertain_send_is_never_replayed(url: URL) 
                     .values(claim_until=datetime.now(UTC) - timedelta(seconds=1))
                 )
                 await session.commit()
+                async with PostgresWorkflowExecution(url) as workflows:
+                    assert await workflows.recover_expired(who) is None
                 assert await worker.recover(who) == 1
                 assert not await worker.finish(
                     retry, DeliveryResult(ResultKind.DELIVERED, reference="20")

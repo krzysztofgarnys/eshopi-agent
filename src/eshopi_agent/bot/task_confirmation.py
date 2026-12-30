@@ -13,8 +13,13 @@ from pydantic import BaseModel, Field, JsonValue
 from eshopi_agent.bot.smtp_email_tools import SEND
 from eshopi_agent.bot.tools import Approval, Intent, Prepared, Scope
 from eshopi_agent.shared.outbound_email import ApprovedEmail
+from eshopi_agent.workflows.manual import RUN_WORKFLOW
+from eshopi_agent.workflows.schedule import PAUSE_WORKFLOW, SCHEDULE_WORKFLOW
 
 PREVIEW_MARKER = "eshopi-confirm-v1:"
+WORKFLOW_HEADER = "Proposed workflow start for one run. Reply directly with /confirm within five minutes."
+WORKFLOW_SCHEDULE_HEADER = "Proposed workflow schedule change. Reply directly with /confirm within five minutes."
+WORKFLOW_OPERATIONS = frozenset({RUN_WORKFLOW, SCHEDULE_WORKFLOW, PAUSE_WORKFLOW})
 PREVIEW_HEADER = (
     "Proposed change. Reply directly with /confirm within five minutes of your request."
 )
@@ -98,6 +103,10 @@ def _render_outbound(body: PreviewBody) -> str:
 
 
 def _plain_header(body: PreviewBody) -> str:
+    if body.operation == RUN_WORKFLOW:
+        return WORKFLOW_HEADER
+    if body.operation in {SCHEDULE_WORKFLOW, PAUSE_WORKFLOW}:
+        return WORKFLOW_SCHEDULE_HEADER
     if body.operation == RECORD_CAPABILITY_GAP:
         return GAP_HEADER_PL if body.arguments.get("locale") == "pl" else GAP_HEADER
     if body.operation == CONTEXT_DISCARD and body.arguments.get("locale") == "pl":
@@ -144,7 +153,38 @@ class Confirmation:
             return None
         return None
 
+    def authenticate_workflow(
+        self, scope: Scope, reply: PreviewReply
+    ) -> Approval | None:
+        authenticated = self._authenticate(scope, reply)
+        if (
+            authenticated is None
+            or authenticated[0].intent.operation not in WORKFLOW_OPERATIONS
+        ):
+            return None
+        return authenticated[0]
+
     def verify(self, scope: Scope, reply: PreviewReply) -> Approval | None:
+        authenticated = self._authenticate(scope, reply)
+        if authenticated is None:
+            return None
+        approval, expires_at, now = authenticated
+        if approval.intent.operation in WORKFLOW_OPERATIONS:
+            return None
+        key = approval.delivery_key
+        if key in self._consumed:
+            return None
+        self._consumed = {
+            previous: expiry
+            for previous, expiry in self._consumed.items()
+            if expiry > now
+        }
+        self._consumed[key] = expires_at
+        return approval
+
+    def _authenticate(
+        self, scope: Scope, reply: PreviewReply
+    ) -> tuple[Approval, int, float] | None:
         if reply.bot != scope.bot or reply.chat != scope.chat:
             return None
         signed, separator, tag = reply.text.rpartition(f"\n{PREVIEW_MARKER}")
@@ -154,7 +194,14 @@ class Confirmation:
             if not hmac.compare_digest(self._tag(signed), tag):
                 return None
             header, _, plain = signed.partition("\n")
-            if header in {PREVIEW_HEADER, PREVIEW_HEADER_PL, GAP_HEADER, GAP_HEADER_PL}:
+            if header in {
+                PREVIEW_HEADER,
+                PREVIEW_HEADER_PL,
+                GAP_HEADER,
+                GAP_HEADER_PL,
+                WORKFLOW_HEADER,
+                WORKFLOW_SCHEDULE_HEADER,
+            }:
                 body = PreviewBody.model_validate_json(plain)
                 if body.operation in {SEND, SEND_REPLY} or header != _plain_header(
                     body
@@ -189,20 +236,19 @@ class Confirmation:
             scope != expected
             or body.recurring_delivery != expected_delivery
             or not body.expires_at - TTL_SECONDS <= now < body.expires_at
-            or key in self._consumed
         ):
             return None
-        self._consumed = {
-            previous: expiry
-            for previous, expiry in self._consumed.items()
-            if expiry > now
-        }
-        self._consumed[key] = body.expires_at
-        return Approval(
-            expected,
-            Intent(
-                body.operation,
-                json.dumps(body.arguments, ensure_ascii=False, separators=(",", ":")),
+        return (
+            Approval(
+                expected,
+                Intent(
+                    body.operation,
+                    json.dumps(
+                        body.arguments, ensure_ascii=False, separators=(",", ":")
+                    ),
+                ),
+                key,
             ),
-            key,
+            body.expires_at,
+            now,
         )

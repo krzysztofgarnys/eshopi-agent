@@ -22,6 +22,7 @@ from eshopi_agent.worker.execution import (
     WorkerIdentity,
 )
 from eshopi_agent.worker.runtime import WorkerSettings, WorkerStore, run_worker
+from eshopi_agent.workflows.engine import WorkflowEngine
 
 IDENTITY = WorkerIdentity(1, 2)
 
@@ -61,9 +62,15 @@ def test_shutdown_finishes_the_inflight_send_without_another_claim() -> None:
             stop.set()
             return delivered
 
+        workflows = AsyncMock(spec=WorkflowEngine)
         await run_worker(
-            cast(WorkerStore, store), IDENTITY, {"reminder": handler}, stop
+            cast(WorkerStore, store),
+            IDENTITY,
+            {"reminder": handler},
+            stop,
+            workflows=cast(WorkflowEngine, workflows),
         )
+        workflows.run_one.assert_not_awaited()
         store.finish.assert_awaited_once_with(store.permit.return_value, delivered)
         store.claim.assert_awaited_once()
 

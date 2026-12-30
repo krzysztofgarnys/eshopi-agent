@@ -24,6 +24,8 @@ from eshopi_agent.persistence.database import database_url
 from eshopi_agent.persistence.email.outbound_execution import PostgresOutboundWorker
 from eshopi_agent.persistence.email.reply_execution import PostgresReplyWorker
 from eshopi_agent.persistence.tasks.scheduling import PostgresScheduledStore
+from eshopi_agent.persistence.tasks.task_commands import PostgresTaskStore
+from eshopi_agent.persistence.workflows.execution import PostgresWorkflowExecution
 from eshopi_agent.shared.email_reply import REPLY_ENABLED
 from eshopi_agent.shared.tasks import (
     CLASSIFICATION_ENABLED,
@@ -50,6 +52,9 @@ from eshopi_agent.worker.execution import (
 )
 from eshopi_agent.worker.outbound_email_service import LOG as SMTP_LOG
 from eshopi_agent.worker.outbound_email_service import OutboundEmailService
+from eshopi_agent.workflows.adapters import workflow_handlers
+from eshopi_agent.workflows.engine import WorkflowEngine
+from eshopi_agent.workflows.skills import WORKFLOW_SKILLS
 
 LOG = logging.getLogger(__name__)
 IDLE_SECONDS = 2
@@ -124,6 +129,7 @@ async def run_worker(
     outbound: OutboundEmailService | None = None,
     replies: EmailReplyService | None = None,
     retry_classification: Callable[[], Awaitable[bool]] | None = None,
+    workflows: WorkflowEngine | None = None,
 ) -> None:
     maintenance_at = 0.0
     while not stop.is_set():
@@ -150,6 +156,12 @@ async def run_worker(
                 if retry_classification is not None and not stop.is_set()
                 else False
             )
+            # A workflow turn recovers one expired claim or advances one eligible step.
+            workflow_work = (
+                await workflows.run_one(stop)
+                if workflows and not stop.is_set()
+                else False
+            )
             if (
                 recovered
                 or materialized
@@ -157,6 +169,7 @@ async def run_worker(
                 or outbound_work
                 or reply_work
                 or classification_work
+                or workflow_work
             ):
                 continue
         except StoreUnavailable:
@@ -285,6 +298,19 @@ async def run(settings: WorkerSettings) -> None:
                     await store.release_classification_recovery(claim)
                 return True
 
+            workflow_store = await stack.enter_async_context(
+                PostgresWorkflowExecution(settings.url)
+            )
+            inventory_store = await stack.enter_async_context(
+                PostgresTaskStore(settings.url)
+            )
+            workflows = WorkflowEngine(
+                workflow_store,
+                identity,
+                WORKFLOW_SKILLS,
+                workflow_handlers(inventory_store, sender, identity, protected),
+                protected,
+            )
             LOG.info("actor=%s operation=worker_start result=ready", identity.actor)
             await run_worker(
                 store,
@@ -299,6 +325,7 @@ async def run(settings: WorkerSettings) -> None:
                 outbound,
                 replies,
                 retry_classification if recovery_prepare is not None else None,
+                workflows,
             )
     finally:
         for signum, callback in previous.items():
@@ -318,6 +345,8 @@ def main() -> int:
                 "eshopi_agent.worker.execution",
                 "eshopi_agent.worker.email_repository",
                 "eshopi_agent.worker.email_reply_service",
+                "eshopi_agent.workflows.engine",
+                "eshopi_agent.persistence.workflows.execution",
             }
         )
     )

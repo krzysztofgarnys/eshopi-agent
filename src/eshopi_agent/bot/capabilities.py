@@ -16,6 +16,7 @@ from eshopi_agent.shared.capability_gaps import (
     gap_description,
 )
 from eshopi_agent.shared.text_generation import FunctionDefinition
+from eshopi_agent.workflows.skills import SkillRegistry
 
 REPORT_COMMANDS = frozenset({"/skills", "/gaps"})
 INTERPRET = "describe_capability_intent"
@@ -101,6 +102,27 @@ class Capability:
     workflow_references: tuple[str, ...]
     configured: bool
     approval_required: bool = False
+    execution_versions: tuple[int, ...] = ()
+
+
+def workflow_capabilities(registry: SkillRegistry) -> tuple[Capability, ...]:
+    versions: dict[str, list[int]] = {}
+    for skill in registry.descriptors:
+        versions.setdefault(skill.identifier, []).append(skill.version)
+    catalog = []
+    for identifier, available in versions.items():
+        current = registry.resolve(identifier, max(available))
+        catalog.append(
+            Capability(
+                identifier,
+                current.label,
+                (identifier,),
+                False,
+                current.authorization is not None,
+                tuple(sorted(available)),
+            )
+        )
+    return tuple(catalog)
 
 
 def tool_capability(
@@ -136,12 +158,17 @@ def configuration_blocker(
 
 
 def capability_rows(capabilities: tuple[Capability, ...]) -> tuple[str, ...]:
-    return tuple(
-        f"{item.label} - "
-        f"{'configured' if item.configured else 'disabled by configuration'}"
-        f"{'; approval may be required' if item.approval_required else ''}"
-        for item in capabilities
-    )
+    rows = []
+    for item in capabilities:
+        availability = "configured" if item.configured else "disabled by configuration"
+        if item.execution_versions:
+            availability = "available in workflows"
+        rows.append(
+            f"{item.label} - {availability}"
+            f"{'; approval may be required' if item.approval_required else ''}"
+            f"{'; workflow contracts ' + ', '.join(map(str, item.execution_versions)) if item.execution_versions else ''}"
+        )
+    return tuple(rows)
 
 
 def gap_rows(counts: tuple[tuple[str, int], ...]) -> tuple[str, ...]:

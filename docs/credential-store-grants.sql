@@ -158,4 +158,33 @@ DO $$ BEGIN
     END IF;
 END $$;
 
+DO $$ BEGIN
+    IF to_regclass('public.workflow_definitions') IS NOT NULL THEN
+        REVOKE ALL ON public.workflow_definitions, public.workflow_definition_revisions, public.workflow_schedule_bindings, public.workflow_runs, public.workflow_step_runs, public.workflow_step_attempts
+            FROM PUBLIC, eshopi_bot, eshopi_worker, eshopi_credential_operator, eshopi_account_lock;
+        GRANT SELECT ON
+            public.workflow_definitions, public.workflow_definition_revisions, public.workflow_schedule_bindings,
+            public.workflow_runs TO eshopi_bot;
+        GRANT SELECT (run_id, position, step_id, skill_id, contract_version, status,
+            attempt_count, safe_reason, created_at, started_at, updated_at, finished_at)
+            ON public.workflow_step_runs TO eshopi_bot;
+        GRANT SELECT (run_id, position, number, started_at, finished_at, outcome)
+            ON public.workflow_step_attempts TO eshopi_bot;
+        GRANT INSERT ON public.workflow_schedule_bindings, public.workflow_step_runs TO eshopi_bot;
+        GRANT INSERT (id, actor_id, chat_id, bot_id, definition_id, revision_id, trigger_kind,
+            manual_delivery_key, approved_actions, status, created_at, updated_at) ON public.workflow_runs TO eshopi_bot;
+        GRANT UPDATE (revision_id, grant_id, approved_actions) ON public.workflow_schedule_bindings TO eshopi_bot;
+        GRANT SELECT ON public.workflow_definitions, public.workflow_definition_revisions,
+            public.workflow_schedule_bindings, public.workflow_runs, public.workflow_step_runs, public.workflow_step_attempts TO eshopi_worker;
+        GRANT INSERT ON public.workflow_step_runs, public.workflow_step_attempts TO eshopi_worker;
+        GRANT INSERT (id, actor_id, chat_id, bot_id, definition_id, revision_id, trigger_kind,
+            occurrence_id, schedule_task_id, grant_id, approved_actions, status, created_at, updated_at)
+            ON public.workflow_runs TO eshopi_worker;
+        GRANT UPDATE (status, started_at, updated_at, finished_at, safe_reason) ON public.workflow_runs TO eshopi_worker;
+        GRANT UPDATE (status, ready_at, claim_token, claim_until, reconcile_until, attempt_count,
+            output, safe_reason, started_at, updated_at, finished_at) ON public.workflow_step_runs TO eshopi_worker;
+        GRANT UPDATE (intent_at, finished_at, outcome, provider_reference) ON public.workflow_step_attempts TO eshopi_worker;
+    END IF;
+END $$;
+
 COMMIT;

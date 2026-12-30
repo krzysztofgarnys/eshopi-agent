@@ -10,7 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eshopi_agent.bot.tools import Scope
 from eshopi_agent.persistence.email.accounts import PostgresEmailAccounts
 from eshopi_agent.persistence.email.outbound_execution import PostgresOutboundWorker
+from eshopi_agent.persistence.workflows.execution import PostgresWorkflowExecution
 from eshopi_agent.shared.outbound_email import EmailState
+from eshopi_agent.worker.execution import WorkerIdentity
 from tests.fixtures.credential_store import scoped_store
 from tests.fixtures.email_monitoring import isolated_database
 from tests.fixtures.outbound_email import configured_queue
@@ -82,6 +84,15 @@ def test_fences_recovery_on_either_side_of_data(
                     assert await worker.permit(recovered)
                 assert not await worker.permit(recovered)
                 expire_lease()
+                async with scoped_store(
+                    PostgresWorkflowExecution(url), url
+                ) as workflows:
+                    assert (
+                        await workflows.recover_expired(
+                            WorkerIdentity(SCOPE.actor, SCOPE.bot)
+                        )
+                        is None
+                    )
                 assert await worker.recover() == 1
                 status = (await queue.status(SCOPE, job.id)).status
                 assert status is not None and status.state == EmailState.UNCERTAIN

@@ -81,10 +81,18 @@ The table map records current locations.
 
 ## Deployment and verification
 
-- [Alembic runner](../alembic/env.py) registers all mapping modules explicitly and uses `Base.metadata`. [Historical revisions](../alembic/versions/) own DDL, data migrations, seeds, and migration-specific grants. The head is `0015_semantic_gap_categories`.
+- [Alembic runner](../alembic/env.py) registers all mapping modules explicitly and uses `Base.metadata`. [Historical revisions](../alembic/versions/) own DDL, data migrations, seeds, and migration-specific grants. The head is `0016_workflow_engine`.
 - [Deployment grants SQL](credential-store-grants.sql) configures role/table/column privileges and ownership and execution of `lock_email_account`. Keep role ownership, schema and grants together in any follow-up migration review.
 - [Launcher validation](../scripts/validate-launch.py) uses the role's connection to read role, schema, tables, procedures, grants and credential key-check state. [Protected setup](../scripts/setup-env.ps1) invokes it for launch profiles.
 - [PostgreSQL fixtures](../tests/fixtures/) create disposable schemas, roles and fixtures and exercise concurrency, migration, and authorization. The [manual E2E runbook](e2e-test-plan.md) covers operator setup and verification.
+
+## Workflow transactions
+
+- Owner publication uses `PostgresWorkflowDefinitions.save_revision` to serialize normalized revisions.
+- Bot admission uses `PostgresWorkflowRuns.admit` to commit the receipt, run, and ordered steps together. Read-only catalog and status queries use the same scoped repository.
+- `PostgresWorkflowSchedules.apply` and `.revoke` settle obsolete occurrences and change the grant, binding, and cursor atomically. `PostgresScheduledStore.handoff_workflow` owns the Worker transaction that completes the occurrence and admits its pinned run.
+- `PostgresWorkflowExecution` owns claims, durable intents, step checkpoints, retries, and recovery. Final review and a hold on the matching schedule generation share one transaction. Provider calls stay outside write transactions.
+- Migration 0016 preserves existing task and capability rows. Apply the [runtime grants](credential-store-grants.sql) as the database owner after migration, before starting the separate Bot and Worker roles. See the [canonical workflow schema](../specs/017-workflow-engine-foundation/data-model.md).
 
 ## Recommended debugger breakpoints
 

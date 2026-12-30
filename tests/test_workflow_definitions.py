@@ -1,0 +1,182 @@
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from eshopi_agent.workflows.definitions import DefinitionError, parse_definition
+from eshopi_agent.workflows.skills import (
+    WORKFLOW_SKILLS,
+    ContractModel,
+    Effect,
+    FormatCountsInputs,
+    InventoryOutput,
+    RetryPolicy,
+    Skill,
+    SkillRegistry,
+)
+
+
+def workflow_yaml(
+    steps: str = "  - {id: notify, skill: telegram.notify, contract_version: 1, inputs: {text: {literal: on}}}\n",
+) -> bytes:
+    return (
+        "format_version: 1\nworkflow: {id: daily-report, name: Report}\nsteps:\n"
+        + steps
+    ).encode()
+
+
+@pytest.mark.parametrize("count", (0, 1, 32, 33))
+def test_step_count_boundaries(count: int) -> None:
+    data = (
+        workflow_yaml(
+            "".join(
+                f"  - {{id: notify-{i}, skill: telegram.notify, contract_version: 1, "
+                "inputs: {text: {literal: on}}}\n"
+                for i in range(count)
+            )
+        )
+        if count
+        else workflow_yaml().split(b"steps:")[0] + b"steps: []"
+    )
+    if 1 <= count <= 32:
+        assert len(parse_definition(data).steps) == count
+    else:
+        with pytest.raises(DefinitionError):
+            parse_definition(data)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        b"---\n" + b"x: " + b"a" * 65536,
+        b"x: " + b"[" * 18 + b"1" + b"]" * 18,
+        b"x: [" + b"0," * 4097 + b"]",
+        b"x: &anchor [a]\ny: *anchor",
+        b"x: !!str anything",
+        b"x: {<<: {other: field}}",
+        b"x: 1\nx: 2",
+        b"{true: string}",
+        b"---\nx: 1\n---\nx: 2",
+        b"%YAML 1.1\n---\nx: 1",
+        b"\xff",
+    ],
+)
+def test_restricted_yaml_rejects_unsafe_structure(bad: bytes) -> None:
+    with pytest.raises(DefinitionError, match="Workflow import rejected"):
+        parse_definition(bad)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (b"version: 1", b"version: 2"),
+        (b"contract_version: 1", b"contract_version: 8"),
+        (b"literal: on", b"literal: 1e500"),
+        (b"literal: on", b"literal: true"),
+        (b"literal: on", b"literal: null"),
+        (b"literal: on", b"literal: on, from: {}"),
+        (b"literal: on", b"literal: on\0"),
+        (b"literal: on", b'literal: "\\0"'),
+        (b"literal: on", b"from: {step: notify, path: [delivered]}"),
+        (b"literal: on", b"from: {step: later, path: [text]}"),
+        (b"literal: on", b"literal: on, script: 'raise SystemExit'"),
+        (b"name: Report", b"name: Report, source: https://example.test"),
+    ],
+)
+def test_invalid_contracts_fail_without_echoing_values(old: bytes, new: bytes) -> None:
+    with pytest.raises(DefinitionError, match="Workflow import rejected") as problem:
+        parse_definition(workflow_yaml().replace(old, new))
+    assert "example.test" not in str(problem.value)
+    assert "raise SystemExit" not in str(problem.value)
+
+
+def test_literal_on_is_preserved_and_protected_values_are_rejected() -> None:
+    data = workflow_yaml()
+    assert parse_definition(data).steps[0].inputs["text"].model_dump() == {
+        "literal": "on"
+    }
+    with pytest.raises(DefinitionError, match="protected_value") as problem:
+        parse_definition(
+            data.replace(b"on}}", b"hidden-demo-value}}"),
+            protected=("hidden-demo-value",),
+        )
+    assert "hidden-demo-value" not in str(problem.value)
+
+
+def test_reference_workflow_imports_and_protects_typed_bindings() -> None:
+    contract = Path(
+        "specs/017-workflow-engine-foundation/contracts/workflow-definition.md"
+    )
+    email_yaml = (
+        contract.read_text(encoding="utf-8")
+        .split("```yaml\n")[1]
+        .split("```")[0]
+        .encode()
+    )
+    assert [step.id for step in parse_definition(email_yaml).steps] == [
+        "inventory",
+        "summary",
+        "notify",
+    ]
+    stock_yaml = (
+        contract.read_text(encoding="utf-8")
+        .split("```yaml\n")[2]
+        .split("```")[0]
+        .encode()
+    )
+
+    class StockInputs(ContractModel):
+        counts: dict[str, int]
+
+    stock = Skill(
+        "fixture.stock_counts",
+        1,
+        "Stock fixture",
+        StockInputs,
+        InventoryOutput,
+        Effect.PURE,
+        None,
+        RetryPolicy(1, 5),
+    )
+    registry = SkillRegistry((*WORKFLOW_SKILLS.descriptors, stock))
+    assert [step.id for step in parse_definition(stock_yaml, registry).steps] == [
+        "counts",
+        "summary",
+        "notify",
+    ]
+
+    class OptionalInventory(ContractModel):
+        sections: dict[str, dict[str, int]] | None = None
+
+    optional_registry = SkillRegistry(
+        replace(skill, output=OptionalInventory) if skill is stock else skill
+        for skill in registry.descriptors
+    )
+    with pytest.raises(DefinitionError, match="invalid_input_binding"):
+        parse_definition(stock_yaml, optional_registry)
+
+    class FloatTitle(FormatCountsInputs):
+        title: float  # type: ignore[assignment]
+
+    float_registry = SkillRegistry(
+        replace(skill, inputs=FloatTitle)
+        if skill.identifier == "reports.format_counts"
+        else skill
+        for skill in registry.descriptors
+    )
+    with pytest.raises(DefinitionError, match="invalid_input_binding"):
+        parse_definition(
+            stock_yaml.replace(b"literal: Stock Count Fixture", b"literal: 1"),
+            float_registry,
+        )
+
+    for altered in (
+        email_yaml.replace(b"path: [text]", b"path: [missing]"),
+        email_yaml.replace(b"path: [text]", b"path: [0]"),
+        email_yaml.replace(
+            b"step: summary, path: [text]", b"step: inventory, path: [sections]"
+        ),
+        email_yaml.replace(b"id: summary", b"id: inventory"),
+    ):
+        with pytest.raises(DefinitionError):
+            parse_definition(altered)
