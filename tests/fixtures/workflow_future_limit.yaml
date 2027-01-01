@@ -1,0 +1,14 @@
+format_version: 2
+workflow: {id: budget, name: Selection budget}
+steps:
+  - id: source
+    skill: fixture.bounds
+    contract_version: 1
+    inputs: {}
+  - id: select
+    skill: fixture.select
+    contract_version: 1
+    inputs:
+      alias: {literal: shop}
+      limit: {from: {step: source, path: [limit]}}
+      enabled: {from: {step: source, path: [enabled]}}

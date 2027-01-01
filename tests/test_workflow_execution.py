@@ -380,3 +380,162 @@ def test_worker_runtime_gives_workflows_a_turn_after_legacy_work() -> None:
         workflows.run_one.assert_awaited_once_with(stop)
 
     asyncio.run(verify())
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("lease", [30, 45])
+def test_imported_v2_restart_and_checkpoint_budget(tmp_path: Path, lease: int) -> None:
+    from tests.fixtures.workflow_v2 import SOURCE, Catalog
+
+    catalog = Catalog(SCOPE, lease)
+    registry = catalog.registry
+    seen: list[tuple[str, int]] = []
+    with (
+        isolated_database() as (url, connection, _),
+        restricted_roles(connection) as roles,
+    ):
+
+        async def select_stock(
+            inputs: ContractModel, ctx: ExecutionContext
+        ) -> SkillResult:
+            values = inputs.model_dump(exclude_unset=True)
+            assert "enabled" not in values
+            if ctx.attempt <= 3:
+                return SkillResult(Outcome.CHECKPOINTED, retry_after_seconds=0)
+            if ctx.attempt == 4:
+                return SkillResult(Outcome.TRANSIENT_NOT_APPLIED)
+            seen.append((values["alias"], values["limit"]))
+            return SkillResult(Outcome.SUCCEEDED, {"batch": values["alias"]})
+
+        async def consume(inputs: ContractModel, ctx: ExecutionContext) -> SkillResult:
+            assert inputs.model_dump()["batch"] == seen[-1][0]
+            return SkillResult(Outcome.SUCCEEDED, inputs.model_dump())
+
+        async def verify() -> None:
+            path = tmp_path / "fixture.yaml"
+            async with (
+                scoped_store(PostgresWorkflowDefinitions(url), url) as owner,
+                scoped_store(
+                    PostgresWorkflowRuns(url, registry), url, roles["bot"]
+                ) as bot,
+            ):
+                for revision, source in enumerate(
+                    (SOURCE, SOURCE.replace(b"default: 2", b"default: 5")), 1
+                ):
+                    path.write_bytes(source)
+                    definition = parse_definition(path.read_bytes(), registry)
+                    ref = await owner.save_revision(SCOPE, definition)
+                    assert await owner.save_revision(SCOPE, definition) == ref
+                    path.unlink()
+                    request = await bot.prepare(
+                        SCOPE, "stock", revision, ["mailbox=shop"]
+                    )
+                    assert (
+                        request
+                        and (
+                            await bot.admit(SCOPE, f"telegram:7:4:{revision}", request)
+                        ).created
+                    )
+                request = await bot.prepare(
+                    SCOPE, "stock", 1, ["mailbox=support", "limit=4"]
+                )
+                assert request and (await bot.admit(SCOPE, KEY, request)).created
+            for _ in range(18):
+                connection.exec_driver_sql(
+                    "UPDATE workflow_step_runs SET ready_at=now() WHERE status='retry_wait'"
+                )
+                connection.commit()
+                async with scoped_store(
+                    PostgresWorkflowExecution(url, registry), url, roles["worker"]
+                ) as worker:
+                    engine = WorkflowEngine(
+                        worker,
+                        WorkerIdentity(SCOPE.actor, SCOPE.bot),
+                        registry,
+                        {
+                            ("fixture.select", 1): StepHandler(
+                                select_stock, AsyncMock(return_value=True)
+                            ),
+                            ("fixture.consume", 1): StepHandler(consume),
+                        },
+                    )
+                    assert await engine.run_one(asyncio.Event())
+
+        asyncio.run(
+            verify(),
+            loop_factory=asyncio.SelectorEventLoop if sys.platform == "win32" else None,
+        )
+        assert sorted(seen) == [("shop", 2), ("shop", 5), ("support", 4)]
+        assert (
+            connection.exec_driver_sql(
+                "select count(*) from workflow_step_attempts where outcome='checkpointed' and intent_at is null and finished_at is not null"
+            ).scalar_one()
+            == 9
+        )
+        assert (
+            connection.exec_driver_sql(
+                "select count(*) from workflow_runs where status='succeeded'"
+            ).scalar_one()
+            == 3
+        )
+
+
+@pytest.mark.postgres
+def test_recovery_rechecks_selection_before_any_new_work() -> None:
+    from tests.fixtures.workflow_v2 import Catalog, repeated
+
+    catalog = Catalog(SCOPE)
+    registry = catalog.registry
+
+    async def verify() -> None:
+        with (
+            isolated_database() as (url, connection, _),
+            restricted_roles(connection) as roles,
+        ):
+            async with (
+                scoped_store(PostgresWorkflowDefinitions(url), url) as owner,
+                scoped_store(
+                    PostgresWorkflowRuns(url, registry), url, roles["bot"]
+                ) as bot,
+                scoped_store(
+                    PostgresWorkflowExecution(url, registry), url, roles["worker"]
+                ) as worker,
+            ):
+                await owner.save_revision(SCOPE, parse_definition(repeated(), registry))
+                request = await bot.prepare(
+                    SCOPE, "stock", 1, ["mailbox=shop", "limit=3"]
+                )
+                assert request and (await bot.admit(SCOPE, KEY, request)).created
+                invoke = AsyncMock(
+                    return_value=SkillResult(
+                        Outcome.CHECKPOINTED, retry_after_seconds=0
+                    )
+                )
+                engine = WorkflowEngine(
+                    worker,
+                    WorkerIdentity(SCOPE.actor, SCOPE.bot),
+                    registry,
+                    {
+                        ("fixture.select", 1): StepHandler(
+                            invoke, AsyncMock(return_value=True)
+                        )
+                    },
+                )
+                assert await engine.run_one(asyncio.Event())
+                connection.exec_driver_sql(
+                    "update workflow_runs set effective_parameters=jsonb_set(effective_parameters,'{limit}','2')"
+                )
+                connection.commit()
+                assert await engine.run_one(asyncio.Event())
+                invoke.assert_awaited_once()
+                assert (
+                    connection.exec_driver_sql(
+                        "select safe_reason from workflow_runs"
+                    ).scalar_one()
+                    == "invalid_inputs"
+                )
+
+    asyncio.run(
+        verify(),
+        loop_factory=asyncio.SelectorEventLoop if sys.platform == "win32" else None,
+    )

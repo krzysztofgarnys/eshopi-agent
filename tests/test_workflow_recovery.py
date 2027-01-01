@@ -3,7 +3,7 @@ import sys
 from collections.abc import AsyncIterator, Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 import pytest
@@ -349,5 +349,396 @@ def test_unresolved_old_generation_cannot_hold_a_rebound_schedule(
             ).one() == (None, True)
             view = await case.bot.status(SCOPE, case.run)
             assert view is not None and view.status == "review_required"
+
+    drive(verify())
+
+
+@pytest.mark.parametrize("lease", [30, 45])
+def test_item_turn_expiry_checks_child_evidence_and_fences_old_owner(
+    lease: int,
+) -> None:
+    from datetime import timedelta
+    from unittest.mock import AsyncMock
+
+    from tests.fixtures.workflow_v2 import SOURCE, Catalog
+
+    async def verify() -> None:
+        catalog = Catalog(SCOPE, lease)
+        recovery = AsyncMock(side_effect=[True, False])
+        selector, consumer = catalog.registry.descriptors
+        registry = SkillRegistry(
+            (replace(selector, recover_items=recovery), consumer),
+            resolve_resource=catalog.resolve,
+        )
+        with (
+            isolated_database() as (url, connection, _),
+            restricted_roles(connection) as roles,
+        ):
+            async with (
+                scoped_store(PostgresWorkflowDefinitions(url), url) as owner,
+                scoped_store(
+                    PostgresWorkflowRuns(url, registry), url, roles["bot"]
+                ) as bot,
+                scoped_store(
+                    PostgresWorkflowExecution(url, registry), url, roles["worker"]
+                ) as worker,
+            ):
+                await owner.save_revision(SCOPE, parse_definition(SOURCE, registry))
+                request = await bot.prepare(SCOPE, "stock", 1, ["mailbox=shop"])
+                assert request
+                run = (await bot.admit(SCOPE, KEY, request)).run_id
+                assert run
+                for attempt in (1, 2):
+                    claim = await worker.claim(IDENTITY)
+                    assert claim and claim.context.attempt == attempt
+                    assert claim.effective_parameters == {"mailbox": "shop", "limit": 2}
+                    budget = await worker.permit(
+                        claim, registry.descriptors[0], AsyncMock(return_value=True)
+                    )
+                    assert budget and lease - 7 < budget <= lease - 5
+                    now = claim.context.deadline - timedelta(seconds=lease)
+                    assert (
+                        claim.context.remaining_work(
+                            now, now + timedelta(seconds=10), elapsed=1
+                        )
+                        == 4
+                    )
+                    connection.exec_driver_sql(
+                        "UPDATE workflow_step_runs SET claim_until=clock_timestamp()-interval '1 second' WHERE status='claimed'"
+                    )
+                    connection.commit()
+                    assert await worker.recover_expired(IDENTITY)
+                    assert not await worker.finish(
+                        claim,
+                        StepCompletion(Outcome.SUCCEEDED, output={"batch": "late"}),
+                    )
+                assert recovery.await_count == 2
+                status = await bot.status(SCOPE, run)
+                assert status and status.status == "review_required"
+
+    drive(verify())
+
+
+@pytest.mark.parametrize("lost_ack", [True, False])
+def test_external_permit_rechecks_inherited_resource_after_pure_transform(
+    monkeypatch: pytest.MonkeyPatch, lost_ack: bool
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from tests.fixtures.workflow_v2 import SOURCE, Batch, Catalog
+
+    catalog = Catalog(SCOPE)
+    send = Skill(
+        "fixture.send",
+        1,
+        "Send",
+        Batch,
+        Batch,
+        Effect.EXTERNAL_EFFECT,
+        Authorization("send", "private_chat"),
+        DELIVERY_RETRY,
+    )
+    registry = SkillRegistry(
+        (*catalog.registry.descriptors, send), resolve_resource=catalog.resolve
+    )
+    source = (
+        SOURCE
+        + b"""  - id: send
+    skill: fixture.send
+    contract_version: 1
+    inputs: {batch: {from: {step: consume, path: [batch]}}}
+"""
+    )
+
+    async def verify() -> None:
+        with (
+            isolated_database() as (url, connection, _),
+            restricted_roles(connection) as roles,
+        ):
+            async with (
+                scoped_store(PostgresWorkflowDefinitions(url), url) as owner,
+                scoped_store(
+                    PostgresWorkflowRuns(url, registry), url, roles["bot"]
+                ) as bot,
+                scoped_store(
+                    PostgresWorkflowExecution(url, registry), url, roles["worker"]
+                ) as worker,
+            ):
+                await owner.save_revision(SCOPE, parse_definition(source, registry))
+                request = await bot.prepare(SCOPE, "stock", 1, ["mailbox=shop"])
+                assert (
+                    request
+                    and request.approved_targets["send"]
+                    == request.approved_targets["select"]
+                )
+                assert (await bot.admit(SCOPE, KEY, request)).created
+                for _ in range(2):
+                    claim = await worker.claim(IDENTITY)
+                    assert claim
+                    assert await worker.finish(
+                        claim,
+                        StepCompletion(Outcome.SUCCEEDED, output={"batch": "sample"}),
+                    )
+                claim = await worker.claim(IDENTITY)
+                assert claim and claim.context.step_id == "send"
+                original = worker._session.begin
+
+                @asynccontextmanager
+                async def lost() -> AsyncIterator[AsyncSession]:
+                    async with original() as session:
+                        yield session
+                    if catalog.entries.pop("shop", None):
+                        raise OperationalError("commit", None, OSError())
+
+                with monkeypatch.context() as patch:
+                    if lost_ack:
+                        patch.setattr(worker._session, "begin", lost)
+                    else:
+                        del catalog.entries["shop"]
+                    assert (
+                        await worker.permit(claim, send, AsyncMock(return_value=True))
+                        is None
+                    )
+                assert connection.exec_driver_sql(
+                    "select count(*) from workflow_step_attempts where intent_at is not null"
+                ).scalar_one() == int(lost_ack)
+
+    drive(verify())
+
+
+def test_short_turn_yields_then_restart_publishes_committed_progress(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from eshopi_agent.workflows import engine as runtime
+    from eshopi_agent.workflows.skills import Turn
+    from tests.fixtures.workflow_v2 import SOURCE, Catalog
+
+    async def verify() -> None:
+        catalog = Catalog(SCOPE)
+        descriptor, consumer = catalog.registry.descriptors
+        recover = AsyncMock(return_value=True)
+        registry = SkillRegistry(
+            (
+                replace(descriptor, turn=Turn(45, 40, 35), recover_items=recover),
+                consumer,
+            ),
+            resolve_resource=catalog.resolve,
+        )
+        with (
+            isolated_database() as (url, connection, _),
+            restricted_roles(connection) as roles,
+        ):
+            async with (
+                scoped_store(PostgresWorkflowDefinitions(url), url) as owner,
+                scoped_store(
+                    PostgresWorkflowRuns(url, registry), url, roles["bot"]
+                ) as bot,
+            ):
+                await owner.save_revision(SCOPE, parse_definition(SOURCE, registry))
+                request = await bot.prepare(SCOPE, "stock", 1, ["mailbox=shop"])
+                assert request and (await bot.admit(SCOPE, KEY, request)).created
+            calls = []
+
+            async def submit(
+                inputs: ContractModel, ctx: ExecutionContext
+            ) -> SkillResult:
+                progress = connection.exec_driver_sql(
+                    "SELECT processing_counts FROM workflow_step_runs WHERE position=1"
+                ).scalar_one()
+                if not progress:
+                    calls.append(ctx.attempt)
+                    connection.exec_driver_sql(
+                        "UPDATE workflow_step_runs SET processing_counts=jsonb_build_object('done',1) WHERE position=1"
+                    )
+                    connection.commit()
+                    raise TimeoutError
+                assert progress == {"done": 1}
+                return SkillResult(Outcome.SUCCEEDED, {"batch": "reconstructed"})
+
+            handlers = {
+                ("fixture.select", 1): StepHandler(submit, AsyncMock(return_value=True))
+            }
+            for turn in range(4):
+                async with scoped_store(
+                    PostgresWorkflowExecution(url, registry), url, roles["worker"]
+                ) as worker:
+                    engine = WorkflowEngine(worker, IDENTITY, registry, handlers)
+                    if turn == 0:
+                        with monkeypatch.context() as patch:
+                            patch.setattr(
+                                runtime, "monotonic", iter([0.0, 0.0, 6.0]).__next__
+                            )
+                            assert await engine.run_one(asyncio.Event())
+                        assert not calls
+                        connection.exec_driver_sql(
+                            "UPDATE workflow_step_runs SET ready_at=clock_timestamp() WHERE status='ready'"
+                        )
+                        connection.commit()
+                    else:
+                        assert await engine.run_one(asyncio.Event())
+                    if turn == 1:
+                        connection.exec_driver_sql(
+                            "UPDATE workflow_step_runs SET claim_until=clock_timestamp()-interval '1 second' WHERE status='claimed'"
+                        )
+                        connection.commit()
+            assert calls == [2] and recover.await_count == 1
+            assert connection.exec_driver_sql(
+                "SELECT status FROM workflow_step_runs ORDER BY position"
+            ).scalars().all() == ["succeeded", "ready"]
+            assert connection.exec_driver_sql(
+                "SELECT output FROM workflow_step_runs WHERE position=1"
+            ).scalar_one() == {"batch": "reconstructed"}
+
+    drive(verify())
+
+
+@pytest.mark.parametrize("failure", [RuntimeError, TimeoutError])
+@pytest.mark.parametrize("safe", [True, False])
+def test_item_handler_failure_requires_reconciliation_and_a_bounded_retry(
+    failure: type[Exception], safe: bool
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from tests.fixtures.workflow_v2 import SOURCE, Catalog
+
+    async def verify() -> None:
+        catalog = Catalog(SCOPE)
+        descriptor, consumer = catalog.registry.descriptors
+        recover = AsyncMock(return_value=safe)
+        invoke = AsyncMock(side_effect=failure())
+        registry = SkillRegistry(
+            (replace(descriptor, recover_items=recover), consumer),
+            resolve_resource=catalog.resolve,
+        )
+        with isolated_database() as (url, c, _), restricted_roles(c) as roles:
+            async with (
+                scoped_store(PostgresWorkflowDefinitions(url), url) as owner,
+                scoped_store(
+                    PostgresWorkflowRuns(url, registry), url, roles["bot"]
+                ) as bot,
+            ):
+                await owner.save_revision(SCOPE, parse_definition(SOURCE, registry))
+                request = await bot.prepare(SCOPE, "stock", 1, ["mailbox=shop"])
+                assert request
+                run = (await bot.admit(SCOPE, KEY, request)).run_id
+                assert run
+                for _ in range(descriptor.retry.max_attempts if safe else 1):
+                    async with scoped_store(
+                        PostgresWorkflowExecution(url, registry), url, roles["worker"]
+                    ) as worker:
+                        engine = WorkflowEngine(
+                            worker,
+                            IDENTITY,
+                            registry,
+                            {
+                                ("fixture.select", 1): StepHandler(
+                                    invoke, AsyncMock(return_value=True)
+                                )
+                            },
+                        )
+                        assert await engine.run_one(asyncio.Event())
+                        assert not await engine.run_one(asyncio.Event())
+                        c.exec_driver_sql(
+                            "UPDATE workflow_step_runs SET claim_until=clock_timestamp()-interval '1 second' WHERE status='claimed'"
+                        )
+                        c.commit()
+                        assert await worker.recover_expired(IDENTITY)
+                status = await bot.status(SCOPE, run)
+                assert status and status.status == (
+                    "failed" if safe else "review_required"
+                )
+                assert status.reason == (
+                    "retry_exhausted" if safe else "effect_unverified"
+                )
+                assert status.steps[1].status == "skipped"
+                assert invoke.await_count == recover.await_count == (2 if safe else 1)
+                assert all(a.finished_at for a in status.steps[0].attempts)
+                async with scoped_store(
+                    PostgresWorkflowExecution(url, registry), url, roles["worker"]
+                ) as restarted:
+                    assert await restarted.claim(IDENTITY) is None
+
+    drive(verify())
+
+
+def test_verified_item_progress_survives_more_turns_than_retry_limit() -> None:
+    from unittest.mock import AsyncMock
+
+    from tests.fixtures.workflow_v2 import SOURCE, Catalog
+
+    async def verify() -> None:
+        catalog = Catalog(SCOPE)
+        descriptor, consumer = catalog.registry.descriptors
+        with isolated_database() as (url, c, _), restricted_roles(c) as roles:
+
+            async def recover(
+                session: AsyncSession, context: ExecutionContext
+            ) -> Literal[Outcome.CHECKPOINTED]:
+                from sqlalchemy import text
+
+                done = await session.scalar(
+                    text(
+                        "select processing_counts->>'done' from workflow_step_runs where run_id=:run and position=1"
+                    ),
+                    {"run": context.run_id},
+                )
+                assert done == str(context.attempt)
+                return Outcome.CHECKPOINTED
+
+            async def invoke(
+                inputs: ContractModel, context: ExecutionContext
+            ) -> SkillResult:
+                if context.attempt <= 3:
+                    c.exec_driver_sql(
+                        "UPDATE workflow_step_runs SET processing_counts=jsonb_build_object('done',%s::int) WHERE position=1",
+                        (context.attempt,),
+                    )
+                    c.commit()
+                    raise TimeoutError
+                return SkillResult(Outcome.SUCCEEDED, {"batch": "done"})
+
+            registry = SkillRegistry(
+                (replace(descriptor, recover_items=recover), consumer),
+                resolve_resource=catalog.resolve,
+            )
+            async with (
+                scoped_store(PostgresWorkflowDefinitions(url), url) as owner,
+                scoped_store(
+                    PostgresWorkflowRuns(url, registry), url, roles["bot"]
+                ) as bot,
+                scoped_store(
+                    PostgresWorkflowExecution(url, registry), url, roles["worker"]
+                ) as worker,
+            ):
+                await owner.save_revision(SCOPE, parse_definition(SOURCE, registry))
+                request = await bot.prepare(SCOPE, "stock", 1, ["mailbox=shop"])
+                assert request
+                run = (await bot.admit(SCOPE, KEY, request)).run_id
+                assert run
+                engine = WorkflowEngine(
+                    worker,
+                    IDENTITY,
+                    registry,
+                    {
+                        ("fixture.select", 1): StepHandler(
+                            invoke, AsyncMock(return_value=True)
+                        )
+                    },
+                )
+                for _ in range(3):
+                    assert await engine.run_one(asyncio.Event())
+                    c.exec_driver_sql(
+                        "UPDATE workflow_step_runs SET claim_until=clock_timestamp()-interval '1 second' WHERE status='claimed'"
+                    )
+                    c.commit()
+                    assert await worker.recover_expired(IDENTITY)
+                assert await engine.run_one(asyncio.Event())
+                view = await bot.status(SCOPE, run)
+                assert view and view.steps[1].status == "ready"
+                assert [a.outcome for a in view.steps[0].attempts] == [
+                    "checkpointed"
+                ] * 3 + ["succeeded"]
 
     drive(verify())

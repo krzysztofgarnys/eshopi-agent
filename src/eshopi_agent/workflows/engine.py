@@ -7,8 +7,6 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from time import monotonic
 
-from pydantic import JsonValue
-
 from eshopi_agent.persistence.workflows.execution import (
     ClaimedStep,
     DomainPolicy,
@@ -18,9 +16,14 @@ from eshopi_agent.persistence.workflows.execution import (
 )
 from eshopi_agent.worker.execution import WorkerIdentity
 from eshopi_agent.workflows.definitions import (
-    LiteralBinding,
-    WorkflowDefinition,
+    validate_document,
     validate_safe_values,
+)
+from eshopi_agent.workflows.parameters import (
+    approval_graph,
+    approved_snapshot,
+    bound_inputs,
+    pinned_permissions,
 )
 from eshopi_agent.workflows.skills import (
     ContractModel,
@@ -48,8 +51,27 @@ class StepHandler:
     verify_effect: EffectVerifier | None = None
 
 
-def _resolve_inputs(claim: ClaimedStep, skill: Skill) -> ContractModel:
-    definition = WorkflowDefinition.model_validate(claim.definition)
+def _resolve_inputs(
+    claim: ClaimedStep, skill: Skill, registry: SkillRegistry
+) -> ContractModel:
+    definition = validate_document(claim.definition, registry, claim.format_version)
+    if claim.sequence != tuple(
+        (s.id, s.skill, s.contract_version) for s in definition.steps
+    ):
+        raise ValueError("Invalid stored steps")
+    dependencies, _ = approval_graph(definition, registry, claim.effective_parameters)
+    for identifier, keys in dependencies.items():
+        if sorted(keys) != [
+            (x.action, x.alias)
+            for x in pinned_permissions(claim.approved_targets, identifier)
+        ]:
+            raise ValueError("Invalid permissions")
+    steps = claim.approved_targets.get("$steps", claim.approved_targets)
+    if (
+        not isinstance(steps, dict)
+        or approved_snapshot(definition, registry, steps) != claim.approved_targets
+    ):
+        raise ValueError("Invalid consent grants")
     step = definition.steps[claim.position - 1]
     if (step.id, step.skill, step.contract_version) != (
         claim.context.step_id,
@@ -59,17 +81,13 @@ def _resolve_inputs(claim: ClaimedStep, skill: Skill) -> ContractModel:
         prior.id for prior in definition.steps[: claim.position - 1]
     }:
         raise ValueError("Invalid pinned workflow sequence")
-    inputs: dict[str, JsonValue] = {}
-    for name, binding in step.inputs.items():
-        if isinstance(binding, LiteralBinding):
-            inputs[name] = binding.literal
-            continue
-        value = claim.previous_outputs[binding.source.step]
-        for field in binding.source.path:
-            if not isinstance(value, dict):
-                raise ValueError("Invalid bound output")
-            value = value[field]
-        inputs[name] = value
+    for prior in definition.steps[: claim.position - 1]:
+        registry.resolve(prior.skill, prior.contract_version).validate_output(
+            claim.previous_outputs[prior.id]
+        )
+    inputs = bound_inputs(
+        definition, claim.position, claim.effective_parameters, claim.previous_outputs
+    )
     return skill.validate_input(inputs)
 
 
@@ -110,7 +128,7 @@ class WorkflowEngine:
             )
             return True
         try:
-            inputs = _resolve_inputs(claim, skill)
+            inputs = _resolve_inputs(claim, skill, self._registry)
             validate_safe_values(
                 inputs.model_dump(mode="json", by_alias=True), self._protected
             )
@@ -129,7 +147,19 @@ class WorkflowEngine:
             return True
         dispatched = skill.effect is Effect.EXTERNAL_EFFECT
         remaining = budget - (monotonic() - permit_started)
-        if remaining <= 0 or stop.is_set():
+        if (
+            remaining <= 0
+            or stop.is_set()
+            or (skill.turn and remaining < skill.turn.minimum_seconds)
+        ):
+            if skill.turn:
+                await self._record(
+                    claim,
+                    StepCompletion(
+                        Outcome.CHECKPOINTED, "insufficient_time", retry_after_seconds=1
+                    ),
+                    skill=skill,
+                )
             if dispatched:
                 await self._record(
                     claim,
@@ -143,12 +173,18 @@ class WorkflowEngine:
             async with asyncio.timeout(remaining):
                 result = await handler.invoke(inputs, claim.context)
         except TimeoutError:
+            # Failed item turns retain their lease until recovery can check child
+            # intents and charge the retry budget under the original claim fence.
+            if skill.turn:
+                return True
             completion = (
                 StepCompletion(Outcome.UNCERTAIN, "effect_unverified")
                 if dispatched
                 else StepCompletion(Outcome.TRANSIENT_NOT_APPLIED)
             )
         except Exception:
+            if skill.turn:
+                return True
             completion = (
                 StepCompletion(Outcome.UNCERTAIN, "effect_unverified")
                 if dispatched
@@ -163,7 +199,7 @@ class WorkflowEngine:
                     if dispatched
                     else StepCompletion(Outcome.FAILED, "invalid_output")
                 )
-        if completion.outcome is Outcome.UNCERTAIN:
+        if completion.outcome is Outcome.UNCERTAIN and dispatched:
             recovery_started = monotonic()
             recovery = await self._store.begin_reconciliation(claim)
             if recovery is not None:
@@ -236,6 +272,17 @@ class WorkflowEngine:
         )
 
     def _completion(self, skill: Skill, result: SkillResult) -> StepCompletion:
+        if skill.turn and result.outcome is Outcome.CHECKPOINTED:
+            delay = result.retry_after_seconds
+            if (
+                type(delay) is int
+                and 0 <= delay < skill.retry.max_elapsed_seconds
+                and result.output is None
+            ):
+                return StepCompletion(Outcome.CHECKPOINTED, retry_after_seconds=delay)
+            return StepCompletion(Outcome.FAILED, "invalid_output")
+        if skill.turn and result.outcome is Outcome.UNCERTAIN:
+            return StepCompletion(Outcome.UNCERTAIN, "effect_unverified")
         if result.outcome is Outcome.SUCCEEDED:
             reference = result.provider_reference
             if (

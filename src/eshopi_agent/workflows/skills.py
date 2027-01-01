@@ -2,17 +2,20 @@
 
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
 from eshopi_agent.shared.conversation_views import Scope
 from eshopi_agent.shared.delivery import MAX_ATTEMPTS, RETRY_WINDOW
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 MAX_OUTPUT_BYTES = 16 * 1024
 SKILL_ID_PATTERN = r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$"
@@ -23,6 +26,7 @@ class ContractModel(BaseModel):
 
 
 class Effect(StrEnum):
+    ITEM_MANAGED = "item_managed"
     PURE = "pure"
     SCOPED_READ = "scoped_read"
     EXTERNAL_EFFECT = "external_effect"
@@ -52,6 +56,19 @@ class ExecutionContext:
     attempt: int
     attempt_token: UUID
     deadline: datetime
+    approved_targets: tuple["Permission", ...] = ()
+    reporting_window: "ReportingWindow | None" = None
+
+    def remaining_work(
+        self, now: datetime, *deadlines: datetime, elapsed: float = 0
+    ) -> float:
+        """Reserve local settlement time inside every applicable lease."""
+        return max(
+            0.0,
+            (min((self.deadline, *deadlines)) - now).total_seconds()
+            - 5
+            - max(0.0, elapsed),
+        )
 
     @property
     def logical_step(self) -> tuple[UUID, str]:
@@ -59,6 +76,7 @@ class ExecutionContext:
 
 
 class Outcome(StrEnum):
+    CHECKPOINTED = "checkpointed"
     SUCCEEDED = "succeeded"
     TRANSIENT_NOT_APPLIED = "transient_not_applied"
     FAILED = "failed"
@@ -102,6 +120,63 @@ class EffectEvidence:
     retry_after_seconds: int | None = None
 
 
+class Resource(ContractModel):
+    id: UUID
+    generation: int = Field(ge=1)
+    grant: UUID
+
+
+class Permission(ContractModel):
+    action: str
+    alias: str
+    resource: Resource
+
+
+class ReportingWindow(ContractModel):
+    zone: str
+    start: datetime
+    end: datetime
+
+
+type ResourceResolver = Callable[
+    [AsyncSession, Scope, str, str, bool], Awaitable[Resource | None]
+]
+# True permits a bounded retry. Only verified new durable progress is a checkpoint.
+type ItemRecovery = Callable[
+    [AsyncSession, ExecutionContext], Awaitable[bool | Literal[Outcome.CHECKPOINTED]]
+]
+
+
+@dataclass(frozen=True)
+class ParameterRule:
+    name: str
+    purpose: Literal["scalar", "resource", "timezone", "choice"]
+    choices: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Selector:
+    purpose: str
+    limit_input: str
+
+
+@dataclass(frozen=True)
+class Turn:
+    lease_seconds: int
+    work_seconds: int
+    minimum_seconds: int = 0
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.lease_seconds) is not int
+            or type(self.work_seconds) is not int
+            or type(self.minimum_seconds) is not int
+            or not 0 <= self.minimum_seconds <= self.work_seconds
+            or not 0 < self.work_seconds <= self.lease_seconds - 5
+        ):
+            raise ValueError("Invalid turn budget")
+
+
 @dataclass(frozen=True)
 class Skill:
     identifier: str
@@ -112,6 +187,28 @@ class Skill:
     effect: Effect
     authorization: Authorization | None
     retry: RetryPolicy
+    parameters: tuple[ParameterRule, ...] = ()
+    input_kinds: tuple[tuple[str, str], ...] = ()
+    output_kinds: tuple[tuple[str, str], ...] = ()
+    target_input: str | None = None
+    additional_actions: tuple[str, ...] = ()
+    selector: Selector | None = None
+    turn: Turn | None = None
+    reporting_input: str | None = None
+    recurring_consent: str | None = None
+    recover_items: ItemRecovery | None = None
+
+    @property
+    def authorizations(self) -> tuple[Authorization, ...]:
+        if self.authorization is None:
+            return ()
+        return (
+            self.authorization,
+            *(
+                Authorization(action, self.authorization.target)
+                for action in self.additional_actions
+            ),
+        )
 
     def __post_init__(self) -> None:
         if (
@@ -124,9 +221,61 @@ class Skill:
         if (self.effect is Effect.PURE) != (self.authorization is None):
             raise ValueError("Protected skills require an authorization descriptor")
 
+        if (self.effect is Effect.ITEM_MANAGED) != (self.turn is not None):
+            raise ValueError("Item-managed skills require bounded turns")
+        fields = self.inputs.model_fields
+        if self.selector:
+            limit = fields[self.selector.limit_input]
+            if (
+                not self.selector.purpose
+                or not limit.is_required()
+                or limit.annotation is not int
+            ):
+                raise ValueError("Selectors require an integer limit")
+        if self.target_input and (
+            self.target_input not in fields
+            or not self.authorization
+            or self.authorization.target != "resource"
+        ):
+            raise ValueError("Invalid resource target")
+        if self.recurring_consent is not None and (
+            not self.target_input
+            or not re.fullmatch(r"[a-z][a-z0-9_]*", self.recurring_consent)
+        ):
+            raise ValueError("Recurring consent requires a resource")
+        if self.reporting_input and not any(
+            rule.name == self.reporting_input and rule.purpose == "timezone"
+            for rule in self.parameters
+        ):
+            raise ValueError("Reporting requires a registered timezone")
+        if len({r.name for r in self.parameters}) != len(self.parameters):
+            raise ValueError("Duplicate parameter purpose")
+        for rule in self.parameters:
+            if rule.purpose not in ("scalar", "resource", "timezone", "choice") or (
+                rule.purpose == "choice" and not rule.choices
+            ):
+                raise ValueError("Unreviewed parameter purpose")
+            if rule.name not in fields or (
+                rule.purpose == "resource" and rule.name != self.target_input
+            ):
+                raise ValueError("Invalid parameter purpose")
+
     def validate_input(self, value: object) -> ContractModel:
         validated = self.inputs.model_validate(value, strict=True, extra="forbid")
-        preserve_json_types(value, validated.model_dump(mode="json", by_alias=True))
+        assembled = validated.model_dump(mode="json", by_alias=True)
+        preserve_json_types(value, assembled)
+        # A validator must not silently change a reviewed resource or selection budget.
+        pinned = {rule.name for rule in self.parameters}
+        if self.selector:
+            pinned.add(self.selector.limit_input)
+        if self.target_input:
+            pinned.add(self.target_input)
+        if isinstance(value, dict) and any(
+            getattr(validated, name) != value[name] or assembled[name] != value[name]
+            for name in pinned
+            if name in value
+        ):
+            raise ValueError("Approved input changed")
         return validated
 
     def validate_output(self, value: object) -> JsonValue:
@@ -159,7 +308,13 @@ def preserve_json_types(original: object, validated: object) -> None:
 
 
 class SkillRegistry:
-    def __init__(self, skills: Iterable[Skill]) -> None:
+    def __init__(
+        self,
+        skills: Iterable[Skill],
+        *,
+        resolve_resource: ResourceResolver | None = None,
+    ) -> None:
+        self.resolve_resource = resolve_resource
         self.descriptors = tuple(skills)
         self._by_version = {
             (skill.identifier, skill.version): skill for skill in self.descriptors

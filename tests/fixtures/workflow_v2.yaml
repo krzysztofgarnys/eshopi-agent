@@ -1,0 +1,15 @@
+format_version: 2
+workflow: {id: stock, name: Stock}
+parameters:
+  mailbox: {type: string, required: true, min_length: 1, max_length: 32}
+  limit: {type: integer, required: false, default: 2, minimum: 1, maximum: 5}
+  enabled: {type: boolean, required: false}
+steps:
+  - id: select
+    skill: fixture.select
+    contract_version: 1
+    inputs: {alias: {parameter: mailbox}, limit: {parameter: limit}, enabled: {parameter: enabled}}
+  - id: consume
+    skill: fixture.consume
+    contract_version: 1
+    inputs: {batch: {from: {step: select, path: [batch]}}}

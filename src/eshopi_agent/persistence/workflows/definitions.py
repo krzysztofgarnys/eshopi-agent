@@ -13,7 +13,8 @@ from eshopi_agent.persistence.workflows.models import (
     WorkflowRevisionRow,
 )
 from eshopi_agent.shared.conversation_views import Scope
-from eshopi_agent.workflows.definitions import WorkflowDefinition
+from eshopi_agent.workflows.definitions import WorkflowDefinition, validate_document
+from eshopi_agent.workflows.skills import WORKFLOW_SKILLS, SkillRegistry
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,7 @@ class PostgresWorkflowDefinitions(PostgresStore):
         self, scope: Scope, definition: WorkflowDefinition
     ) -> RevisionReference:
         """Publish the validated, normalized document and allocate its revision atomically."""
+        definition = definition.revalidate()
         slug = definition.workflow.id
         document = definition.normalized()
         digest = sha256(definition.canonical_bytes()).hexdigest()
@@ -96,7 +98,11 @@ class PostgresWorkflowDefinitions(PostgresStore):
             return _reference(row, slug)
 
     async def load_revision(
-        self, scope: Scope, slug: str, revision: int
+        self,
+        scope: Scope,
+        slug: str,
+        revision: int,
+        registry: SkillRegistry = WORKFLOW_SKILLS,
     ) -> StoredRevision | None:
         async with self._session() as session:
             row = (
@@ -118,5 +124,6 @@ class PostgresWorkflowDefinitions(PostgresStore):
             if row is None:
                 return None
             return StoredRevision(
-                _reference(row, slug), WorkflowDefinition.model_validate(row.definition)
+                _reference(row, slug),
+                validate_document(row.definition, registry, row.format_version),
             )

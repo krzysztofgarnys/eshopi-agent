@@ -2,13 +2,14 @@
 
 from dataclasses import dataclass
 from datetime import datetime
+from hashlib import sha256
 from typing import Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import Exists, Select, and_, or_, select, update
+from sqlalchemy import Exists, Select, and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import URL
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 from sqlalchemy.sql.elements import ColumnElement
@@ -31,7 +32,7 @@ from eshopi_agent.persistence.workflows.models import (
     WorkflowScheduleApprovalRow,
     WorkflowScheduleBindingRow,
 )
-from eshopi_agent.persistence.workflows.runs import load_start_request
+from eshopi_agent.persistence.workflows.runs import load_start_request, schedule_cadence
 from eshopi_agent.shared.conversation_views import Scope
 from eshopi_agent.shared.delivery import Reason
 from eshopi_agent.shared.scheduling import StoredSchedule, first_slot
@@ -43,8 +44,11 @@ from eshopi_agent.workflows.schedule import (
     WORKFLOW,
     ScheduleRequest,
     ScheduleVersion,
+    schedule_id,
 )
 from eshopi_agent.workflows.skills import WORKFLOW_SKILLS, SkillRegistry
+
+RETIRE_WORKFLOW = "retire_workflow"
 
 type ScheduleOutcome = Literal["saved", "denied", "unverified"]
 
@@ -63,6 +67,8 @@ class LockedWorkflowSchedule:
             task_id=self.task.id,
             generation=self.grant.id,
             active=self.binding.grant_id is not None,
+            held=self.grant.held_at is not None,
+            singleton=self.binding.singleton,
         )
 
 
@@ -229,149 +235,260 @@ class PostgresWorkflowSchedules(PostgresStore):
         self._registry = registry
 
     async def prepare_schedule(
-        self, scope: Scope, slug: str, revision: int, cadence: StoredSchedule
+        self,
+        scope: Scope,
+        slug: str,
+        revision: int,
+        cadence: StoredSchedule,
+        assignments: list[str] | None = None,
+        task_id: UUID | None = None,
     ) -> ScheduleRequest | None:
         if not private_scope(scope):
             return None
         async with self._session() as session:
             start = await load_start_request(
-                session, scope, slug, revision, self._registry
+                session,
+                scope,
+                slug,
+                revision,
+                self._registry,
+                assignments,
+                recurring=True,
+                calendar_zone=cadence.time_zone,
             )
             if start is None:
                 return None
-            task_id = await session.scalar(
-                select(WorkflowScheduleBindingRow.task_id).where(
-                    WorkflowScheduleBindingRow.definition_id == start.definition_id
+            if task_id is None and not start.parameterized:
+                task_id = await session.scalar(
+                    select(WorkflowScheduleBindingRow.task_id).where(
+                        WorkflowScheduleBindingRow.definition_id == start.definition_id,
+                        WorkflowScheduleBindingRow.singleton,
+                    )
                 )
-            )
             if task_id is None:
-                version = ScheduleVersion(task_id=None, generation=None, active=False)
+                version = ScheduleVersion(
+                    task_id=None,
+                    generation=None,
+                    active=False,
+                    singleton=not start.parameterized,
+                )
             else:
                 current = await _owned_schedule(session, scope, task_id, lock=False)
-                if current is None:
+                if (
+                    current is None
+                    or current.binding.definition_id != start.definition_id
+                ):
                     return None
                 version = current.version()
             return ScheduleRequest(
-                slug=slug, start=start, cadence=cadence, current=version
+                slug=slug,
+                start=start,
+                cadence=cadence,
+                current=version,
+                proposed_task_id=uuid4() if task_id is None else None,
+            )
+
+    async def schedule_ids(self, scope: Scope, slug: str) -> tuple[UUID, ...]:
+        if not private_scope(scope):
+            return ()
+        async with self._session() as session:
+            return tuple(
+                await session.scalars(
+                    _scoped_binding(scope)
+                    .with_only_columns(WorkflowScheduleBindingRow.task_id)
+                    .where(WorkflowDefinitionRow.slug == slug)
+                    .order_by(WorkflowScheduleBindingRow.task_id)
+                )
             )
 
     async def prepare_pause(self, scope: Scope, slug: str) -> ScheduleRequest | None:
         if not private_scope(scope):
             return None
-        async with self._session() as session:
-            task_id = await session.scalar(
-                _scoped_binding(scope)
-                .with_only_columns(WorkflowScheduleBindingRow.task_id)
-                .where(WorkflowDefinitionRow.slug == slug)
-            )
-            if task_id is None:
+        if slug.startswith("schedule:"):
+            try:
+                task_id = schedule_id(slug)
+            except ValueError:
                 return None
+        else:
+            matches = await self.schedule_ids(scope, slug)
+            if len(matches) != 1:
+                return None
+            task_id = matches[0]
+        async with self._session() as session:
             current = await _owned_schedule(session, scope, task_id, lock=False)
             if current is None or current.binding.grant_id is None:
                 return None
-            return ScheduleRequest(slug=slug, current=current.version())
+            definition = await session.get(
+                WorkflowDefinitionRow, current.binding.definition_id
+            )
+            if definition is None:
+                return None
+            return ScheduleRequest(slug=definition.slug, current=current.version())
+
+    async def retire(
+        self, scope: Scope, delivery: str, request: ScheduleRequest
+    ) -> ScheduleOutcome:
+        """Trusted operator retirement. Never exposed as a generic task command."""
+        return await self.apply(scope, delivery, RETIRE_WORKFLOW, request)
 
     async def apply(
-        self, scope: Scope, delivery: str, operation: str, request: ScheduleRequest
+        self,
+        scope: Scope,
+        delivery: str,
+        operation: str,
+        request: ScheduleRequest,
+        *,
+        preview_fingerprint: str = "",
     ) -> ScheduleOutcome:
         if not private_scope(scope) or not original_delivery(scope, delivery):
             return "denied"
-        start = request.start
-        cadence = request.cadence
-        task_id = request.current.task_id
+        start, cadence = request.start, request.cadence
+        version = request.current
+        task_id = version.task_id or request.proposed_task_id
+        if task_id is None or (version.task_id and request.proposed_task_id):
+            return "denied"
         if operation == SCHEDULE_WORKFLOW:
-            if start is None or cadence is None or request.slug != start.slug:
+            if start is None or cadence is None or start.slug != request.slug:
                 return "denied"
         elif (
-            operation != PAUSE_WORKFLOW
-            or start is not None
-            or cadence is not None
-            or task_id is None
+            operation not in (PAUSE_WORKFLOW, RETIRE_WORKFLOW)
+            or start
+            or cadence
+            or version.task_id is None
         ):
             return "denied"
-
-        staged: ScheduleVersion | None = None
+        fingerprint = sha256(
+            (preview_fingerprint + request.model_dump_json()).encode()
+        ).hexdigest()
+        generation = uuid4() if start else version.generation
+        receipt = insert(ReceiptRow).values(
+            delivery_key=delivery,
+            actor_id=scope.actor,
+            chat_id=scope.chat,
+            bot_id=scope.bot,
+            operation=operation,
+            task_id=task_id,
+            original_generation=version.generation,
+            resulting_generation=generation,
+            outcome="saved",
+            preview_fingerprint=fingerprint,
+        )
         try:
             async with self._session.begin() as session:
-                current = (
-                    await _owned_schedule(session, scope, task_id, lock=True)
-                    if task_id
-                    else None
+                # The Bot can insert but never update receipts. Reserve the complete result
+                # first and roll it back with any failed authorization or mutation.
+                key = await session.scalar(
+                    receipt.on_conflict_do_nothing(
+                        index_elements=[ReceiptRow.delivery_key]
+                    ).returning(ReceiptRow.delivery_key)
                 )
-                if task_id is not None:
-                    if current is None or current.version() != request.current:
+                if key is None:
+                    # Preserve the 017 singleton confirmation response.
+                    if version.singleton and start and not start.parameterized:
                         return "denied"
+                    return (
+                        "saved"
+                        if await _matches_receipt(
+                            session,
+                            scope,
+                            delivery,
+                            operation,
+                            task_id,
+                            version.generation,
+                            fingerprint,
+                        )
+                        else "denied"
+                    )
+                current = None
+                if version.task_id:
+                    current = await _owned_schedule(session, scope, task_id, lock=True)
+                    if current is None or current.version() != version:
+                        raise ValueError("Stale schedule")
                     slug = await session.scalar(
                         select(WorkflowDefinitionRow.slug).where(
                             WorkflowDefinitionRow.id == current.binding.definition_id
                         )
                     )
-                    if slug != request.slug:
-                        return "denied"
-                elif request.current.generation is not None or request.current.active:
-                    return "denied"
-                if start is not None:
+                    if request.slug != slug:
+                        raise ValueError("Wrong definition")
+                elif (
+                    version.generation is not None
+                    or version.active
+                    or version.held
+                    or not start
+                    or version.singleton == start.parameterized
+                    or await session.scalar(
+                        select(WorkflowScheduleApprovalRow.task_id).where(
+                            WorkflowScheduleApprovalRow.task_id == task_id
+                        )
+                    )
+                    is not None
+                ):
+                    raise ValueError("Invalid creation")
+                if start and cadence and generation:
                     verified = await load_start_request(
-                        session, scope, start.slug, start.revision, self._registry
+                        session,
+                        scope,
+                        start.slug,
+                        start.revision,
+                        self._registry,
+                        pinned=start.effective_parameters,
+                        recurring=True,
+                        calendar_zone=cadence.time_zone,
                     )
                     if verified != start or (
-                        current is not None
-                        and current.binding.definition_id != start.definition_id
+                        current and current.binding.definition_id != start.definition_id
                     ):
-                        return "denied"
-                    if (
-                        current is None
-                        and await session.scalar(
-                            select(WorkflowScheduleBindingRow.task_id).where(
-                                WorkflowScheduleBindingRow.definition_id
-                                == start.definition_id
-                            )
-                        )
-                        is not None
-                    ):
-                        return "denied"
-                elif current is None or current.binding.grant_id is None:
-                    return "denied"
-                receipt = await session.scalar(
-                    insert(ReceiptRow)
-                    .values(delivery_key=delivery)
-                    .on_conflict_do_nothing(index_elements=[ReceiptRow.delivery_key])
-                    .returning(ReceiptRow.delivery_key)
-                )
-                if receipt is None:
-                    return "denied"
-
-                now = await database_now(session)
-                if start is not None and cadence is not None:
-                    staged = await _enable(
-                        session, scope, request, current, now, delivery
+                        raise ValueError("Invalid approval")
+                    await _enable(
+                        session,
+                        scope,
+                        request,
+                        current,
+                        await database_now(session),
+                        delivery,
+                        task_id,
+                        generation,
                     )
+                elif current:
+                    if operation == PAUSE_WORKFLOW and current.binding.grant_id is None:
+                        raise ValueError("Already paused")
+                    await _pause(session, current, await database_now(session))
+                    if operation == RETIRE_WORKFLOW:
+                        await session.flush()
+                        if not await session.scalar(
+                            select(
+                                func.retire_paused_binding(
+                                    task_id,
+                                    current.grant.id,
+                                    scope.actor,
+                                    scope.chat,
+                                    scope.bot,
+                                )
+                            )
+                        ):
+                            raise ValueError("Retirement denied")
+                        await session.delete(current.task)
                 else:
-                    assert current is not None
-                    await _pause(session, current, now)
-                    staged = current.version()
+                    raise ValueError("Invalid schedule")
             return "saved"
-        except ValueError:
+        except (ValueError, IntegrityError):
             return "denied"
         except SQLAlchemyError:
-            if staged is not None and staged.task_id is not None:
-                try:
-                    async with self._session() as verification:
-                        saved = await _owned_schedule(
-                            verification, scope, staged.task_id, lock=False
-                        )
-                        if (
-                            saved is not None
-                            and saved.version() == staged
-                            and (
-                                start is None
-                                or saved.binding.revision_id == start.revision_id
-                            )
-                            and await verification.get(ReceiptRow, delivery) is not None
-                        ):
-                            return "saved"
-                except SQLAlchemyError:
-                    pass
+            try:
+                async with self._session() as verification:
+                    if await _matches_receipt(
+                        verification,
+                        scope,
+                        delivery,
+                        operation,
+                        task_id,
+                        version.generation,
+                        fingerprint,
+                    ):
+                        return "saved"
+            except SQLAlchemyError:
+                pass
             return "unverified"
 
     async def revoke(self, scope: Scope, task_id: UUID, generation: UUID) -> bool:
@@ -386,6 +503,30 @@ class PostgresWorkflowSchedules(PostgresStore):
             return True
 
 
+async def _matches_receipt(
+    session: AsyncSession,
+    scope: Scope,
+    delivery: str,
+    operation: str,
+    task_id: UUID,
+    original_generation: UUID | None,
+    fingerprint: str,
+) -> bool:
+    actual = await session.get(ReceiptRow, delivery)
+    return (
+        actual is not None
+        and actual.actor_id == scope.actor
+        and actual.chat_id == scope.chat
+        and actual.bot_id == scope.bot
+        and actual.operation == operation
+        and actual.task_id == task_id
+        and actual.original_generation == original_generation
+        and actual.preview_fingerprint == fingerprint
+        and actual.outcome == "saved"
+        and actual.resulting_generation is not None
+    )
+
+
 async def _enable(
     session: AsyncSession,
     scope: Scope,
@@ -393,18 +534,22 @@ async def _enable(
     current: LockedWorkflowSchedule | None,
     now: datetime,
     delivery: str,
-) -> ScheduleVersion:
+    task_id: UUID,
+    generation: UUID,
+) -> None:
     start, cadence = request.start, request.cadence
     assert start is not None and cadence is not None
     schedule = cadence.schedule()
     slot = first_slot(schedule, now)
     if current is None:
         task = TaskRow(
-            id=uuid4(), owner_id=scope.actor, task_type=WORKFLOW, name=request.slug
+            id=task_id, owner_id=scope.actor, task_type=WORKFLOW, name=request.slug
         )
         grant = GrantRow(task_id=task.id)
         binding = WorkflowScheduleBindingRow(
-            task_id=task.id, definition_id=start.definition_id
+            task_id=task.id,
+            definition_id=start.definition_id,
+            singleton=request.current.singleton,
         )
         session.add(task)
     else:
@@ -418,7 +563,7 @@ async def _enable(
     task.time_zone = schedule.time_zone
     task.state = State.ENABLED
     task.next_due_at = slot.next_due
-    grant.id = uuid4()
+    grant.id = generation
     grant.actor_id, grant.chat_id, grant.bot_id = scope.actor, scope.chat, scope.bot
     grant.action = RUN_WORKFLOW
     grant.authorized_at = now
@@ -428,7 +573,7 @@ async def _enable(
     binding.approved_actions = [
         action.model_dump(mode="json") for action in start.actions
     ]
-    # Keep the 017 approval in the existing receipt transaction before the live FK changes.
+    # Insert the immutable generation before changing the live composite FK.
     approval = WorkflowScheduleApprovalRow(
         generation_id=grant.id,
         task_id=task.id,
@@ -438,17 +583,13 @@ async def _enable(
         actor_id=scope.actor,
         chat_id=scope.chat,
         bot_id=scope.bot,
-        effective_parameters={},
-        approved_targets={},
-        approved_purposes=[],
+        effective_parameters=start.effective_parameters,
+        approved_targets=start.approved_targets,
+        # A selector's budget purpose is not recurring authorization.
+        approved_purposes=[*start.recurring_consents],
         approved_actions=binding.approved_actions,
         legacy_backfill=False,
-        cadence={
-            "frequency": task.frequency,
-            "interval_minutes": task.interval_minutes,
-            "weekday": task.weekday,
-            "local_time": task.local_time.isoformat() if task.local_time else None,
-        },
+        cadence=schedule_cadence(task),
         timezone=task.time_zone,
     )
     session.add(approval)
@@ -458,4 +599,3 @@ async def _enable(
         session.add_all((grant, binding))
     if slot.gap is not None:
         stage_missed_local_time_gap(session, task, grant, slot.gap, now)
-    return ScheduleVersion(task_id=task.id, generation=grant.id, active=True)

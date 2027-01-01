@@ -170,3 +170,121 @@ def test_atomic_admission_replay_roles_and_pinned_revision(
             ).scalar_one()
             == 3
         )
+
+
+def test_scoped_parameters_admission_and_selection_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from eshopi_agent.bot.task_confirmation import Confirmation, Origin
+    from eshopi_agent.bot.workflows import WorkflowCommands
+    from tests.fixtures.workflow_v2 import SOURCE, Catalog, repeated
+
+    catalog = Catalog(SCOPE)
+    with (
+        isolated_database() as (url, connection, _),
+        restricted_roles(connection) as roles,
+    ):
+
+        async def verify() -> None:
+            async with (
+                scoped_store(PostgresWorkflowDefinitions(url), url) as owner,
+                scoped_store(
+                    PostgresWorkflowRuns(url, catalog.registry), url, roles["bot"]
+                ) as runs,
+            ):
+                for source in [SOURCE] + [
+                    repeated(second, reverse)
+                    for second in (b"literal: 3", b"parameter: other")
+                    for reverse in (True, False)
+                ]:
+                    await owner.save_revision(
+                        SCOPE, parse_definition(source, catalog.registry)
+                    )
+                pair = (
+                    repeated(b"parameter: other")
+                    .replace(
+                        b"steps:",
+                        b"  backup: {type: string, required: true, min_length: 1, max_length: 32}\nsteps:",
+                    )
+                    .replace(b"parameter: mailbox", b"parameter: backup", 1)
+                )
+                await owner.save_revision(
+                    SCOPE, parse_definition(pair, catalog.registry)
+                )
+                both = await runs.prepare(
+                    SCOPE, "stock", 6, ["mailbox=shop", "backup=support", "limit=3"]
+                )
+                assert (
+                    both
+                    and both.approved_targets["select"]
+                    != both.approved_targets["again"]
+                )
+                commands = WorkflowCommands(runs, Confirmation(lambda: 100))
+                for bad in (
+                    "",
+                    "mailbox=shop mailbox=support",
+                    "other=shop",
+                    "mailbox=unsafe-private",
+                    "mailbox=shop limit=02",
+                    "mailbox=shop enabled=True",
+                    "mailbox=shop limit=6",
+                    "mailbox='shop'",
+                    "mailbox=shop limit=",
+                ):
+                    assert await runs.prepare(SCOPE, "stock", 1, bad.split()) is None
+                    reply = await commands.command(
+                        Origin(SCOPE, KEY, 100), "/workflow_run stock@1 " + bad, 11
+                    )
+                    assert (
+                        "unsafe-private" not in reply.text
+                        and "/confirm" not in reply.text
+                    )
+                for revision in range(2, 6):
+                    assert (
+                        await runs.prepare(SCOPE, "stock", revision, ["mailbox=shop"])
+                        is None
+                    )
+                    assert await runs.prepare(
+                        SCOPE, "stock", revision, ["mailbox=shop", "limit=3"]
+                    )
+                first = await runs.prepare(
+                    SCOPE, "stock", 1, ["mailbox=shop", "enabled=false"]
+                )
+                second = await runs.prepare(
+                    SCOPE, "stock", 1, ["mailbox=support", "limit=4"]
+                )
+                assert (
+                    first
+                    and second
+                    and first.effective_parameters
+                    == {"mailbox": "shop", "limit": 2, "enabled": False}
+                )
+                assert "enabled" not in second.effective_parameters
+                original = catalog.entries["shop"]
+                catalog.entries["shop"] = catalog.entries["support"]
+                assert (await runs.admit(SCOPE, KEY, first)).outcome == "denied"
+                catalog.entries["shop"] = original
+                begin = runs._session.begin
+
+                @asynccontextmanager
+                async def lost() -> AsyncIterator[AsyncSession]:
+                    async with begin() as session:
+                        yield session
+                    raise OperationalError("commit", None, OSError())
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(runs._session, "begin", lost)
+                    accepted = await runs.admit(SCOPE, KEY, first)
+                assert accepted.run_id
+                del catalog.entries["shop"]
+                assert (await runs.admit(SCOPE, KEY, first)).run_id == accepted.run_id
+                assert (await runs.admit(SCOPE, KEY, second)).outcome == "denied"
+                assert (await runs.admit(SCOPE, "telegram:7:4:32", second)).created
+
+        asyncio.run(
+            verify(),
+            loop_factory=asyncio.SelectorEventLoop if sys.platform == "win32" else None,
+        )
+        assert connection.exec_driver_sql(
+            "select effective_parameters->>'mailbox' from workflow_runs order by manual_delivery_key"
+        ).scalars().all() == ["shop", "support"]

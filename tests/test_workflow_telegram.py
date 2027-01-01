@@ -115,3 +115,25 @@ def test_literal_workflow_routes_require_direct_authentic_confirmation() -> None
         ] * 2
 
     asyncio.run(verify())
+
+
+def test_manual_assignments_preserve_duplicates_and_do_not_echo_rejections() -> None:
+    from eshopi_agent.bot.task_confirmation import Origin
+
+    async def verify() -> None:
+        tasks = TaskManagement(SCOPE.actor, SCOPE.bot, None, MagicMock(), ())
+        tasks.confirmation._clock = lambda: NOW
+        store = MagicMock(spec=PostgresWorkflowRuns)
+        store.prepare.return_value = None
+        command = WorkflowCommands(store, tasks.confirmation)
+        reply = await command.command(
+            Origin(SCOPE, "telegram:71:41:11", NOW),
+            "/workflow_run stock@1 mailbox=shop mailbox=unsafe-private",
+            11,
+        )
+        assert "unsafe-private" not in reply.text
+        store.prepare.assert_awaited_once_with(
+            SCOPE, "stock", 1, ["mailbox=shop", "mailbox=unsafe-private"]
+        )
+
+    asyncio.run(verify())

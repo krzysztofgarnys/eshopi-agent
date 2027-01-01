@@ -17,11 +17,14 @@ class ScheduleVersion(ContractModel):
     task_id: UUID | None
     generation: UUID | None
     active: bool
+    held: bool = False
+    singleton: bool = True
 
 
 class ScheduleRequest(ContractModel):
     slug: Identifier
     current: ScheduleVersion
+    proposed_task_id: UUID | None = None
     start: StartRequest | None = None
     cadence: StoredSchedule | None = None
 
@@ -57,3 +60,16 @@ def parse_cadence(text: str) -> StoredSchedule:
             time_zone=fields[3],
         )
     raise ValueError("Invalid workflow schedule")
+
+
+def schedule_id(reference: str) -> UUID:
+    raw = reference.removeprefix("schedule:")
+    task = UUID(raw)
+    if reference != f"schedule:{task}":
+        raise ValueError("Invalid schedule reference")
+    return task
+
+
+def cadence_and_assignments(tokens: list[str]) -> tuple[StoredSchedule, list[str]]:
+    size = {"interval": 2, "daily": 3, "weekly": 4}.get(tokens[0], 0) if tokens else 0
+    return parse_cadence(" ".join(tokens[:size])), tokens[size:]

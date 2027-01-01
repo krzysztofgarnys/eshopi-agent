@@ -145,7 +145,8 @@ class Confirmation:
             if body.operation in {SEND, SEND_REPLY}:
                 signed = _render_outbound(body)
             else:
-                signed = f"{_plain_header(body)}\n{body.model_dump_json(indent=2, ensure_ascii=False)}"
+                indent = None if body.operation in WORKFLOW_OPERATIONS else 2
+                signed = f"{_plain_header(body)}\n{body.model_dump_json(indent=indent, ensure_ascii=False)}"
             preview = f"{signed}\n{PREVIEW_MARKER}{self._tag(signed)}"
             if len(preview.encode("utf-16-le")) // 2 <= MAX_PREVIEW_LENGTH:
                 return preview

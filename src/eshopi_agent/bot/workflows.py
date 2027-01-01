@@ -3,6 +3,7 @@
 import logging
 import re
 from datetime import datetime
+from hashlib import sha256
 from uuid import UUID
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -18,7 +19,8 @@ from eshopi_agent.workflows.schedule import (
     PAUSE_WORKFLOW,
     SCHEDULE_WORKFLOW,
     ScheduleRequest,
-    parse_cadence,
+    cadence_and_assignments,
+    schedule_id,
 )
 
 LOG = logging.getLogger(__name__)
@@ -130,6 +132,11 @@ class WorkflowCommands:
                             if revision.scheduled
                             else ""
                         )
+                        + (
+                            f" schedule:{revision.task_id} {revision.cadence} {revision.parameters}"
+                            if revision.task_id
+                            else ""
+                        )
                         for workflow in workflows
                         for revision in workflow.revisions
                     ]
@@ -143,10 +150,13 @@ class WorkflowCommands:
                     return TaskReply("Use /workflow_status <run-id>.")
                 run = await self._store.status(scope, run_id)
                 return _status(run) if run is not None else TaskReply(MISSING_RUN)
-            match = _START.fullmatch(argument)
+            tokens = argument.split()
+            match = _START.fullmatch(tokens[0]) if tokens else None
             if match is None or int(match[2]) > 2**31 - 1:
                 return TaskReply("Use /workflow_run <workflow-id>@<revision>.")
-            request = await self._store.prepare(scope, match[1], int(match[2]))
+            request = await self._store.prepare(
+                scope, match[1], int(match[2]), tokens[1:]
+            )
             if request is None:
                 return TaskReply("That workflow revision is unavailable.")
         except SQLAlchemyError:
@@ -157,6 +167,7 @@ class WorkflowCommands:
             )
             return TaskReply(UNAVAILABLE)
         note = f"One run of {request.slug}@{request.revision}. Private destination: chat {scope.chat}."
+        note += request.review_note()
         if not request.actions:
             note += " No protected actions."
         preview = self._confirmation.issue(
@@ -176,25 +187,43 @@ class WorkflowCommands:
         if self._schedules is None:
             return TaskReply(UNAVAILABLE)
         if command == "/workflow_pause":
-            if not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", argument):
-                return TaskReply("Use /workflow_pause <workflow-id>.")
+            if not re.fullmatch(
+                r"[a-z][a-z0-9-]{0,63}|schedule:[a-f0-9-]{36}", argument
+            ):
+                return TaskReply(
+                    "Use /workflow_pause schedule:<uuid> or <workflow-id>."
+                )
             request = await self._schedules.prepare_pause(origin.scope, argument)
+            if request is None and not argument.startswith("schedule:"):
+                choices = await self._schedules.schedule_ids(origin.scope, argument)
+                if len(choices) > 1:
+                    return _pages(
+                        [
+                            "Choose a schedule to pause.",
+                            *(f"/workflow_pause schedule:{task}" for task in choices),
+                        ]
+                    )
             operation = PAUSE_WORKFLOW
             note = f"Pause the schedule for {argument} and revoke future dispatch under its current grant."
         else:
-            fields = argument.split(maxsplit=1)
-            match = _START.fullmatch(fields[0]) if fields else None
+            fields = argument.split()
             try:
-                if len(fields) != 2 or match is None or int(match[2]) > 2**31 - 1:
+                task_id = (
+                    schedule_id(fields.pop(0))
+                    if fields and fields[0].startswith("schedule:")
+                    else None
+                )
+                match = _START.fullmatch(fields.pop(0)) if fields else None
+                if match is None or int(match[2]) > 2**31 - 1:
                     raise ValueError
-                cadence = parse_cadence(fields[1])
+                cadence, assignments = cadence_and_assignments(fields)
             except ValueError:
                 return TaskReply(
                     "Use /workflow_schedule <workflow-id>@<revision> with interval <minutes>, "
                     "daily <HH:MM> <IANA-time-zone>, or weekly <weekday> <HH:MM> <IANA-time-zone>."
                 )
             request = await self._schedules.prepare_schedule(
-                origin.scope, match[1], int(match[2]), cadence
+                origin.scope, match[1], int(match[2]), cadence, assignments, task_id
             )
             operation = SCHEDULE_WORKFLOW
             note = (
@@ -203,6 +232,8 @@ class WorkflowCommands:
             )
         if request is None:
             return TaskReply("That workflow schedule is unavailable.")
+        if request.start:
+            note += request.start.review_note()
         preview = self._confirmation.issue(
             origin,
             Prepared(Intent(operation, request.model_dump_json()), review_note=note),
@@ -229,7 +260,11 @@ class WorkflowCommands:
             except ValueError:
                 return TaskReply(BAD_CONFIRMATION)
             result = await self._schedules.apply(
-                scope, approval.delivery_key, approval.intent.operation, schedule
+                scope,
+                approval.delivery_key,
+                approval.intent.operation,
+                schedule,
+                preview_fingerprint=sha256(reply.text.encode()).hexdigest(),
             )
             LOG.info(
                 "update=%s actor=%s operation=workflow_schedule result=%s",
@@ -237,6 +272,13 @@ class WorkflowCommands:
                 scope.actor,
                 result,
             )
+            if result == "saved" and not schedule.current.singleton:
+                verb = (
+                    "paused" if approval.intent.operation == PAUSE_WORKFLOW else "saved"
+                )
+                return TaskReply(
+                    f"Workflow schedule {verb} for schedule:{schedule.proposed_task_id or schedule.current.task_id}."
+                )
             if result == "saved":
                 return TaskReply(
                     "Workflow schedule paused."

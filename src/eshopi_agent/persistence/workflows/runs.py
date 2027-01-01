@@ -13,22 +13,37 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eshopi_agent.persistence.database import PostgresStore, database_now
-from eshopi_agent.persistence.tasks.models import GrantRow, OccurrenceRow, ReceiptRow
+from eshopi_agent.persistence.tasks.models import (
+    GrantRow,
+    OccurrenceRow,
+    ReceiptRow,
+    TaskRow,
+)
 from eshopi_agent.persistence.workflows.models import (
     WorkflowAttemptRow,
     WorkflowDefinitionRow,
     WorkflowRevisionRow,
     WorkflowRunRow,
+    WorkflowScheduleApprovalRow,
     WorkflowScheduleBindingRow,
     WorkflowStepRow,
 )
 from eshopi_agent.shared.conversation_views import Scope
-from eshopi_agent.workflows.definitions import WorkflowDefinition
+from eshopi_agent.workflows.definitions import WorkflowDefinition, validate_document
 from eshopi_agent.workflows.manual import (
     StartRequest,
     original_delivery,
     private_scope,
     review_actions,
+)
+from eshopi_agent.workflows.parameters import (
+    Values,
+    approval_graph,
+    approved_snapshot,
+    effective_values,
+    parse_assignments,
+    reporting_windows,
+    resolve_targets,
 )
 from eshopi_agent.workflows.skills import WORKFLOW_SKILLS, SkillRegistry
 
@@ -46,6 +61,9 @@ class CatalogRevision:
     scheduled: bool
     paused: bool
     held: bool = False
+    task_id: UUID | None = None
+    cadence: str = ""
+    parameters: str = ""
 
 
 @dataclass(frozen=True)
@@ -120,7 +138,8 @@ class PostgresWorkflowRuns(PostgresStore):
                 select(
                     WorkflowDefinitionRow.slug,
                     WorkflowRevisionRow.revision,
-                    WorkflowScheduleBindingRow.revision_id == WorkflowRevisionRow.id,
+                    TaskRow,
+                    WorkflowScheduleApprovalRow.effective_parameters,
                     WorkflowScheduleBindingRow.grant_id.is_(None),
                     GrantRow.held_at.is_not(None),
                 )
@@ -130,18 +149,21 @@ class PostgresWorkflowRuns(PostgresStore):
                 )
                 .outerjoin(
                     WorkflowScheduleBindingRow,
-                    WorkflowScheduleBindingRow.definition_id
-                    == WorkflowDefinitionRow.id,
+                    WorkflowScheduleBindingRow.revision_id == WorkflowRevisionRow.id,
                 )
                 .outerjoin(
                     GrantRow,
                     and_(
                         GrantRow.task_id == WorkflowScheduleBindingRow.task_id,
-                        GrantRow.id == WorkflowScheduleBindingRow.grant_id,
                         GrantRow.actor_id == scope.actor,
                         GrantRow.chat_id == scope.chat,
                         GrantRow.bot_id == scope.bot,
                     ),
+                )
+                .outerjoin(TaskRow, TaskRow.id == GrantRow.task_id)
+                .outerjoin(
+                    WorkflowScheduleApprovalRow,
+                    WorkflowScheduleApprovalRow.generation_id == GrantRow.id,
                 )
                 .where(
                     WorkflowDefinitionRow.actor_id == scope.actor,
@@ -151,13 +173,19 @@ class PostgresWorkflowRuns(PostgresStore):
                 .order_by(WorkflowDefinitionRow.slug, WorkflowRevisionRow.revision)
             )
             catalog: dict[str, list[CatalogRevision]] = {}
-            for slug, revision, scheduled, paused, held in rows:
+            for slug, revision, task, values, paused, held in rows:
                 catalog.setdefault(slug, []).append(
                     CatalogRevision(
                         revision,
-                        scheduled is True,
-                        scheduled is True and paused,
-                        scheduled is True and held,
+                        task is not None,
+                        task is not None and paused,
+                        task is not None and held,
+                        task.id if task else None,
+                        task.schedule().label() if task else "",
+                        " ".join(
+                            f"{key}={value}"
+                            for key, value in sorted((values or {}).items())
+                        ),
                     )
                 )
         return tuple(
@@ -166,13 +194,17 @@ class PostgresWorkflowRuns(PostgresStore):
         )
 
     async def prepare(
-        self, scope: Scope, slug: str, revision: int
+        self,
+        scope: Scope,
+        slug: str,
+        revision: int,
+        assignments: list[str] | None = None,
     ) -> StartRequest | None:
         if not private_scope(scope):
             return None
         async with self._session() as session:
             return await load_start_request(
-                session, scope, slug, revision, self._registry
+                session, scope, slug, revision, self._registry, assignments
             )
 
     async def admit(
@@ -212,8 +244,19 @@ class PostgresWorkflowRuns(PostgresStore):
 
                 # A duplicate may retrieve history even when a contract is no longer available.
                 # Only a new admission must recompile its approved action set.
-                definition = WorkflowDefinition.model_validate(row.definition)
-                if review_actions(definition, self._registry) != request.actions:
+                definition = validate_document(
+                    row.definition, self._registry, row.format_version
+                )
+                verified = await build_start_request(
+                    session,
+                    scope,
+                    row,
+                    definition,
+                    self._registry,
+                    request.effective_parameters,
+                    lock=True,
+                )
+                if verified != request:
                     raise _AdmissionDenied
                 run_id = uuid4()
                 now = await database_now(session)
@@ -227,6 +270,12 @@ class PostgresWorkflowRuns(PostgresStore):
                         revision_id=row.id,
                         trigger_kind="manual",
                         manual_delivery_key=delivery,
+                        effective_parameters=request.effective_parameters,
+                        approved_targets=request.approved_targets,
+                        trigger_instant=now,
+                        reporting_windows=reporting_windows(
+                            request.reporting_zones, now
+                        ),
                         approved_actions=request.model_dump(mode="json")["actions"],
                         status="queued",
                         created_at=now,
@@ -349,6 +398,11 @@ async def load_start_request(
     slug: str,
     revision: int,
     registry: SkillRegistry,
+    assignments: list[str] | None = None,
+    *,
+    pinned: Values | None = None,
+    recurring: bool = False,
+    calendar_zone: str | None = None,
 ) -> StartRequest | None:
     row = (
         await session.execute(_revision_query(scope, slug, revision))
@@ -356,17 +410,77 @@ async def load_start_request(
     if row is None:
         return None
     try:
-        definition = WorkflowDefinition.model_validate(row.definition)
-        actions = review_actions(definition, registry)
+        definition = validate_document(row.definition, registry, row.format_version)
+        if definition.workflow.id != slug:
+            return None
+        values = (
+            parse_assignments(definition, assignments or [])
+            if pinned is None
+            else pinned
+        )
+        return await build_start_request(
+            session,
+            scope,
+            row,
+            definition,
+            registry,
+            values,
+            lock=pinned is not None,
+            recurring=recurring,
+            calendar_zone=calendar_zone,
+        )
     except (KeyError, ValueError):
         return None
+
+
+async def build_start_request(
+    session: AsyncSession,
+    scope: Scope,
+    row: WorkflowRevisionRow,
+    definition: WorkflowDefinition,
+    registry: SkillRegistry,
+    supplied: Values,
+    *,
+    lock: bool,
+    recurring: bool = False,
+    calendar_zone: str | None = None,
+) -> StartRequest:
+    values = effective_values(definition, supplied)
+    dependencies, zones = approval_graph(
+        definition, registry, values, calendar_zone, None if lock else supplied
+    )
+    targets = await resolve_targets(session, scope, registry, dependencies, lock=lock)
+    skills = [
+        registry.resolve(step.skill, step.contract_version) for step in definition.steps
+    ]
     return StartRequest(
         definition_id=row.definition_id,
         revision_id=row.id,
-        slug=slug,
-        revision=revision,
-        actions=actions,
+        slug=definition.workflow.id,
+        revision=row.revision,
+        actions=review_actions(definition, registry),
+        effective_parameters=values,
+        approved_targets=approved_snapshot(definition, registry, targets),
+        reporting_zones=zones,
+        parameterized=bool(definition.parameters),
+        purposes=sorted({skill.selector.purpose for skill in skills if skill.selector}),
+        recurring_consents=sorted(
+            {
+                skill.recurring_consent
+                for skill in skills
+                if recurring and skill.recurring_consent
+            }
+        ),
     )
+
+
+def schedule_cadence(task: TaskRow) -> Values:
+    return {
+        "frequency": task.frequency,
+        "interval_minutes": task.interval_minutes,
+        "weekday": task.weekday,
+        "local_time": task.local_time.isoformat() if task.local_time else None,
+    }
 
 
 async def enqueue_workflow_occurrence(
@@ -378,16 +492,59 @@ async def enqueue_workflow_occurrence(
     registry: SkillRegistry,
 ) -> UUID | None:
     revision = await session.get(WorkflowRevisionRow, binding.revision_id)
-    if revision is None:
+    approval = await session.get(WorkflowScheduleApprovalRow, occurrence.grant_id)
+    task = await session.get(TaskRow, binding.task_id)
+    if (
+        revision is None
+        or approval is None
+        or task is None
+        or task.time_zone != approval.timezone
+        or approval.cadence != schedule_cadence(task)
+        or (
+            approval.actor_id,
+            approval.chat_id,
+            approval.bot_id,
+            approval.task_id,
+            approval.definition_id,
+            approval.revision_id,
+            approval.generation_id,
+        )
+        != (
+            scope.actor,
+            scope.chat,
+            scope.bot,
+            binding.task_id,
+            binding.definition_id,
+            binding.revision_id,
+            binding.grant_id,
+        )
+        or occurrence.task_id != binding.task_id
+    ):
         return None
     try:
-        definition = WorkflowDefinition.model_validate(revision.definition)
-        actions = review_actions(definition, registry)
+        definition = validate_document(
+            revision.definition, registry, revision.format_version
+        )
+        start = await build_start_request(
+            session,
+            scope,
+            revision,
+            definition,
+            registry,
+            approval.effective_parameters,
+            lock=True,
+            recurring=True,
+            calendar_zone=approval.timezone,
+        )
     except (KeyError, ValueError):
         return None
-    if [
-        action.model_dump(mode="json") for action in actions
-    ] != binding.approved_actions:
+    if (
+        start.effective_parameters != approval.effective_parameters
+        or start.approved_targets != approval.approved_targets
+        or start.recurring_consents != approval.approved_purposes
+        or start.model_dump(mode="json")["actions"] != approval.approved_actions
+        or binding.approved_actions != approval.approved_actions
+    ):
         return None
     run_id = uuid4()
     await session.execute(
@@ -402,7 +559,13 @@ async def enqueue_workflow_occurrence(
             occurrence_id=occurrence.id,
             schedule_task_id=occurrence.task_id,
             grant_id=occurrence.grant_id,
-            approved_actions=binding.approved_actions,
+            approved_actions=approval.approved_actions,
+            effective_parameters=approval.effective_parameters,
+            approved_targets=approval.approved_targets,
+            trigger_instant=occurrence.due_at,
+            reporting_windows=reporting_windows(
+                start.reporting_zones, occurrence.due_at
+            ),
             status="queued",
             created_at=now,
             updated_at=now,
@@ -467,6 +630,8 @@ async def _matching_run(
                 WorkflowRunRow.revision_id == request.revision_id,
                 WorkflowDefinitionRow.slug == request.slug,
                 WorkflowRevisionRow.revision == request.revision,
+                WorkflowRunRow.effective_parameters == request.effective_parameters,
+                WorkflowRunRow.approved_targets == request.approved_targets,
                 WorkflowRunRow.approved_actions
                 == request.model_dump(mode="json")["actions"],
             )

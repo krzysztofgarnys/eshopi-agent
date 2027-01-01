@@ -3,14 +3,23 @@
 import json
 import math
 import re
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import Field, JsonValue, TypeAdapter, ValidationError
+from pydantic import (
+    Field,
+    JsonValue,
+    PrivateAttr,
+    TypeAdapter,
+    ValidationError,
+    model_validator,
+)
 
 from eshopi_agent.workflows.skills import (
     SKILL_ID_PATTERN,
     WORKFLOW_SKILLS,
     ContractModel,
+    ParameterRule,
+    Skill,
     SkillRegistry,
     preserve_json_types,
 )
@@ -121,15 +130,123 @@ class ReferenceBinding(ContractModel):
     source: OutputReference = Field(alias="from")
 
 
+ParameterName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")]
+type Scalar = str | int | bool
+
+
+class Parameter(ContractModel):
+    type: Literal["integer", "string", "boolean"]
+    required: bool
+    default: Scalar | None = None
+    minimum: int | None = None
+    maximum: int | None = None
+    min_length: int | None = Field(default=None, ge=0)
+    max_length: int | None = Field(default=None, ge=0)
+    enum: list[Scalar] | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def check_declaration(self) -> Self:
+        if any(getattr(self, key) is None for key in self.model_fields_set):
+            raise ValueError("Null parameter field")
+        if self.required and self.default is not None:
+            raise ValueError("Required parameter with default")
+        for kind, lo, hi in (
+            ("integer", self.minimum, self.maximum),
+            ("string", self.min_length, self.max_length),
+        ):
+            if (self.type != kind and (lo is not None or hi is not None)) or (
+                lo is not None and hi is not None and lo > hi
+            ):
+                raise ValueError("Invalid parameter bounds")
+        if self.enum:
+            if len(set(self.enum)) != len(self.enum):
+                raise ValueError("Duplicate enum")
+            for value in self.enum:
+                self.validate_value(value)
+        if self.default is not None:
+            self.validate_value(self.default)
+        return self
+
+    def validate_value(self, value: object) -> Scalar:
+        if type(value) is not {"integer": int, "string": str, "boolean": bool}[
+            self.type
+        ] or not isinstance(value, (int, str)):
+            raise ValueError("Wrong parameter type")
+        if isinstance(value, str):
+            if (
+                not value
+                or len(value) < (self.min_length or 0)
+                or (self.max_length is not None and len(value) > self.max_length)
+            ):
+                raise ValueError("Invalid parameter length")
+        elif (self.minimum is not None and value < self.minimum) or (
+            self.maximum is not None and value > self.maximum
+        ):
+            raise ValueError("Invalid parameter range")
+        if self.enum and value not in self.enum:
+            raise ValueError("Invalid choice")
+        return value
+
+    def check_destination(
+        self, rule: ParameterRule, shape: dict[str, Any], required: bool
+    ) -> None:
+        if required and not self.required and self.default is None:
+            raise ValueError("Optional parameter cannot satisfy required input")
+        if shape.get("type") != self.type:
+            raise ValueError("Invalid parameter type")
+        if (rule.purpose == "scalar") != (self.type in ("integer", "boolean")):
+            raise ValueError("Invalid parameter purpose")
+        if self.type == "string" and self.max_length == 0:
+            raise ValueError("Empty string parameter")
+        if self.enum is not None:
+            return  # Each member is checked by the actual field adapter.
+        if rule.purpose == "choice" or "enum" in shape or "const" in shape:
+            raise ValueError("Unproven choice")
+        for key, bound in (
+            ("minimum", self.minimum),
+            ("maximum", self.maximum),
+            ("minLength", self.min_length),
+            ("maxLength", self.max_length),
+        ):
+            if key in shape and (
+                bound is None
+                or (bound < shape[key] if key.startswith("min") else bound > shape[key])
+            ):
+                raise ValueError("Parameter outside input bounds")
+        if shape.keys() - {"type", "minimum", "maximum", "minLength", "maxLength"}:
+            raise ValueError("Unproven constraint")
+
+
+class ParameterBinding(ContractModel):
+    parameter: ParameterName
+
+
 class DefinitionStep(ContractModel):
     id: Identifier
     skill: SkillIdentifier
     contract_version: int = Field(ge=1, le=2**31 - 1)
-    inputs: dict[str, LiteralBinding | ReferenceBinding]
+    inputs: dict[str, LiteralBinding | ReferenceBinding | ParameterBinding]
 
 
 class WorkflowDefinition(ContractModel):
-    format_version: Literal[1]
+    format_version: Literal[1, 2]
+    parameters: dict[ParameterName, Parameter] = Field(default_factory=dict)
+    _registry: SkillRegistry = PrivateAttr(default=WORKFLOW_SKILLS)
+
+    @model_validator(mode="before")
+    @classmethod
+    def check_version(cls, data: Any) -> Any:
+        if (
+            not isinstance(data, dict)
+            or type(data.get("format_version")) is not int
+            or (data["format_version"] == 1 and "parameters" in data)
+        ):
+            raise ValueError("Invalid version")
+        return data
+
+    def revalidate(self) -> "WorkflowDefinition":
+        return validate_document(self.normalized(), self._registry)
+
     workflow: WorkflowMetadata
     steps: list[DefinitionStep] = Field(min_length=1, max_length=32)
 
@@ -209,7 +326,24 @@ def _reference_shape(reference: OutputReference, source: dict[str, Any]) -> Any:
     return _contract_shape(node, source)
 
 
+def _check_intersection(domains: list[dict[str, Any]]) -> None:
+    lower = max((d["minimum"] for d in domains if "minimum" in d), default=None)
+    upper = min((d["maximum"] for d in domains if "maximum" in d), default=None)
+    enums = [set(d["enum"]) for d in domains if "enum" in d]
+    if (lower is not None and upper is not None and lower > upper) or (
+        enums
+        and not any(
+            (lower is None or value >= lower) and (upper is None or value <= upper)
+            for value in set.intersection(*enums)
+        )
+    ):
+        raise ValueError("Incompatible selector limits")
+
+
 def _validate_steps(definition: WorkflowDefinition, registry: SkillRegistry) -> None:
+    used: set[str] = set()
+    selectors: dict[str, list[dict[str, Any]]] = {}
+    producers: dict[str, Skill] = {}
     previous_outputs: dict[str, dict[str, Any]] = {}
     for position, step in enumerate(definition.steps, start=1):
         try:
@@ -228,8 +362,36 @@ def _validate_steps(definition: WorkflowDefinition, registry: SkillRegistry) -> 
         literals = {}
         try:
             for name, binding in step.inputs.items():
+                expected = _contract_shape(schema["properties"][name], schema)
+                kind = dict(skill.input_kinds).get(name)
+                if kind and not isinstance(binding, ReferenceBinding):
+                    raise ValueError("Semantic input requires an output")
+                adapter = TypeAdapter[object](fields[name].rebuild_annotation())
+                limits = (
+                    selectors.setdefault(skill.selector.purpose, [])
+                    if skill.selector and name == skill.selector.limit_input
+                    else None
+                )
+                if isinstance(binding, ParameterBinding):
+                    parameter = definition.parameters[binding.parameter]
+                    rule = {r.name: r for r in skill.parameters}[name]
+                    parameter.check_destination(
+                        rule, expected, fields[name].is_required()
+                    )
+                    values = list(parameter.enum or [])
+                    if parameter.default is not None:
+                        values.append(parameter.default)
+                    for value in values:
+                        adapter.validate_python(value, strict=True)
+                        if rule.purpose == "choice" and value not in rule.choices:
+                            raise ValueError("Unreviewed choice")
+                    if limits is not None:
+                        limits.append(parameter.model_dump(exclude_none=True))
+                    used.add(binding.parameter)
+                    continue
                 if isinstance(binding, LiteralBinding):
-                    adapter = TypeAdapter[object](fields[name].rebuild_annotation())
+                    if limits is not None:
+                        limits.append({"enum": [binding.literal]})
                     validated = adapter.validate_python(binding.literal, strict=True)
                     preserve_json_types(
                         binding.literal,
@@ -237,10 +399,20 @@ def _validate_steps(definition: WorkflowDefinition, registry: SkillRegistry) -> 
                     )
                     literals[name] = binding.literal
                     continue
+                if limits is not None:
+                    # Selection budgets must be known before any producing step runs.
+                    raise ValueError("Unresolved selector limit")
                 reference = binding.source
                 source = previous_outputs[reference.step]
                 actual = _reference_shape(reference, source)
-                expected = _contract_shape(schema["properties"][name], schema)
+                if (
+                    kind
+                    and dict(producers[reference.step].output_kinds).get(
+                        ".".join(reference.path)
+                    )
+                    != kind
+                ):
+                    raise ValueError("Incompatible semantic kind")
                 if actual != expected:
                     raise ValueError("Incompatible reference")
             if len(literals) == len(step.inputs):
@@ -248,6 +420,26 @@ def _validate_steps(definition: WorkflowDefinition, registry: SkillRegistry) -> 
         except (KeyError, ValueError, RecursionError):
             raise DefinitionError("invalid_input_binding", position) from None
         previous_outputs[step.id] = skill.output.model_json_schema(mode="serialization")
+        producers[step.id] = skill
+    if used != definition.parameters.keys():
+        raise DefinitionError("unused_parameter")
+    for domains in selectors.values():
+        try:
+            _check_intersection(domains)
+        except ValueError:
+            raise DefinitionError("incompatible_limits") from None
+
+
+def validate_document(
+    data: object, registry: SkillRegistry, version: int | None = None
+) -> WorkflowDefinition:
+    validate_safe_values(data, ())
+    definition = WorkflowDefinition.model_validate(data)
+    if version is not None and version != definition.format_version:
+        raise DefinitionError("invalid_version")
+    _validate_steps(definition, registry)
+    definition._registry = registry
+    return definition
 
 
 def parse_definition(
@@ -264,7 +456,7 @@ def parse_definition(
         # A YAML boolean must not compare equal to the integer version.
         if not isinstance(data, dict) or type(data.get("format_version")) is not int:
             raise DefinitionError("invalid_schema", section=" at format_version")
-        definition = WorkflowDefinition.model_validate(data)
+        definition = validate_document(data, registry)
     except DefinitionError:
         raise
     except ValidationError as exc:
@@ -282,5 +474,4 @@ def parse_definition(
         raise DefinitionError("invalid_schema", section=safe_section) from None
     except (ValueError, OverflowError, RecursionError):
         raise DefinitionError("invalid_yaml_or_schema") from None
-    _validate_steps(definition, registry)
     return definition

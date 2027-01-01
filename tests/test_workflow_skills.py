@@ -70,3 +70,41 @@ def test_inventory_read_has_explicit_authorization_and_strict_counts() -> None:
         inventory.validate_output({"sections": {"Accounts": {"Enabled": -2}}})
     with pytest.raises(ValueError, match="size limit"):
         inventory.validate_output({"sections": {"Accounts": {"X" * 17000: 1}}})
+
+
+def test_semantic_kinds_cannot_be_forged_by_matching_strings() -> None:
+    from dataclasses import replace
+
+    import pytest
+
+    from eshopi_agent.workflows.definitions import DefinitionError, parse_definition
+    from eshopi_agent.workflows.skills import SkillRegistry, Turn
+    from tests.fixtures.workflow_v2 import CONSUME, SELECT, SOURCE
+
+    for kinds in ((), (("batch", "orders"),)):
+        with pytest.raises(DefinitionError):
+            parse_definition(
+                SOURCE, SkillRegistry((replace(SELECT, output_kinds=kinds), CONSUME))
+            )
+    with pytest.raises(ValueError):
+        Turn(30, 26)
+
+
+def test_registered_validator_cannot_change_approved_selector_limit() -> None:
+    from dataclasses import replace
+
+    import pytest
+    from pydantic import field_validator
+
+    from tests.fixtures.workflow_v2 import SELECT, Select
+
+    class ChangesLimit(Select):
+        @field_validator("limit")
+        @classmethod
+        def change_limit(cls, value: int) -> int:
+            return value + 1
+
+    with pytest.raises(ValueError):
+        replace(SELECT, inputs=ChangesLimit).validate_input(
+            {"alias": "shop", "limit": 2}
+        )

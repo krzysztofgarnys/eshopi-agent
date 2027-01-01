@@ -582,3 +582,365 @@ def test_workflow_materialization_uses_existing_dst_gap_policy(
         verify(),
         loop_factory=asyncio.SelectorEventLoop if sys.platform == "win32" else None,
     )
+
+
+@pytest.mark.postgres
+def test_parameterized_schedule_identity_replay_and_retirement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from collections.abc import AsyncIterator
+    from contextlib import asynccontextmanager
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from tests.fixtures.workflow_v2 import Catalog, repeated
+
+    catalog = Catalog(SCOPE)
+    with (
+        isolated_database() as (url, connection, _),
+        restricted_roles(connection) as roles,
+    ):
+
+        async def verify() -> None:
+            async with (
+                scoped_store(PostgresWorkflowDefinitions(url), url) as owner,
+                scoped_store(
+                    PostgresWorkflowSchedules(url, catalog.registry), url, roles["bot"]
+                ) as bot,
+                scoped_store(
+                    PostgresWorkflowSchedules(url, catalog.registry), url, roles["bot"]
+                ) as second,
+                scoped_store(
+                    PostgresWorkflowRuns(url, catalog.registry), url, roles["bot"]
+                ) as runs,
+                scoped_store(
+                    PostgresScheduledStore(url, workflow_skills=catalog.registry),
+                    url,
+                    roles["worker"],
+                ) as worker,
+            ):
+                await owner.save_revision(
+                    SCOPE, parse_definition(repeated(), catalog.registry)
+                )
+                now = 1000
+                confirmation = Confirmation(lambda: now)
+                commands = WorkflowCommands(runs, confirmation, bot)
+                other = WorkflowCommands(runs, confirmation, second)
+
+                async def preview(key: int, command: str) -> PreviewReply:
+                    text = (
+                        await commands.command(
+                            Origin(SCOPE, f"telegram:7:4:{key}", now), command, key
+                        )
+                    ).text
+                    return PreviewReply(text, SCOPE.bot, SCOPE.chat)
+
+                create = "/workflow_schedule stock@1 interval 15 mailbox=shop"
+                assert "/confirm" not in (await preview(10, create)).text
+                create += " limit=3"
+                reply = await preview(11, create)
+                assert "/confirm" in reply.text
+                assert (
+                    await commands.confirm(
+                        SCOPE, PreviewReply(reply.text + "x", 7, 4), 12
+                    )
+                ).text == BAD_CONFIRMATION
+                a, b = await asyncio.gather(
+                    commands.confirm(SCOPE, reply, 13), other.confirm(SCOPE, reply, 14)
+                )
+                task = connection.exec_driver_sql("select id from tasks").scalar_one()
+                assert (
+                    str(task) in a.text and a.text == b.text and str(task) in reply.text
+                )
+                assert (
+                    await commands.confirm(SCOPE, await preview(11, create), 16)
+                ).text == BAD_CONFIRMATION
+                original = bot._session.begin
+
+                @asynccontextmanager
+                async def lost() -> AsyncIterator[AsyncSession]:
+                    async with original() as session:
+                        yield session
+                    raise OperationalError("commit", None, OSError())
+
+                fresh = await preview(17, create)
+                with monkeypatch.context() as patch:
+                    patch.setattr(bot._session, "begin", lost)
+                    result = await commands.confirm(SCOPE, fresh, 18)
+                sibling = connection.exec_driver_sql(
+                    "select id from tasks where id<>%s", (task,)
+                ).scalar_one()
+                assert str(sibling) in result.text
+                listing = await preview(19, "/workflows")
+                assert all(
+                    x in listing.text for x in (str(task), str(sibling), "shop", "15")
+                )
+                choices = await preview(20, "/workflow_pause stock")
+                assert (
+                    "/confirm" not in choices.text
+                    and str(sibling) in choices.text
+                    and str(task) in choices.text
+                )
+                edit = f"/workflow_schedule schedule:{task} stock@1 interval 20 mailbox=support"
+                assert "/confirm" not in (await preview(21, edit)).text
+                stale = await preview(22, edit + " limit=3")
+                pause = await preview(23, f"/workflow_pause schedule:{task}")
+                assert "paused" in (await commands.confirm(SCOPE, pause, 24)).text
+                assert (
+                    await commands.confirm(SCOPE, stale, 25)
+                ).text == BAD_CONFIRMATION
+                assert "/confirm" not in (await preview(26, edit)).text
+                resume = await preview(27, edit + " limit=3")
+                assert str(task) in (await commands.confirm(SCOPE, resume, 28)).text
+                assert (await commands.confirm(SCOPE, reply, 29)).text == a.text
+                assert "paused" in (await commands.confirm(SCOPE, pause, 30)).text
+                assert (
+                    connection.exec_driver_sql(
+                        "select count(*) from tasks where state='enabled'"
+                    ).scalar_one()
+                    == 2
+                )
+                connection.exec_driver_sql(
+                    "update tasks set next_due_at=clock_timestamp() where id=%s",
+                    (task,),
+                )
+                connection.commit()
+                assert await worker.materialize(IDENTITY) == 1
+                claim = await worker.claim(IDENTITY)
+                assert claim
+                run = await worker.handoff_workflow(claim, IDENTITY)
+                assert run
+                assert connection.exec_driver_sql(
+                    "select effective_parameters, trigger_instant=o.due_at from workflow_runs r join scheduled_occurrences o on r.occurrence_id=o.id"
+                ).one() == ({"mailbox": "support", "limit": 3}, True)
+                current = await bot.prepare_pause(SCOPE, f"schedule:{task}")
+                assert current
+                assert await bot.retire(SCOPE, "telegram:7:4:31", current) == "saved"
+                assert await bot.retire(SCOPE, "telegram:7:4:31", current) == "saved"
+                assert (await commands.confirm(SCOPE, reply, 32)).text == a.text
+                assert (await commands.confirm(SCOPE, resume, 33)).text.endswith(
+                    str(task) + "."
+                )
+                assert (
+                    connection.exec_driver_sql("select id from tasks").scalar_one()
+                    == sibling
+                )
+                assert (
+                    connection.exec_driver_sql(
+                        "select count(*) from workflow_schedule_approvals"
+                    ).scalar_one()
+                    == 3
+                )
+                assert await bot.prepare_pause(SCOPE, "stock")
+                now += 300
+                assert (
+                    await commands.confirm(SCOPE, reply, 34)
+                ).text == BAD_CONFIRMATION
+                async with scoped_store(
+                    PostgresWorkflowExecution(url, catalog.registry),
+                    url,
+                    roles["worker"],
+                ) as execution:
+                    old = await execution.claim(IDENTITY)
+                    assert old and old.context.run_id == run
+                    assert (
+                        await execution.permit(
+                            old,
+                            catalog.registry.descriptors[0],
+                            AsyncMock(return_value=True),
+                        )
+                        is None
+                    )
+
+        asyncio.run(
+            verify(),
+            loop_factory=asyncio.SelectorEventLoop if sys.platform == "win32" else None,
+        )
+
+
+@pytest.mark.postgres
+def test_conflicting_pinned_limits_and_singleton_creation_race() -> None:
+    from tests.fixtures.workflow_v2 import Catalog, repeated
+
+    catalog = Catalog(SCOPE)
+    registry = SkillRegistry(
+        (*catalog.registry.descriptors, *WORKFLOW_SKILLS.descriptors),
+        resolve_resource=catalog.resolve,
+    )
+    with (
+        isolated_database() as (url, connection, _),
+        restricted_roles(connection) as roles,
+    ):
+
+        async def verify() -> None:
+            async with (
+                scoped_store(PostgresWorkflowDefinitions(url), url) as owner,
+                scoped_store(
+                    PostgresWorkflowSchedules(url, registry), url, roles["bot"]
+                ) as bot,
+                scoped_store(
+                    PostgresScheduledStore(url, workflow_skills=registry),
+                    url,
+                    roles["worker"],
+                ) as worker,
+            ):
+                await owner.save_revision(SCOPE, parse_definition(workflow_yaml()))
+                await owner.save_revision(
+                    SCOPE,
+                    parse_definition(repeated(b"parameter: other", True), registry),
+                )
+                cadence = parse_cadence("interval 5")
+                left = await bot.prepare_schedule(SCOPE, "daily-report", 1, cadence)
+                right = await bot.prepare_schedule(SCOPE, "daily-report", 1, cadence)
+                assert left and right
+                assert sorted(
+                    await asyncio.gather(
+                        bot.apply(SCOPE, "telegram:7:4:51", SCHEDULE_WORKFLOW, left),
+                        bot.apply(SCOPE, "telegram:7:4:52", SCHEDULE_WORKFLOW, right),
+                    )
+                ) == ["denied", "saved"]
+                assert (
+                    await bot.prepare_schedule(
+                        SCOPE, "stock", 1, cadence, ["mailbox=shop"]
+                    )
+                    is None
+                )
+                request = await bot.prepare_schedule(
+                    SCOPE, "stock", 1, cadence, ["mailbox=shop", "limit=3"]
+                )
+                assert request and request.proposed_task_id
+                assert (
+                    await bot.apply(
+                        SCOPE, "telegram:7:4:53", SCHEDULE_WORKFLOW, request
+                    )
+                    == "saved"
+                )
+                # Corrupt only the owner's disposable fixture. Handoff must fail closed.
+                connection.exec_driver_sql(
+                    "UPDATE workflow_schedule_approvals SET effective_parameters=jsonb_set(effective_parameters,'{limit}','2') WHERE task_id=%s",
+                    (request.proposed_task_id,),
+                )
+                connection.exec_driver_sql(
+                    "UPDATE tasks SET next_due_at=clock_timestamp() WHERE id=%s",
+                    (request.proposed_task_id,),
+                )
+                connection.commit()
+                assert await worker.materialize(IDENTITY) == 1
+                claim = await worker.claim(IDENTITY)
+                assert claim and await worker.handoff_workflow(claim, IDENTITY) is None
+                assert (
+                    connection.exec_driver_sql(
+                        "select count(*) from workflow_runs"
+                    ).scalar_one()
+                    == 0
+                )
+                assert (
+                    connection.exec_driver_sql(
+                        "select count(*) from mutation_receipts"
+                    ).scalar_one()
+                    == 2
+                )
+
+        asyncio.run(
+            verify(),
+            loop_factory=asyncio.SelectorEventLoop if sys.platform == "win32" else None,
+        )
+
+
+@pytest.mark.postgres
+def test_calendar_context_uses_original_due_day_and_schedule_zone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pydantic import Field
+
+    from eshopi_agent.workflows.skills import ParameterRule
+
+    class Calendar(ContractModel):
+        zone: str = Field(min_length=1, max_length=128)
+
+    descriptor = Skill(
+        "fixture.calendar",
+        1,
+        "Period",
+        Calendar,
+        Calendar,
+        Effect.PURE,
+        None,
+        RetryPolicy(1, 5),
+        parameters=(ParameterRule("zone", "timezone"),),
+        reporting_input="zone",
+    )
+    registry = SkillRegistry((descriptor,))
+    source = b"""format_version: 2
+workflow: {id: period, name: Period}
+parameters:
+  zone: {type: string, required: false, default: UTC, min_length: 1, max_length: 128}
+steps:
+  - {id: period, skill: fixture.calendar, contract_version: 1, inputs: {zone: {parameter: zone}}}
+"""
+    with (
+        isolated_database() as (url, connection, _),
+        restricted_roles(connection) as roles,
+    ):
+
+        async def verify() -> None:
+            async with (
+                scoped_store(PostgresWorkflowDefinitions(url), url) as owner,
+                scoped_store(
+                    PostgresWorkflowSchedules(url, registry), url, roles["bot"]
+                ) as bot,
+                scoped_store(
+                    PostgresScheduledStore(url, workflow_skills=registry),
+                    url,
+                    roles["worker"],
+                ) as worker,
+            ):
+                await owner.save_revision(SCOPE, parse_definition(source, registry))
+                cadence = parse_cadence("daily 08:00 Europe/Warsaw")
+                assert not await bot.prepare_schedule(
+                    SCOPE, "period", 1, cadence, ["zone=UTC"]
+                )
+                assert not await bot.prepare_schedule(
+                    SCOPE, "period", 1, parse_cadence("interval 5"), ["zone=No/Zone"]
+                )
+                request = await bot.prepare_schedule(SCOPE, "period", 1, cadence)
+                assert (
+                    request
+                    and request.start
+                    and request.start.reporting_zones == {"period": "Europe/Warsaw"}
+                )
+                assert (
+                    await bot.apply(
+                        SCOPE, "telegram:7:4:58", SCHEDULE_WORKFLOW, request
+                    )
+                    == "saved"
+                )
+                due = datetime(2024, 4, 1, 6, tzinfo=UTC)
+                connection.exec_driver_sql("UPDATE tasks SET next_due_at=%s", (due,))
+                connection.commit()
+                with monkeypatch.context() as patch:
+                    patch.setattr(
+                        scheduling, "database_now", AsyncMock(return_value=due)
+                    )
+                    assert await worker.materialize(IDENTITY) == 1
+                claim = await worker.claim(IDENTITY)
+                assert claim
+                run = await worker.handoff_workflow(claim, IDENTITY)
+                assert run
+                values, window, expected = connection.exec_driver_sql(
+                    """select effective_parameters,reporting_windows->'period',((o.due_at at time zone 'Europe/Warsaw')::date-1)::text from workflow_runs r join scheduled_occurrences o on r.occurrence_id=o.id"""
+                ).one()
+                assert (
+                    values == {"zone": "UTC"}
+                    and window["zone"] == "Europe/Warsaw"
+                    and window["start"].startswith(expected)
+                )
+                assert (
+                    window["start"] == "2024-03-31T00:00:00+01:00"
+                    and window["end"] == "2024-04-01T00:00:00+02:00"
+                )
+
+        asyncio.run(
+            verify(),
+            loop_factory=asyncio.SelectorEventLoop if sys.platform == "win32" else None,
+        )

@@ -329,6 +329,11 @@ class PostgresScheduledStore(PostgresStore):
                 run_id = await enqueue_workflow_occurrence(
                     session, scope, binding, row, now, self._workflow_skills
                 )
+                # Resource approval checks can wait on locks. Never publish under an expired claim.
+                now = await database_now(session)
+                if not self._owns_occurrence_claim(row, claim, now, "claimed"):
+                    await session.rollback()
+                    return None
                 if run_id is None:
                     update_occurrence_status(
                         row, "failed", now, Reason.UNSUPPORTED_TYPE
