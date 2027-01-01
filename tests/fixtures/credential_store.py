@@ -8,7 +8,8 @@ from uuid import uuid4
 from sqlalchemy.engine import URL, Connection
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from eshopi_agent.persistence.database import PostgresStore
+from eshopi_agent.persistence.database import CONNECT_ARGS, PostgresStore
+from tests.fixtures.email_monitoring import check_pool
 
 # A public test-only seed keeps repeated runs against a disposable database compatible.
 TEST_KEY = urlsafe_b64encode(sha256(b"eshopi database test only").digest()).decode(
@@ -55,8 +56,9 @@ async def scoped_store[S: PostgresStore](
     if role is not None:
         settings = f"{settings} -c role={role}"
     engine = create_async_engine(
-        url, hide_parameters=True, connect_args={"options": settings}
+        url, hide_parameters=True, connect_args={**CONNECT_ARGS, "options": settings}
     )
+    check_pool(engine.sync_engine, url, role)
     store._engine = engine
     store._session = async_sessionmaker(engine, expire_on_commit=False)
     async with store:

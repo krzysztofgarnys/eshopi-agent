@@ -207,8 +207,12 @@ def test_worker_continues_monitoring_after_unexpected_classifier_error() -> None
                 assert submissions == [43, 44]
                 assert await worker.claim_classification_recovery(who) is None
                 async with worker._session() as session:
-                    item = await session.get(
-                        EmailClassificationRow, (affected, email.id, 7, 43)
+                    item = await session.scalar(
+                        select(EmailClassificationRow)
+                        .filter_by(
+                            task_id=affected, account_id=email.id, uidvalidity=7, uid=43
+                        )
+                        .with_for_update()
                     )
                     assert item is not None
                     assert (item.status, item.reason, item.attempt_count) == (
@@ -218,8 +222,12 @@ def test_worker_continues_monitoring_after_unexpected_classifier_error() -> None
                     )
                     assert item.ready_at is None and item.attempt_token is None
                     assert item.model_id is None and item.model_duration_ms is not None
-                    later = await session.get(
-                        EmailClassificationRow, (affected, email.id, 7, 44)
+                    later = await session.scalar(
+                        select(EmailClassificationRow)
+                        .filter_by(
+                            task_id=affected, account_id=email.id, uidvalidity=7, uid=44
+                        )
+                        .with_for_update()
                     )
                     assert later is not None and later.model_id == "reported-classifier"
                     assert (
@@ -305,9 +313,15 @@ def test_classification_recovery_releases_counts_and_never_replays_an_uncertain_
                     is None
                 )
                 async with worker._session() as session:
-                    dispatched = await session.get(
-                        EmailClassificationRow,
-                        (task, email.id, work.uidvalidity, work.uid),
+                    dispatched = await session.scalar(
+                        select(EmailClassificationRow)
+                        .filter_by(
+                            task_id=task,
+                            account_id=email.id,
+                            uidvalidity=work.uidvalidity,
+                            uid=work.uid,
+                        )
+                        .with_for_update()
                     )
                     assert dispatched is not None
                     assert dispatched.status == "submitting"
@@ -362,8 +376,12 @@ def test_classification_recovery_releases_counts_and_never_replays_an_uncertain_
                         seconds=100
                     )
                     episode.next_retry_at = datetime.now(UTC) - timedelta(seconds=1)
-                    item = await session.get(
-                        EmailClassificationRow, (task, email.id, 7, 43)
+                    item = await session.scalar(
+                        select(EmailClassificationRow)
+                        .filter_by(
+                            task_id=task, account_id=email.id, uidvalidity=7, uid=43
+                        )
+                        .with_for_update()
                     )
                     assert item is not None
                     item.ready_at = episode.next_retry_at
@@ -429,8 +447,12 @@ def test_classification_recovery_releases_counts_and_never_replays_an_uncertain_
                     DeliveryResult(ResultKind.DELIVERED, reference="fixture-message"),
                 )
                 async with worker._session() as session:
-                    old = await session.get(
-                        EmailClassificationRow, (task, email.id, 7, 43)
+                    old = await session.scalar(
+                        select(EmailClassificationRow)
+                        .filter_by(
+                            task_id=task, account_id=email.id, uidvalidity=7, uid=43
+                        )
+                        .with_for_update()
                     )
                     assert old is not None and old.reason == Reason.UNCERTAIN
                     episode = await session.get(RecoveryEpisodeRow, episode_id)

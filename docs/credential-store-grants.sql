@@ -187,4 +187,59 @@ DO $$ BEGIN
     END IF;
 END $$;
 
+DO $$ BEGIN
+    IF to_regclass('public.mailbox_folder_sync') IS NOT NULL THEN
+        GRANT SELECT ON public.alembic_version TO eshopi_bot, eshopi_worker;
+        GRANT SELECT ON public.workflow_schedule_approvals, public.email_mailbox_grants,
+            public.mailbox_folder_sync, public.email_message_sources, public.email_case_events,
+            public.ai_allowance_days, public.ai_allowance_policies TO eshopi_bot, eshopi_worker;
+        GRANT EXECUTE ON FUNCTION public.lock_mailbox_grant(uuid,bigint,bigint,bigint,uuid,bigint,text)
+            TO eshopi_bot, eshopi_worker;
+        GRANT INSERT (effective_parameters,approved_targets,reporting_windows,trigger_instant)
+            ON public.workflow_runs TO eshopi_bot, eshopi_worker;
+        GRANT INSERT ON public.workflow_schedule_approvals, public.email_case_events, public.email_mailbox_grants TO eshopi_bot;
+        GRANT EXECUTE ON FUNCTION public.retire_paused_binding(uuid,uuid,bigint,bigint,bigint) TO eshopi_bot;
+        GRANT EXECUTE ON FUNCTION public.lock_allowance_policy(bigint,bigint,bigint,text) TO eshopi_worker;
+        REVOKE UPDATE ON public.result_notifications FROM eshopi_bot;
+        GRANT UPDATE (state,claim_token,lease_until,dispatch_at,view_id,safe_reason,settled_at)
+            ON public.result_notifications TO eshopi_bot;
+        GRANT UPDATE (revoked_at) ON public.email_mailbox_grants TO eshopi_bot;
+        GRANT SELECT (processing_counts) ON public.workflow_step_runs TO eshopi_bot;
+        GRANT UPDATE (case_state,case_revision) ON public.email_message_sources TO eshopi_bot;
+        GRANT INSERT ON public.mailbox_folder_sync TO eshopi_bot, eshopi_worker;
+        GRANT UPDATE (reset_uidvalidity,revision,writer_type,writer_id,authorization_generation,writer_epoch,scan_claim_token,scan_deadline)
+            ON public.mailbox_folder_sync TO eshopi_bot;
+        GRANT SELECT (run_id,producer_position,consumer_position,state,reason,grant_generation)
+            ON public.email_notice_items TO eshopi_bot;
+        GRANT SELECT (run_id,step_position,state,day_id,input_tokens,output_tokens,total_tokens)
+            ON public.email_ai_attempts TO eshopi_bot;
+        GRANT UPDATE (processing_counts) ON public.workflow_step_runs TO eshopi_worker;
+        GRANT UPDATE (uidvalidity,scanned_through,revision,observed_uidvalidity,reset_uidvalidity,
+            continuity_state,continuity_reason,writer_type,writer_id,authorization_generation,writer_epoch,scan_claim_token,scan_deadline)
+            ON public.mailbox_folder_sync TO eshopi_worker;
+        REVOKE INSERT ON public.email_message_sources FROM eshopi_worker;
+        GRANT INSERT (id,account_id,folder,uidvalidity,uid,received_at,discovered_at,disposition,parent_source_id)
+            ON public.email_message_sources TO eshopi_worker;
+        REVOKE INSERT ON public.email_reply_operations, public.ai_allowance_days FROM eshopi_worker;
+        GRANT INSERT (id,actor_id,chat_id,bot_id,account_id,account_generation,mailbox,mailbox_grant_id,
+            batch_id,source_id,uidvalidity,uid,reply_ai_grant_id,kind,state,created_at,eligible_until)
+            ON public.email_reply_operations TO eshopi_worker;
+        REVOKE UPDATE ON public.email_classifications FROM eshopi_worker;
+        GRANT UPDATE (status,category,reason,summary,summary_expires_at,attempt_count,first_attempt_at,
+            ready_at,attempt_token,finished_at,model_id,model_duration_ms,prompt_version_id)
+            ON public.email_classifications TO eshopi_worker;
+        GRANT INSERT (id,actor_id,chat_id,bot_id,purpose,utc_date) ON public.ai_allowance_days TO eshopi_worker;
+        GRANT UPDATE (received_at,disposition,parent_source_id) ON public.email_message_sources TO eshopi_worker;
+        GRANT SELECT, INSERT ON public.email_processing_batches, public.email_processing_items,
+            public.email_notice_items, public.email_coverage_intervals, public.email_ai_attempts TO eshopi_worker;
+        GRANT UPDATE (stage) ON public.email_processing_batches TO eshopi_worker;
+        GRANT UPDATE (disposition,ready_at,claim_token,lease_until,stage_evidence)
+            ON public.email_processing_items TO eshopi_worker;
+        GRANT UPDATE (group_token,claim_token,lease_until,ready_at,intent_at,state,delivery_reference,reason)
+            ON public.email_notice_items TO eshopi_worker;
+        REVOKE UPDATE (first_exhausted_at,exhausted_limit) ON public.ai_allowance_days FROM eshopi_worker;
+        GRANT UPDATE (intent_at,state,evidence_code,settled_at,input_tokens,output_tokens,total_tokens)
+            ON public.email_ai_attempts TO eshopi_worker;
+    END IF;
+END $$;
 COMMIT;

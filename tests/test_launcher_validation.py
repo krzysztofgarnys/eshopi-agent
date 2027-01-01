@@ -149,3 +149,110 @@ def test_e2e_operator_rejects_mismatched_target_before_connecting(
     validate = cast(Callable[[str, str], None], LAUNCHER["validate"])
     with pytest.raises(SystemExit, match="The E2E profile must use"):
         validate("credential-operator", "e2e")
+
+
+@pytest.mark.postgres
+def test_private_cluster_direct_launcher_roles() -> None:
+    """Fixed names require a separate, explicitly disposable server."""
+    import os
+    import re
+    import secrets
+    from uuid import uuid4
+
+    from alembic.config import Config
+    from sqlalchemy import create_engine
+
+    from alembic import command
+    from eshopi_agent.persistence.database import database_url
+
+    if os.getenv("FEATURE018_PRIVATE_CLUSTER") != "1":
+        pytest.skip("Requires the dedicated local Feature 018 cluster")
+    url = database_url(os.environ["ESHOPI_TEST_DATABASE_URL"])
+    assert url.host == "127.0.0.1" and url.username == "f018_owner"
+    assert re.fullmatch("f018_[a-f0-9]+_test", url.database or "")
+    name = f"launcher_{uuid4().hex}_test"
+    admin = create_engine(url, isolation_level="AUTOCOMMIT", hide_parameters=True)
+    roles = (
+        "eshopi_bot",
+        "eshopi_worker",
+        "eshopi_credential_operator",
+        "eshopi_account_lock",
+    )
+    with admin.connect() as control:
+        assert tuple(
+            control.exec_driver_sql(
+                "SELECT current_database(),current_schema(),current_user"
+            ).one()
+        ) == (url.database, "public", url.username)
+        assert not control.exec_driver_sql(
+            "SELECT 1 FROM pg_roles WHERE rolname=ANY(%s)", (list(roles),)
+        ).first()
+        control.exec_driver_sql(f"CREATE DATABASE {name}")
+        owner = create_engine(url.set(database=name), hide_parameters=True)
+        passwords: dict[str, str] = {}
+        try:
+            with owner.connect() as c:
+                assert tuple(
+                    c.exec_driver_sql(
+                        "SELECT current_database(),current_schema(),current_user"
+                    ).one()
+                ) == (name, "public", url.username)
+                c.commit()
+                config = Config("alembic.ini")
+                config.attributes["connection"] = c
+                command.upgrade(config, "0016_workflow_engine")
+                for role in roles:
+                    password = secrets.token_hex(32)
+                    c.exec_driver_sql(f"CREATE ROLE {role} NOLOGIN")
+                    if role != "eshopi_account_lock":
+                        c.exec_driver_sql(
+                            f"ALTER ROLE {role} LOGIN PASSWORD '{password}'"
+                        )
+                    passwords[role] = password
+                c.exec_driver_sql(
+                    Path("docs/credential-store-grants.sql")
+                    .read_text(encoding="utf-8")
+                    .replace("BEGIN;", "")
+                    .replace("COMMIT;", "")
+                )
+                c.commit()
+                command.upgrade(config, "head")
+                assert c.exec_driver_sql(
+                    "SELECT has_table_privilege('eshopi_worker','public.email_ai_attempts','INSERT')"
+                ).scalar_one()
+                c.exec_driver_sql(
+                    Path("docs/credential-store-grants.sql")
+                    .read_text(encoding="utf-8")
+                    .replace("BEGIN;", "")
+                    .replace("COMMIT;", "")
+                )
+                c.commit()
+            for role in roles[:3]:
+                pool = create_engine(
+                    url.set(database=name, username=role, password=passwords[role]),
+                    hide_parameters=True,
+                )
+                try:
+                    with pool.connect() as runtime:
+                        assert (
+                            runtime.exec_driver_sql(
+                                "SELECT current_database()"
+                            ).scalar_one()
+                            == name
+                        )
+                        validate_database(runtime, role, None)
+                finally:
+                    pool.dispose()
+            with owner.connect() as c:
+                config.attributes["connection"] = c
+                command.downgrade(config, "0016_workflow_engine")
+                assert c.exec_driver_sql("""SELECT
+                    has_table_privilege('eshopi_worker','public.email_classifications','UPDATE')
+                    AND NOT has_any_column_privilege('eshopi_worker','public.email_reply_operations','INSERT')
+                    AND has_table_privilege('eshopi_bot','public.result_notifications','UPDATE')""").scalar_one()
+        finally:
+            owner.dispose()
+            control.exec_driver_sql(f"DROP DATABASE {name}")
+            for role in passwords:
+                control.exec_driver_sql(f"DROP ROLE IF EXISTS {role}")
+    admin.dispose()

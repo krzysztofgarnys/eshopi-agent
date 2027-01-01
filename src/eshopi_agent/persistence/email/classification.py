@@ -16,6 +16,7 @@ from eshopi_agent.persistence.email.account_models import (
     LockedEmailAccount,
     lock_email_account,
 )
+from eshopi_agent.persistence.email.mailbox_models import EmailMessageSourceRow
 from eshopi_agent.persistence.email.monitoring_models import (
     EmailClassificationRow,
     MailBatchRow,
@@ -142,9 +143,13 @@ async def load_classification_work(
     claim: Claim,
     cipher: CredentialCipher | None,
 ) -> Work | None:
-    for batch in await _eligible_classification_batches(session, scope):
+    batches, sources = await _lock_classification_sources_and_batches(session, scope)
+    for batch in batches:
         items = await _lock_batch_items(session, batch)
         item = select_pending_item(items, claim, scope.now)
+        # Selection may settle expired retries or a previous uncertain intent.
+        for outcome in items:
+            _reconcile_source(sources[outcome.source_id], outcome)
         if item is None:
             continue
         occurrence = scope.occurrence or await session.get(
@@ -175,12 +180,13 @@ async def pin_prompt_and_record_dispatch(
     pair = await _lock_classification_item(session, scope, work)
     if pair is None:
         return None
-    item_scope, item = pair
+    item_scope, item, source = pair
     prompt = await selected_prompt(session, "classification", item.prompt_version_id)
     if (
         not mark_item_submitting(item, claim, scope.now, prompt.id if prompt else None)
         or prompt is None
     ):
+        _reconcile_source(source, item)
         return None
     _audit(item_scope.occurrence, "classification_submit", "permitted")
     return prompt.instructions
@@ -199,7 +205,7 @@ async def persist_classification_result(
     pair = await _lock_classification_item(session, scope, work)
     if pair is None:
         return
-    item_scope, item = pair
+    item_scope, item, source = pair
     if (item.status, item.attempt_token) != (
         ("submitting", claim.token) if submitted else ("pending", None)
     ):
@@ -235,6 +241,7 @@ async def persist_classification_result(
     elif episode is not None and submitted and result.reason in {None, Reason.WITHHELD}:
         await recovery.record_recovery_success(session, episode, scope.now)
     apply_item_result(item, result, scope.now, submitted, recovery_due=due)
+    _reconcile_source(source, item)
     _audit(item_scope.occurrence, "classification_result", item.reason or item.status)
 
 
@@ -335,6 +342,7 @@ def _has_due_work(now: datetime) -> ColumnElement[bool]:
     return exists(
         select(item.uid).where(
             item.batch_id == MailBatchRow.id,
+            item.canonical,
             or_(
                 item.status == "submitting",
                 and_(
@@ -385,7 +393,10 @@ async def _lock_batch_items(
         (
             await session.scalars(
                 select(EmailClassificationRow)
-                .where(EmailClassificationRow.batch_id == batch.id)
+                .where(
+                    EmailClassificationRow.batch_id == batch.id,
+                    EmailClassificationRow.canonical,
+                )
                 .order_by(EmailClassificationRow.uid)
                 .with_for_update()
             )
@@ -400,11 +411,30 @@ async def _lock_work_item(
 ) -> EmailClassificationRow | None:
     if scope.batch.id != work.batch_id or scope.batch.uidvalidity != work.uidvalidity:
         return None
-    return await session.get(
-        EmailClassificationRow,
-        (scope.task.id, scope.batch.account_id, work.uidvalidity, work.uid),
-        with_for_update=True,
+    result = await session.scalars(
+        select(EmailClassificationRow)
+        .where(
+            EmailClassificationRow.canonical,
+            EmailClassificationRow.task_id == scope.task.id,
+            EmailClassificationRow.account_id == scope.batch.account_id,
+            EmailClassificationRow.uidvalidity == work.uidvalidity,
+            EmailClassificationRow.uid == work.uid,
+            EmailClassificationRow.batch_id == work.batch_id,
+        )
+        .with_for_update()
     )
+    return result.one_or_none()
+
+
+def _reconcile_source(
+    source: EmailMessageSourceRow, item: EmailClassificationRow
+) -> None:
+    # Only the canonical result owns ordinary classification progress. A
+    # historical hold can also represent missing grant or delivery evidence.
+    if source.disposition not in ("discovered", "pending"):
+        return
+    if item.status in ("classified", "unclassified"):
+        source.disposition = "held" if item.reason == Reason.UNCERTAIN else item.status
 
 
 def settle_classification_item(
@@ -607,32 +637,70 @@ def _audit(occurrence: OccurrenceRow, action: str, result: str) -> None:
     )
 
 
-async def _eligible_classification_batches(
+async def _lock_classification_sources_and_batches(
     session: AsyncSession, scope: LockedClassificationScope, work: Work | None = None
-) -> list[MailBatchRow]:
+) -> tuple[list[MailBatchRow], dict[UUID, EmailMessageSourceRow]]:
+    # The caller holds task, grant and account. Discover the bounded page
+    # first so all source locks precede notification batch and result locks.
     task, grant = scope.task, scope.grant
-    batches = []
+    pending_id = None
     if scope.occurrence is not None:
-        batch = await monitoring.lock_pending_notification_batch(session, task.id)
-        if (
-            batch is not None
-            and batch.status == "pending"
-            and batch.classification_grant_id == grant.id
-            and batch.account_id == task.email_account_id
-            and (work is None or batch.id == work.batch_id)
-        ):
-            batches.append(batch)
-            if work is not None:
-                return batches
-    return batches + await _delivered_batches_with_work(
-        session, task, grant, scope.now, work
+        pending_id = await session.scalar(
+            select(MailBatchRow.id).where(
+                MailBatchRow.task_id == task.id,
+                MailBatchRow.status == "pending",
+                MailBatchRow.classification_grant_id == grant.id,
+                MailBatchRow.account_id == task.email_account_id,
+            )
+        )
+        if work is not None and pending_id != work.batch_id:
+            pending_id = None
+    batches = (
+        []
+        if pending_id is not None and work is not None
+        else await _delivered_batches_with_work(session, task, grant, scope.now, work)
     )
+    batch_ids = [batch.id for batch in batches]
+    if pending_id is not None:
+        batch_ids.append(pending_id)
+    if not batch_ids:
+        return [], {}
+    source = EmailMessageSourceRow
+    result = EmailClassificationRow
+    locked = await session.scalars(
+        select(source)
+        .where(
+            source.account_id == task.email_account_id,
+            source.id.in_(
+                select(result.source_id).where(
+                    result.batch_id.in_(batch_ids), result.canonical
+                )
+            ),
+        )
+        .order_by(source.id)
+        .with_for_update()
+    )
+    sources = {message.id: message for message in locked}
+    if pending_id is not None:
+        pending = await monitoring.lock_pending_notification_batch(session, task.id)
+        if (
+            pending is not None
+            and pending.id == pending_id
+            and pending.status == "pending"
+            and pending.classification_grant_id == grant.id
+            and pending.account_id == task.email_account_id
+        ):
+            batches.insert(0, pending)
+    return batches, sources
 
 
 async def _lock_classification_item(
     session: AsyncSession, scope: LockedClassificationScope, work: Work
-) -> tuple[WorkScope, EmailClassificationRow] | None:
-    for batch in await _eligible_classification_batches(session, scope, work):
+) -> tuple[WorkScope, EmailClassificationRow, EmailMessageSourceRow] | None:
+    batches, sources = await _lock_classification_sources_and_batches(
+        session, scope, work
+    )
+    for batch in batches:
         occurrence = scope.occurrence or await session.get(
             OccurrenceRow, batch.originating_occurrence_id
         )
@@ -643,5 +711,5 @@ async def _lock_classification_item(
         )
         item = await _lock_work_item(session, item_scope, work)
         if item is not None:
-            return item_scope, item
+            return item_scope, item, sources[item.source_id]
     return None

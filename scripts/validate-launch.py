@@ -204,7 +204,12 @@ def validate_database(
                 """
                 SELECT has_table_privilege('public.email_classifications', 'SELECT'),
                        has_table_privilege('public.email_classifications', 'INSERT'),
-                       has_table_privilege('public.email_classifications', 'UPDATE'),
+                       (SELECT bool_and(has_column_privilege('public.email_classifications',attname,'UPDATE')
+                              = (attname IN ('status','category','reason','summary','summary_expires_at',
+                                 'attempt_count','first_attempt_at','ready_at','attempt_token','finished_at',
+                                 'model_id','model_duration_ms','prompt_version_id')))
+                        FROM pg_attribute WHERE attrelid='public.email_classifications'::regclass
+                            AND attnum>0 AND NOT attisdropped),
                        has_any_column_privilege('public.credential_records', 'UPDATE'),
                        has_table_privilege('public.email_smtp_profiles', 'SELECT'),
                        has_table_privilege('public.outbound_email_payloads', 'DELETE'),
@@ -215,7 +220,7 @@ def validate_database(
         expectations = (
             (True, "SELECT on public.email_classifications"),
             (True, "INSERT on public.email_classifications"),
-            (True, "UPDATE on public.email_classifications"),
+            (True, "settlement-only UPDATE on public.email_classifications"),
             (False, "UPDATE on public.credential_records"),
             (True, "SELECT on public.email_smtp_profiles"),
             (True, "DELETE on public.outbound_email_payloads"),
@@ -229,6 +234,8 @@ def validate_database(
                 f"PostgreSQL validation failed [{role.removeprefix('eshopi_')} privileges]. {role} {issue} {privilege}."
             )
 
+    if not operator:
+        validate_workflow_schema(connection, role)
     if cipher is None:
         return
     with database_step(
@@ -256,6 +263,56 @@ def validate_database(
         raise SystemExit(
             "PostgreSQL validation failed [Fernet key]. The protected ESHOPI_CREDENTIAL_KEY does not match this database's verifier."
         ) from None
+
+
+def validate_workflow_schema(connection: Connection, role: str) -> None:
+    with database_step("workflow schema", "Check migration 0017 and runtime grants."):
+        if (
+            connection.exec_driver_sql(
+                "SELECT version_num FROM public.alembic_version"
+            ).scalar_one_or_none()
+            != "0017_parameterized_workflows"
+        ):
+            raise SystemExit(
+                "PostgreSQL validation failed [workflow schema]. Expected 0017_parameterized_workflows."
+            )
+        allowed = connection.exec_driver_sql("""
+            SELECT has_function_privilege('public.lock_mailbox_grant(uuid,bigint,bigint,bigint,uuid,bigint,text)', 'EXECUTE')
+                AND has_table_privilege('public.workflow_schedule_approvals','SELECT')
+                AND has_column_privilege('public.workflow_runs','effective_parameters','INSERT')
+                AND NOT has_column_privilege('public.workflow_runs','effective_parameters','UPDATE')
+                AND NOT has_any_column_privilege('public.ai_allowance_days','UPDATE')
+                AND NOT has_column_privilege('public.ai_allowance_days','first_exhausted_at','INSERT')
+                AND NOT has_column_privilege('public.ai_allowance_days','exhausted_limit','INSERT')
+                AND NOT has_any_column_privilege('public.ai_allowance_policies','UPDATE')
+                AND NOT has_any_column_privilege('public.ai_allowance_policies','INSERT')
+                AND NOT has_any_column_privilege('public.workflow_schedule_approvals','UPDATE')
+                AND NOT has_any_column_privilege('public.workflow_definition_revisions','INSERT')
+                AND CASE WHEN current_user='eshopi_bot' THEN
+                     has_function_privilege('public.retire_paused_binding(uuid,uuid,bigint,bigint,bigint)','EXECUTE')
+                     AND NOT has_table_privilege('public.workflow_schedule_bindings','DELETE')
+                     AND has_column_privilege('public.email_mailbox_grants','revoked_at','UPDATE')
+                     AND has_column_privilege('public.mailbox_folder_sync','reset_uidvalidity','UPDATE')
+                     AND has_table_privilege('public.email_case_events','INSERT')
+                     AND has_column_privilege('public.workflow_step_runs','processing_counts','SELECT')
+                     AND NOT has_column_privilege('public.workflow_step_runs','output','SELECT')
+                     AND NOT has_any_column_privilege('public.email_ai_attempts','UPDATE')
+                ELSE has_function_privilege('public.lock_allowance_policy(bigint,bigint,bigint,text)','EXECUTE')
+                     AND has_column_privilege('public.email_message_sources','id','INSERT')
+                     AND NOT has_column_privilege('public.email_message_sources','case_state','INSERT,UPDATE')
+                     AND NOT has_column_privilege('public.email_message_sources','case_revision','INSERT,UPDATE')
+                     AND has_column_privilege('public.email_reply_operations','batch_id','INSERT')
+                     AND NOT has_column_privilege('public.email_reply_operations','receipt_key','INSERT')
+                     AND has_column_privilege('public.email_ai_attempts','state','UPDATE')
+                     AND has_column_privilege('public.email_notice_items','state','UPDATE')
+                     AND has_column_privilege('public.email_processing_items','claim_token','UPDATE')
+                     AND NOT has_any_column_privilege('public.email_mailbox_grants','UPDATE')
+                END
+        """).scalar_one()
+        if not allowed:
+            raise SystemExit(
+                f"PostgreSQL validation failed [workflow grants]. Check restricted privileges for {role}."
+            )
 
 
 def required_settings(component: str, env: Mapping[str, str]) -> list[str]:

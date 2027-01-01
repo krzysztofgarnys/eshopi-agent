@@ -1,4 +1,4 @@
-"""Canonical PostgreSQL mappings for Feature 017."""
+"""Canonical PostgreSQL mappings for workflow definitions, approvals and runs."""
 
 from datetime import datetime
 from uuid import UUID
@@ -79,10 +79,78 @@ class WorkflowRevisionRow(Base):
     imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class WorkflowScheduleApprovalRow(Base):
+    __tablename__ = "workflow_schedule_approvals"
+    __table_args__ = (
+        UniqueConstraint(
+            "task_id", "generation_id", name="uq_approval_task_generation"
+        ),
+        UniqueConstraint(
+            "task_id",
+            "generation_id",
+            "definition_id",
+            "revision_id",
+            name="uq_approval_binding",
+        ),
+        UniqueConstraint("delivery_key", name="uq_approval_delivery"),
+        ForeignKeyConstraint(
+            ["definition_id", "revision_id"],
+            [
+                "workflow_definition_revisions.definition_id",
+                "workflow_definition_revisions.id",
+            ],
+        ),
+        CheckConstraint(
+            "actor_id > 0 AND chat_id > 0 AND bot_id > 0", name="ck_approval_scope"
+        ),
+        CheckConstraint(
+            "legacy_backfill = (delivery_key IS NULL) AND jsonb_typeof(effective_parameters)='object' AND jsonb_typeof(approved_targets)='object' AND jsonb_typeof(approved_actions)='array' AND jsonb_typeof(approved_purposes)='array'",
+            name="ck_approval_snapshot",
+        ),
+        CheckConstraint(
+            "jsonb_typeof(cadence)='object' AND cadence ? 'frequency' AND ((cadence->>'frequency'='interval' AND timezone IS NULL) OR (cadence->>'frequency' IN ('daily','weekly') AND timezone IS NOT NULL AND length(timezone)>0)) IS TRUE",
+            name="ck_approval_cadence",
+        ),
+    )
+
+    generation_id: Mapped[UUID] = mapped_column(primary_key=True)
+    task_id: Mapped[UUID]
+    definition_id: Mapped[UUID]
+    revision_id: Mapped[UUID]
+    delivery_key: Mapped[str | None] = mapped_column(
+        String(71), ForeignKey("mutation_receipts.delivery_key")
+    )
+    actor_id: Mapped[int] = mapped_column(BigInteger)
+    chat_id: Mapped[int] = mapped_column(BigInteger)
+    bot_id: Mapped[int] = mapped_column(BigInteger)
+    effective_parameters: Mapped[dict[str, JsonValue]] = mapped_column(JSONB)
+    approved_actions: Mapped[list[JsonValue]] = mapped_column(JSONB)
+    approved_targets: Mapped[dict[str, JsonValue]] = mapped_column(JSONB)
+    legacy_backfill: Mapped[bool]
+    cadence: Mapped[dict[str, JsonValue]] = mapped_column(JSONB)
+    timezone: Mapped[str | None] = mapped_column(String(128))
+    approved_purposes: Mapped[list[JsonValue]] = mapped_column(JSONB)
+
+
 class WorkflowScheduleBindingRow(Base):
     __tablename__ = "workflow_schedule_bindings"
     __table_args__ = (
-        UniqueConstraint("definition_id", name="uq_workflow_schedule_definition"),
+        Index(
+            "uq_workflow_schedule_definition",
+            "definition_id",
+            unique=True,
+            postgresql_where=text("singleton"),
+        ),
+        ForeignKeyConstraint(
+            ["task_id", "grant_id", "definition_id", "revision_id"],
+            [
+                "workflow_schedule_approvals.task_id",
+                "workflow_schedule_approvals.generation_id",
+                "workflow_schedule_approvals.definition_id",
+                "workflow_schedule_approvals.revision_id",
+            ],
+            name="fk_binding_approval",
+        ),
         ForeignKeyConstraint(
             ["definition_id", "revision_id"],
             [
@@ -101,6 +169,7 @@ class WorkflowScheduleBindingRow(Base):
     task_id: Mapped[UUID] = mapped_column(ForeignKey("tasks.id"), primary_key=True)
     definition_id: Mapped[UUID]
     revision_id: Mapped[UUID]
+    singleton: Mapped[bool] = mapped_column(server_default=text("true"))
     grant_id: Mapped[UUID | None]
     approved_actions: Mapped[list[JsonValue]] = mapped_column(JSONB)
 
@@ -114,7 +183,21 @@ STEP_READY = "'ready', 'retry_wait'"
 
 class WorkflowRunRow(Base):
     __tablename__ = "workflow_runs"
+    effective_parameters: Mapped[dict[str, JsonValue]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb")
+    )
+    approved_targets: Mapped[dict[str, JsonValue]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb")
+    )
+    reporting_windows: Mapped[dict[str, JsonValue]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb")
+    )
+    trigger_instant: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __table_args__ = (
+        CheckConstraint(
+            "jsonb_typeof(effective_parameters)='object' AND jsonb_typeof(approved_targets)='object' AND jsonb_typeof(reporting_windows)='object'",
+            name="ck_run_snapshot",
+        ),
         ForeignKeyConstraint(
             ["definition_id", "actor_id", "chat_id", "bot_id"],
             [
@@ -202,7 +285,14 @@ class WorkflowRunRow(Base):
 
 class WorkflowStepRow(Base):
     __tablename__ = "workflow_step_runs"
+    processing_counts: Mapped[dict[str, int]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb")
+    )
     __table_args__ = (
+        CheckConstraint(
+            """jsonb_typeof(processing_counts)='object' AND octet_length(processing_counts::text)<=4096 AND NOT jsonb_path_exists(processing_counts, '$.* ? (@.type() != "number" || @ < 0 || @ > 2147483647 || @ != @.floor())')""",
+            name="ck_step_counts",
+        ),
         UniqueConstraint("run_id", "step_id", name="uq_workflow_step_identity"),
         Index(
             "ix_workflow_step_active",
@@ -273,7 +363,7 @@ class WorkflowAttemptRow(Base):
         CheckConstraint("number > 0", name="ck_workflow_attempt_number"),
         CheckConstraint(
             "outcome IN ('in_progress','succeeded','temporary_failure','permanent_failure',"
-            "'blocked','abandoned','uncertain')",
+            "'blocked','abandoned','uncertain','checkpointed') AND (outcome <> 'checkpointed' OR intent_at IS NULL)",
             name="ck_workflow_attempt_outcome",
         ),
         CheckConstraint(

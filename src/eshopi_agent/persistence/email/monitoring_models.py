@@ -10,17 +10,21 @@ from sqlalchemy import (
     BigInteger,
     CheckConstraint,
     DateTime,
+    FetchedValue,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     SmallInteger,
     String,
+    UniqueConstraint,
     Uuid,
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
+import eshopi_agent.persistence.email.processing_models  # noqa: F401
 import eshopi_agent.persistence.prompts.models  # noqa: F401
 import eshopi_agent.persistence.tasks.models  # noqa: F401
 from eshopi_agent.persistence.base import Base
@@ -117,6 +121,39 @@ class MailBatchRow(Base):
 class EmailClassificationRow(Base):
     __tablename__ = "email_classifications"
     __table_args__ = (
+        UniqueConstraint(
+            "task_id",
+            "account_id",
+            "uidvalidity",
+            "uid",
+            name="uq_legacy_classification",
+        ),
+        UniqueConstraint("result_id", "source_id", name="uq_classification_source"),
+        ForeignKeyConstraint(
+            ["source_id", "account_id", "uidvalidity", "uid"],
+            [
+                "email_message_sources.id",
+                "email_message_sources.account_id",
+                "email_message_sources.uidvalidity",
+                "email_message_sources.uid",
+            ],
+            name="fk_classification_source",
+        ),
+        ForeignKeyConstraint(
+            ["processing_batch_id", "source_id"],
+            ["email_processing_items.batch_id", "email_processing_items.source_id"],
+            name="fk_classification_item",
+        ),
+        CheckConstraint(
+            "(task_id IS NOT NULL AND batch_id IS NOT NULL AND processing_batch_id IS NULL) OR (task_id IS NULL AND batch_id IS NULL AND processing_batch_id IS NOT NULL)",
+            name="ck_classification_origin",
+        ),
+        Index(
+            "uq_classification_canonical",
+            "source_id",
+            unique=True,
+            postgresql_where=text("canonical"),
+        ),
         Index("ix_email_classifications_batch", "batch_id"),
         Index(
             "ix_email_classifications_expiry",
@@ -124,13 +161,19 @@ class EmailClassificationRow(Base):
             postgresql_where=text("summary IS NOT NULL"),
         ),
     )
-    task_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
-    account_id: Mapped[UUID] = mapped_column(
-        ForeignKey("email_accounts.id"), primary_key=True
+    result_id: Mapped[UUID] = mapped_column(
+        primary_key=True, server_default=text("gen_random_uuid()")
     )
-    uidvalidity: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    uid: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    batch_id: Mapped[UUID] = mapped_column(ForeignKey("mail_notification_batches.id"))
+    source_id: Mapped[UUID] = mapped_column(server_default=FetchedValue())
+    processing_batch_id: Mapped[UUID | None]
+    canonical: Mapped[bool] = mapped_column(server_default=text("true"))
+    task_id: Mapped[UUID | None]
+    account_id: Mapped[UUID] = mapped_column(ForeignKey("email_accounts.id"))
+    uidvalidity: Mapped[int] = mapped_column(BigInteger)
+    uid: Mapped[int] = mapped_column(BigInteger)
+    batch_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("mail_notification_batches.id")
+    )
     status: Mapped[str] = mapped_column(String(16))
     category: Mapped[str | None] = mapped_column(String(20))
     reason: Mapped[str | None] = mapped_column(String(40))

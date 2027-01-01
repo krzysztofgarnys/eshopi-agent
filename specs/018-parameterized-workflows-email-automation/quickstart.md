@@ -1,6 +1,51 @@
 # Validation guide for the implemented feature
 
-**Remediation review.** Feature 018 runtime, PostgreSQL and Telegram checks are **NOT RUN**. The commands below target the future implementation. The spec examples are review inputs. The acceptance suite must import the actual delivered files.
+**Verification scope.** The baseline and persistence checks below cover T001 through T011 only. Feature 018 workflow execution and live Telegram checks remain **NOT RUN**. The spec examples are review inputs. The later acceptance suite must import the actual delivered files.
+
+## T001 before schema changes (2027-01-01)
+
+At `eeb5daa8d870f6418f5cd4c105dcaad926fe274f`, Python 3.13.18, the selected 017 baseline used
+`python -B -m pytest -q --tb=short tests/test_workflow_definitions.py tests/test_workflow_schema.py tests/test_workflow_scheduling.py tests/test_email_monitor_repository.py`.
+Default selection passed 29, deselected 21 (cache write warning). With `-m postgres -x -p no:cacheprovider` on a newly initialized, loopback-only PostgreSQL 18.4 cluster, 21 passed, 29 deselected, three existing Alembic reflection warnings. A connection hook checked the random disposable database, port, owner login, generated schemas and restricted roles. Initial harness attempts stalled on redirected server logging and failed on the async cursor context manager. The completed run removed the blocked server log pipe and closed the preflight cursor explicitly. No live Telegram, IMAP or provider checks were run. Feature 017 T041 remains partial.
+
+## Persistence verification
+
+On the disposable PostgreSQL 18.4 server the migration suite exercised fresh installation, populated 0016 upgrade, failed conversion with transaction rollback, metadata comparison, empty downgrade, reversible count-only projections and refusal after cursor advancement. It compared all original columns of the seeded classifications, cursors, batches, grants, workflow history, receipts and reply rows. The migration keeps ambiguous sources or delivery evidence on hold. Missing reception history remains unknown.
+
+The 2027-01-01 verification run passed 422 default tests and 127 PostgreSQL tests. The final focused run passed 13 tests including one additional v1 import and receipt replay test added after the full PostgreSQL run began. The focused count overlaps the full suite. Ruff lint and formatting, mypy and Git whitespace checks passed. The uv executable was unavailable. A separate metadata check matched all 43 installed distributions and project and development pins to `uv.lock` and validated active dependencies. Telegram deprecation and Alembic reflection warnings remain.
+
+Run `python -B -m pytest -m postgres tests/test_feature018_fixtures.py tests/test_feature018_migration.py tests/test_feature018_roles.py tests/test_launcher_validation.py` with the disposable profile below. Two independent processes exercise Alembic isolation. The separate direct-login launcher check requires a fresh private loopback cluster, a disposable database named `f018_<random hex>_test`, the test owner `f018_owner` and explicit test-only `FEATURE018_PRIVATE_CLUSTER=1`. It creates a separate database and requires all four fixed role names to be unused. Without this isolated cluster the direct-login test skips. Never enable this test on a shared server.
+
+Keep deployment writers quiescent. The new schema alone does not cut over live writers or authorize automated AI use. A physical downgrade refuses independent evidence. Use the approved operational handoff and backup procedure for a populated deployment.
+
+### R1 through R9 verification (2027-01-01)
+
+The final default selection passed 422 tests with 138 deselected. The full PostgreSQL selection passed 138 with 422 deselected in 256.47 s on a fresh PostgreSQL 18.4 private cluster with the direct-login check enabled. No failures or skips. The 20 focused migration, role, launcher and monitor-handoff cases overlap this count. Tests used the project virtual environment with Python 3.13.18, pytest cache disabled, and the Windows selector event loop. The server stopped after each run. Six default warnings and 16 PostgreSQL warnings concerned Telegram deprecation or Alembic reflection.
+
+Ruff lint and format checks passed for src, tests, scripts and alembic (235 files). Mypy passed for src and tests (216 files). Git whitespace checks and untracked-file inspection passed. Deployment and migration grant blocks match. Neither uv nor virtual-environment pip was available. Direct distribution metadata checks validated 43 installed pins, active requirements and project/development declarations against uv.lock. Live services and T036 settlement were not exercised.
+
+### Review rehearsal for revision 0017
+
+The review used unpublished 0017 on a new loopback-only PostgreSQL 18.4 cluster on Windows, with JIT off, local storage and no application writers. No operational or E2E database was queried. Git contained no published 0017 and the available application history showed disposable runs only. If a separate deployment has already installed an earlier 0017, do not replay this file there. Inventory that schema and use a reviewed forward revision to reconcile existing evidence.
+
+**Reproduction.** Start the isolated 0016 fixture from `tests/fixtures/feature018.py`. Use the two seeded mailbox identities, grants, workflow run, revision, receipt history and two pending batches. For each mailbox move the two pending UIDs to 10043 and 10044, with one pending classification at 10043 and the cursor at 10044. Generate 2,000 preceding five-UID batches from UID 43 in five-minute slots with distinct historical occurrences, batch IDs and delivered attempts. Give each batch one important and four spam outcomes, all terminal before dispatch. Analyze the three populated history tables. Run the actual Alembic upgrade on the fixture connection with statement_timeout 5 s and lock_timeout 3 s. Capture plans with session-local auto_explain at 40 ms with analyze on and node timing off. Use a second private connection to sample granted AccessExclusiveLock on email_classifications for the migration PID every 10 ms. Compare pg_current_wal_insert_lsn before upgrade and after commit. This measures cluster WAL, including catalog work.
+
+**Final isolated run.** 20,002 classifications, 4,002 batches, 4,002 monitor occurrences and 4,000 delivered attempts yielded 4,000 delivered attention fences. Wall time was 5.820 s. First to last of 488 positive lock samples spanned 5.654 s. The interval from just before the classification ALTER group through commit was at most 5.774 s. WAL increased by 68,770,672 bytes (65.6 MiB). These observations apply only to this synthetic data shape and machine.
+
+| Statement | Observed plan | Duration |
+| --- | --- | ---: |
+| Insert distinct sources | Union and subquery scan | 810 ms |
+| Attach source identities | Hash join | 824 ms |
+| Elect equivalent canonical results | Merge join with ranked results | 911 ms |
+| Set source disposition | Hash join | 1,485 ms |
+| Populate attention fences | Aggregated membership, windowed attempts, sort and unique | 184 ms |
+| Hold ambiguous identities | Bounded lateral UID index probes and nested loop | 97 ms |
+
+An earlier synthetic trial with the same classification count exposed two joins discarding about 40 million pairs each and a notice insert exceeding the inherited five-second limit under a diagnostic 30-second session setting. Trigger timing at 10,002 rows attributed 3.38 s to the composite classification FK alone. Filtering out cleared pending arrays, bounding probes by the legacy 256-UID scan, refreshing statistics and validating the FK over the populated set removed those costs. FK validation still occurs before commit.
+
+**Maintenance guidance.** Quiesce writers and drain long readers first. For a comparable rehearsal allow at least 60 seconds for the schema transition and validation, separate from backup and restore time. Keep a 3 s lock timeout to fail fast. The measured run fit the inherited 5 s per-statement limit. For additional headroom use 15 s per statement only on the migration connection if needed, via a transaction-local setting on the supplied Alembic connection. Do not change global or runtime defaults. Rehearse again with deployment-sized counts, representative skew, disk and WAL capacity and a verified recovery point before choosing a production window. Abort and investigate contention or timeout rather than retrying through live writers.
+
+**Review checks.** Include `tests/test_email_classification_repository.py` for the real legacy handoff and two-session source-lock test. The scheduled store owns the cursor, batch and classification writes in one transaction. Duplicate sources retain original results or unresolved work without acquiring a new notification permission. The migration and role suites cover ORM-readable unknown intervals, later-occurrence dispatch, count fallback, lost membership, revision substitution, restricted admission and provenance, and downgrade exclusion of concurrent writers. The owner-seeded exhaustion row tests schema shape and deduplication only. Positive atomic publication through accounting remains required in T036.
 
 ## Prerequisites and automated checks
 

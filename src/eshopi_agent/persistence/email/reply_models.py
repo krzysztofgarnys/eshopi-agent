@@ -10,7 +10,9 @@ from sqlalchemy import (
     BigInteger,
     CheckConstraint,
     DateTime,
+    FetchedValue,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     String,
     Text,
@@ -20,6 +22,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
+import eshopi_agent.persistence.email.processing_models  # noqa: F401
 import eshopi_agent.persistence.prompts.models  # noqa: F401
 import eshopi_agent.persistence.tasks.models  # noqa: F401
 from eshopi_agent.persistence.base import Base
@@ -44,8 +47,30 @@ class ReplyScopeColumns:
 
 
 class ReplySourceColumns(ReplyScopeColumns):
-    task_id: Mapped[UUID]
-    monitor_grant_id: Mapped[UUID]
+    task_id: Mapped[UUID | None]
+    monitor_grant_id: Mapped[UUID | None]
+    mailbox_grant_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("email_mailbox_grants.id")
+    )
+
+
+def reply_origin(kind: str) -> tuple[CheckConstraint, ForeignKeyConstraint]:
+    return (
+        CheckConstraint(
+            "(task_id IS NOT NULL AND monitor_grant_id IS NOT NULL AND mailbox_grant_id IS NULL) OR (task_id IS NULL AND monitor_grant_id IS NULL AND mailbox_grant_id IS NOT NULL)",
+            name=f"ck_{kind}_authority",
+        ),
+        ForeignKeyConstraint(
+            ["source_id", "account_id", "uidvalidity", "uid"],
+            [
+                "email_message_sources.id",
+                "email_message_sources.account_id",
+                "email_message_sources.uidvalidity",
+                "email_message_sources.uid",
+            ],
+            name=f"fk_{kind}_source",
+        ),
+    )
 
 
 class ReplyAIGrantRow(ReplyScopeColumns, Base):
@@ -66,7 +91,20 @@ class ReplyAIGrantRow(ReplyScopeColumns, Base):
 
 class ReplyOperationRow(ReplySourceColumns, Base):
     __tablename__ = "email_reply_operations"
+    source_id: Mapped[UUID | None] = mapped_column(server_default=FetchedValue())
     __table_args__ = (
+        *reply_origin("operation"),
+        CheckConstraint(
+            "(receipt_key IS NULL)<>(batch_id IS NULL) AND (source_id IS NULL)=(kind='discover') AND (batch_id IS NULL OR kind='draft')",
+            name="ck_operation_request",
+        ),
+        ForeignKeyConstraint(
+            ["batch_id", "source_id"],
+            ["email_processing_items.batch_id", "email_processing_items.source_id"],
+            name="fk_operation_item",
+        ),
+        UniqueConstraint("batch_id", "source_id", name="uq_operation_item"),
+        UniqueConstraint("id", "source_id", name="uq_operation_source"),
         Index(
             "ix_email_reply_operation_claim",
             "created_at",
@@ -91,7 +129,8 @@ class ReplyOperationRow(ReplySourceColumns, Base):
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
-    receipt_key: Mapped[str] = mapped_column(
+    batch_id: Mapped[UUID | None]
+    receipt_key: Mapped[str | None] = mapped_column(
         String(71), ForeignKey("mutation_receipts.delivery_key"), unique=True
     )
     kind: Mapped[str] = mapped_column(String(10))
@@ -133,7 +172,9 @@ class ReplyOperationInputRow(Base):
 
 class ReplyReferenceRow(ReplySourceColumns, Base):
     __tablename__ = "email_reply_message_refs"
+    source_id: Mapped[UUID] = mapped_column(server_default=FetchedValue())
     __table_args__ = (
+        *reply_origin("reference"),
         UniqueConstraint("operation_id", "uid"),
         Index("ix_email_reply_reference_expiry", "expires_at"),
     )
@@ -149,7 +190,10 @@ class ReplyReferenceRow(ReplySourceColumns, Base):
 
 class ReplyDraftRow(ReplySourceColumns, Base):
     __tablename__ = "email_reply_drafts"
+    source_id: Mapped[UUID] = mapped_column(server_default=FetchedValue())
     __table_args__ = (
+        *reply_origin("draft"),
+        UniqueConstraint("id", "source_id", name="uq_draft_source"),
         Index(
             "uq_email_reply_open_draft",
             *MAILBOX_SCOPE,

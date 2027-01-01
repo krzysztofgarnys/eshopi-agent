@@ -117,7 +117,23 @@ class TaskRow(Base):
 class ReceiptRow(Base):
     __tablename__ = "mutation_receipts"
 
+    __table_args__ = (
+        CheckConstraint(
+            "num_nonnulls(actor_id,chat_id,bot_id,operation,task_id,original_generation,resulting_generation,outcome,preview_fingerprint)=0 OR "
+            "(actor_id IS NOT NULL AND actor_id>0 AND chat_id IS NOT NULL AND chat_id>0 AND bot_id IS NOT NULL AND bot_id>0 AND operation IS NOT NULL AND length(operation)>0 AND outcome IS NOT NULL AND length(outcome)>0 AND preview_fingerprint IS NOT NULL AND preview_fingerprint ~ '^[0-9a-f]{64}$')",
+            name="ck_receipt_snapshot",
+        ),
+    )
     delivery_key: Mapped[str] = mapped_column(String(71), primary_key=True)
+    actor_id: Mapped[int | None] = mapped_column(BigInteger)
+    chat_id: Mapped[int | None] = mapped_column(BigInteger)
+    bot_id: Mapped[int | None] = mapped_column(BigInteger)
+    operation: Mapped[str | None] = mapped_column(String(40))
+    task_id: Mapped[UUID | None]
+    original_generation: Mapped[UUID | None]
+    resulting_generation: Mapped[UUID | None]
+    outcome: Mapped[str | None] = mapped_column(String(40))
+    preview_fingerprint: Mapped[str | None] = mapped_column(String(64))
 
 
 class GrantRow(Base):

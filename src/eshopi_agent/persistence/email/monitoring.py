@@ -23,6 +23,7 @@ from eshopi_agent.persistence.email.account_models import (
     LockedEmailAccount,
 )
 from eshopi_agent.persistence.email.credentials import read_bound_password
+from eshopi_agent.persistence.email.mailbox_models import EmailMessageSourceRow
 from eshopi_agent.persistence.email.monitoring_models import (
     EmailClassificationRow,
     MailBatchRow,
@@ -352,7 +353,11 @@ async def _persist_mailbox_snapshot(
     mailbox_sync.updated_at = now
     mailbox_sync.observed_uidvalidity = None
     mailbox_sync.reset_uidvalidity = None
-    if not snapshot.uids:
+    if stage_classification and new_message_uids:
+        new_message_uids = await _unclassified_snapshot_uids(
+            session, task.email_account_id, snapshot.uidvalidity, new_message_uids
+        )
+    if not new_message_uids:
         update_occurrence_status(
             row,
             "completed",
@@ -396,6 +401,54 @@ async def _persist_mailbox_snapshot(
         )
 
 
+async def _unclassified_snapshot_uids(
+    session: AsyncSession, account_id: UUID, uidvalidity: int, uids: tuple[int, ...]
+) -> tuple[int, ...]:
+    # finish_email_read owns the account lock, including for unseen sources.
+    # The cursor covers the entire bounded scan, even on a complete overlap.
+    source = EmailMessageSourceRow
+    sources = (
+        await session.scalars(
+            select(source)
+            .where(
+                source.account_id == account_id,
+                source.folder == "INBOX",
+                source.uidvalidity == uidvalidity,
+                source.uid.in_(uids),
+            )
+            .order_by(source.id)
+            .with_for_update()
+        )
+    ).all()
+    if not sources:
+        return uids
+    result = EmailClassificationRow
+    outcomes = (
+        await session.execute(
+            select(result.source_id, result.canonical, result.status)
+            .where(result.source_id.in_([s.id for s in sources]))
+            .order_by(result.source_id, result.result_id)
+            .with_for_update()
+        )
+    ).all()
+    # Reuse completed results in place. Never transfer an unfinished claim or
+    # recreate a notice under a different grant. Preserve ambiguous evidence.
+    canonical = {row.source_id: row.status for row in outcomes if row.canonical}
+    existing = {row.source_id for row in outcomes}
+    occupied = set()
+    for message in sources:
+        if message.id in existing and message.disposition == "discovered":
+            status = canonical.get(message.id)
+            message.disposition = (
+                status
+                if status in ("pending", "classified", "unclassified")
+                else "held"
+            )
+        if message.disposition != "discovered":
+            occupied.add(message.uid)
+    return tuple(uid for uid in uids if uid not in occupied)
+
+
 async def _prepare_classification_notice(
     session: AsyncSession,
     batch: MailBatchRow,
@@ -410,7 +463,9 @@ async def _prepare_classification_notice(
             .order_by(EmailClassificationRow.uid)
         )
     ).all()
-    if len(outcomes) != batch.message_count:
+    if len(outcomes) != batch.message_count or any(
+        not item.canonical for item in outcomes
+    ):
         settle_notification_batch(batch, "failed", now, "classification_state_invalid")
         update_occurrence_status(row, "failed", now, "classification_state_invalid")
         return None

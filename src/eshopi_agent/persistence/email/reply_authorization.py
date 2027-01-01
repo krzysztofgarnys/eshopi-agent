@@ -109,7 +109,7 @@ async def locked_monitor(
 async def locked_source(
     session: AsyncSession, row: ReplySourceColumns, uidvalidity: int | None = None
 ) -> LockedEmailAccount | None:
-    if row.mailbox != "INBOX":
+    if row.mailbox != "INBOX" or row.task_id is None or row.monitor_grant_id is None:
         return None
     return await locked_monitor(
         session,

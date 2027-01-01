@@ -12,8 +12,11 @@ from sqlalchemy.exc import SQLAlchemyError
 import eshopi_agent.persistence.conversation.capability_gaps  # noqa: F401
 import eshopi_agent.persistence.conversation.models  # noqa: F401
 import eshopi_agent.persistence.email.account_models  # noqa: F401
+import eshopi_agent.persistence.email.allowance_models  # noqa: F401
+import eshopi_agent.persistence.email.mailbox_models  # noqa: F401
 import eshopi_agent.persistence.email.monitoring_models  # noqa: F401
 import eshopi_agent.persistence.email.outbound_models  # noqa: F401
+import eshopi_agent.persistence.email.processing_models  # noqa: F401
 import eshopi_agent.persistence.email.reply_models  # noqa: F401
 import eshopi_agent.persistence.prompts.models  # noqa: F401
 import eshopi_agent.persistence.tasks.attempt_models  # noqa: F401

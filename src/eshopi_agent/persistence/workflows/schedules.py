@@ -28,6 +28,7 @@ from eshopi_agent.persistence.workflows.models import (
     WorkflowDefinitionRow,
     WorkflowRevisionRow,
     WorkflowRunRow,
+    WorkflowScheduleApprovalRow,
     WorkflowScheduleBindingRow,
 )
 from eshopi_agent.persistence.workflows.runs import load_start_request
@@ -342,7 +343,9 @@ class PostgresWorkflowSchedules(PostgresStore):
 
                 now = await database_now(session)
                 if start is not None and cadence is not None:
-                    staged = await _enable(session, scope, request, current, now)
+                    staged = await _enable(
+                        session, scope, request, current, now, delivery
+                    )
                 else:
                     assert current is not None
                     await _pause(session, current, now)
@@ -389,6 +392,7 @@ async def _enable(
     request: ScheduleRequest,
     current: LockedWorkflowSchedule | None,
     now: datetime,
+    delivery: str,
 ) -> ScheduleVersion:
     start, cadence = request.start, request.cadence
     assert start is not None and cadence is not None
@@ -424,6 +428,31 @@ async def _enable(
     binding.approved_actions = [
         action.model_dump(mode="json") for action in start.actions
     ]
+    # Keep the 017 approval in the existing receipt transaction before the live FK changes.
+    approval = WorkflowScheduleApprovalRow(
+        generation_id=grant.id,
+        task_id=task.id,
+        definition_id=start.definition_id,
+        revision_id=start.revision_id,
+        delivery_key=delivery,
+        actor_id=scope.actor,
+        chat_id=scope.chat,
+        bot_id=scope.bot,
+        effective_parameters={},
+        approved_targets={},
+        approved_purposes=[],
+        approved_actions=binding.approved_actions,
+        legacy_backfill=False,
+        cadence={
+            "frequency": task.frequency,
+            "interval_minutes": task.interval_minutes,
+            "weekday": task.weekday,
+            "local_time": task.local_time.isoformat() if task.local_time else None,
+        },
+        timezone=task.time_zone,
+    )
+    session.add(approval)
+    await session.flush([approval])
     if current is None:
         await session.flush()
         session.add_all((grant, binding))
