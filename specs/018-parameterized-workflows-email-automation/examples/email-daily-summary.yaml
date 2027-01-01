@@ -1,0 +1,25 @@
+﻿format_version: 2
+workflow:
+  id: email-daily-summary
+  name: Daily Email Summary
+parameters:
+  mailbox_alias: {type: string, required: true, min_length: 1, max_length: 32}
+  reporting_timezone: {type: string, required: false, default: UTC, min_length: 1, max_length: 128}
+steps:
+  - id: statistics
+    skill: email.classification_statistics
+    contract_version: 1
+    inputs:
+      mailbox_alias: {parameter: mailbox_alias}
+      reporting_timezone: {parameter: reporting_timezone}
+  - id: format
+    skill: reports.format_counts
+    contract_version: 1
+    inputs:
+      title: {from: {step: statistics, path: [title]}}
+      sections: {from: {step: statistics, path: [sections]}}
+  - id: notify
+    skill: telegram.notify
+    contract_version: 1
+    inputs:
+      text: {from: {step: format, path: [text]}}

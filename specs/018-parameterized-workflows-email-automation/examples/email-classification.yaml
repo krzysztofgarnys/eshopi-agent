@@ -1,0 +1,24 @@
+﻿format_version: 2
+workflow:
+  id: email-classification
+  name: Email Classification
+parameters:
+  mailbox_alias: {type: string, required: true, min_length: 1, max_length: 32}
+  limit: {type: integer, required: false, default: 50, minimum: 1, maximum: 100}
+steps:
+  - id: fetch
+    skill: email.fetch_new_messages
+    contract_version: 1
+    inputs:
+      mailbox_alias: {parameter: mailbox_alias}
+      limit: {parameter: limit}
+  - id: classify
+    skill: email.classify_messages
+    contract_version: 1
+    inputs:
+      batch_id: {from: {step: fetch, path: [batch_id]}}
+  - id: notify
+    skill: email.notify_classification_results
+    contract_version: 1
+    inputs:
+      batch_id: {from: {step: classify, path: [batch_id]}}

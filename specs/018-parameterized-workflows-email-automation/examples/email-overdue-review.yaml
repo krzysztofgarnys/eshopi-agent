@@ -1,0 +1,21 @@
+﻿format_version: 2
+workflow:
+  id: email-overdue-review
+  name: Overdue Email Review
+parameters:
+  mailbox_alias: {type: string, required: true, min_length: 1, max_length: 32}
+  hours: {type: integer, required: false, default: 24, minimum: 1, maximum: 8760}
+  limit: {type: integer, required: false, default: 20, minimum: 1, maximum: 100}
+steps:
+  - id: select
+    skill: email.select_overdue_cases
+    contract_version: 1
+    inputs:
+      mailbox_alias: {parameter: mailbox_alias}
+      limit: {parameter: limit}
+      hours: {parameter: hours}
+  - id: notify
+    skill: email.notify_overdue_cases
+    contract_version: 1
+    inputs:
+      batch_id: {from: {step: select, path: [batch_id]}}
